@@ -47,4 +47,8 @@ jobs:
           pnpm test
 
       - name: Publish to npm
-        run: pnpm publish --provenance --access public --no-git-checks
+        run: |
+          export PATH="$(dirname "$(pnpm exec node -p process.execPath)"):$PATH"
+          npm install -g npm@latest
+          npm --version
+          npm publish --provenance --access public
