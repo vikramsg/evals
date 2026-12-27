@@ -79,7 +79,7 @@ describe("sandbox isolation", () => {
       AbortSignal.timeout(60_000),
       [standIns],
     );
-    expect(run.exitCode).toBe(0);
+    expect(run.exitCode, run.stderr).toBe(0);
     const result = JSON.parse(await readFile(join(environment.state, "probe.json"), "utf8"));
     expect(result.reads).toEqual({ own: true, upstream: true, sibling: false, source: false, example: false, userConfig: false, repository: false, runs: false });
     expect(result.writes.workspace).toBe(true);
