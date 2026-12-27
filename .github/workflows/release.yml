@@ -2,30 +2,85 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
-
-permissions:
-  contents: read
-  id-token: write
+    branches: [main]
+  workflow_dispatch:
 
 jobs:
-  publish:
+  release-please:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
+        id: release
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
 
-      - uses: pnpm/action-setup@v4
+  verify-macos:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 12.29.0
 
-      - name: Verify tag matches package.json version
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Build
+        run: pnpm build
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Real sandbox tests
+        run: pnpm test:real
+
+      - name: Pack smoke test
         run: |
-          EXPECTED="v$(node -p "require('./package.json').version")"
-          if [ "${GITHUB_REF_NAME}" != "${EXPECTED}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match package.json (${EXPECTED})" >&2
-            exit 1
-          fi
+          TARBALL="$(pnpm pack --pack-destination "$RUNNER_TEMP" | tail -n 1)"
+          SMOKE="$RUNNER_TEMP/smoke"
+          mkdir -p "$SMOKE"
+          cp pnpm-workspace.yaml "$SMOKE/"
+          printf '{"private":true,"type":"module","devEngines":{"runtime":{"name":"node","version":"26.8.1","onFail":"download"}}}\n' > "$SMOKE/package.json"
+          pnpm --dir "$SMOKE" add -D "$TARBALL"
+          test -f "$SMOKE/node_modules/@vikramsg/evals/dist/index.d.ts"
+          pnpm --dir "$SMOKE" exec evals --version
+          pnpm --dir "$SMOKE" exec evals api GET /api/doc > /dev/null
+          pnpm --dir "$SMOKE" exec evals skill list
+
+  publish:
+    needs: [release-please, verify-macos]
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 12.29.0
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -39,5 +94,9 @@ jobs:
 
       - name: Publish to npm
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: pnpm publish --provenance --access public --no-git-checks
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then
+            pnpm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"
+          fi
+          pnpm publish --provenance --access public --no-git-checks
