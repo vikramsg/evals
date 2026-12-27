@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/vikramsg/evals/compare/v0.1.2...v0.1.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **release:** publish with npm CLI so package README renders on npmjs ([#14](https://github.com/vikramsg/evals/issues/14)) ([a54eb49](https://github.com/vikramsg/evals/commit/a54eb498928fb4d3b1815deb0851e2e933daf6cc))
+
 ## [0.1.2](https://github.com/vikramsg/evals/compare/v0.1.1...v0.1.2) (2026-12-27)
 
 
