@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux sandbox prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat ripgrep
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.29.0
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Build
+        run: pnpm build
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Real sandbox tests
+        run: pnpm test:real
+
+      - name: Pack smoke test
+        run: |
+          TARBALL="$(pnpm pack --pack-destination "$RUNNER_TEMP" | tail -n 1)"
+          SMOKE="$RUNNER_TEMP/smoke"
+          mkdir -p "$SMOKE"
+          cp pnpm-workspace.yaml "$SMOKE/"
+          printf '{"private":true,"type":"module","devEngines":{"runtime":{"name":"node","version":"26.8.1","onFail":"download"}}}\n' > "$SMOKE/package.json"
+          pnpm --dir "$SMOKE" add -D "$TARBALL"
+          test -f "$SMOKE/node_modules/@vikramsg/evals/dist/index.d.ts"
+          pnpm --dir "$SMOKE" exec evals --version
+          pnpm --dir "$SMOKE" exec evals api GET /api/doc > /dev/null
+          pnpm --dir "$SMOKE" exec evals skill list
