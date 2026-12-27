@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/vikramsg/evals/compare/v0.1.1...v0.1.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **release:** remove macOS gate from release workflow ([#12](https://github.com/vikramsg/evals/issues/12)) ([c7e36f5](https://github.com/vikramsg/evals/commit/c7e36f5f22df898ddb43825cdce3b8f7249e1c61))
+
 ## [0.1.1](https://github.com/vikramsg/evals/compare/v0.1.0...v0.1.1) (2026-12-27)
 
 
