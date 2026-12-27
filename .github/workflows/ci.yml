@@ -25,6 +25,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bubblewrap socat ripgrep
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          for profile in /etc/apparmor.d/*bwrap*; do
+            [ -f "$profile" ] && sudo apparmor_parser -R "$profile"
+          done
           bwrap --ro-bind / / true
 
       - uses: pnpm/action-setup@v4
