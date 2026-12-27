@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/vikramsg/evals/compare/v0.1.0...v0.1.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **release:** publish via npm OIDC trusted publishing without static token ([#10](https://github.com/vikramsg/evals/issues/10)) ([2ec063d](https://github.com/vikramsg/evals/commit/2ec063d3272182712cdce09f5cf0b5bb0fe53610))
+
 ## 0.1.0 (2026-12-27)
 
 
