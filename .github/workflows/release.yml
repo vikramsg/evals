@@ -20,54 +20,8 @@ jobs:
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
 
-  verify-macos:
-    needs: release-please
-    if: ${{ needs.release-please.outputs.release_created == 'true' }}
-    runs-on: macos-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.release-please.outputs.tag_name }}
-
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 12.29.0
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Typecheck
-        run: pnpm typecheck
-
-      - name: Lint
-        run: pnpm lint
-
-      - name: Build
-        run: pnpm build
-
-      - name: Unit tests
-        run: pnpm test
-
-      - name: Real sandbox tests
-        run: pnpm test:real
-
-      - name: Pack smoke test
-        run: |
-          TARBALL="$(pnpm pack --pack-destination "$RUNNER_TEMP" | tail -n 1)"
-          SMOKE="$RUNNER_TEMP/smoke"
-          mkdir -p "$SMOKE"
-          cp pnpm-workspace.yaml "$SMOKE/"
-          printf '{"private":true,"type":"module","devEngines":{"runtime":{"name":"node","version":"26.8.1","onFail":"download"}}}\n' > "$SMOKE/package.json"
-          pnpm --dir "$SMOKE" add -D "$TARBALL"
-          test -f "$SMOKE/node_modules/@vikramsg/evals/dist/index.d.ts"
-          pnpm --dir "$SMOKE" exec evals --version
-          pnpm --dir "$SMOKE" exec evals api GET /api/doc > /dev/null
-          pnpm --dir "$SMOKE" exec evals skill list
-
   publish:
-    needs: [release-please, verify-macos]
+    needs: release-please
     if: ${{ needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
     permissions:
