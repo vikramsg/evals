@@ -2,3 +2,6 @@
 /node_modules/
 /.evals/runs/
 /*.tgz
+/.agents/plans/
+/.agents/implementation-notes/
+/.agents/research/
