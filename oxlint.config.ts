@@ -5,6 +5,7 @@ export default defineConfig({
   extends: [cloudflare],
   env: cloudflare.env,
   ignorePatterns: cloudflare.ignorePatterns,
+  jsPlugins: ["./lint/experiments.ts"],
   overrides: [
     {
       files: ["**/*.test.ts"],
@@ -26,14 +27,15 @@ export default defineConfig({
       // An experiment defines itself through the public API, so it cannot reach package internals or rebuild the CLI.
       files: ["experiments/**"],
       rules: {
+        "experiments/only-experiment-file": "error",
         "no-restricted-imports": [
           "error",
           {
             paths: [
               { name: "node:child_process", message: "Experiments run through the evals CLI, not their own processes." },
               { name: "child_process", message: "Experiments run through the evals CLI, not their own processes." },
-              { name: "node:util", message: "Experiments do not parse arguments; the evals CLI does." },
-              { name: "util", message: "Experiments do not parse arguments; the evals CLI does." },
+              { name: "node:util", importNames: ["parseArgs"], message: "Experiments do not parse arguments; the evals CLI does." },
+              { name: "util", importNames: ["parseArgs"], message: "Experiments do not parse arguments; the evals CLI does." },
             ],
             patterns: [
               {
