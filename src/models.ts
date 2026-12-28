@@ -188,7 +188,8 @@ export type ContextOptimization = z.infer<typeof ContextOptimization>;
  * When a task session stops: when the agent finishes, once `path` is a regular file, such as a message it sends, or as
  * soon as the agent raises a question to the user. The runner checks about every quarter second and interrupts the
  * session; the outcome is read after it stopped, so whatever writes a stop file should publish it complete and once.
- * Which files are captured is the outcome's choice.
+ * Which files are captured is the outcome's choice. A `question` stop needs a harness that does not deny the `question`
+ * permission.
  */
 export const StopCondition = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("completion") }),
