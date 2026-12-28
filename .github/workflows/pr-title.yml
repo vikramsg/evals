@@ -12,7 +12,7 @@ jobs:
     name: Validate PR title
     runs-on: ubuntu-latest
     steps:
-      # skills/ ships in the npm package, so a change to it must produce a release.
+      # `evals skill install` copies skills from the installed package, so users only get skills/ changes after a release.
       - name: Detect skills changes
         id: skills
         env:
@@ -62,4 +62,4 @@ jobs:
       - name: Explain releasing title requirement
         if: failure() && steps.releasing-title.outcome == 'failure'
         run: |
-          echo "::error::This PR changes skills/, which ships in the npm package. Use a fix (patch), feat (minor), perf or revert PR title so Release Please bumps the version."
+          echo "::error::This PR changes skills/. \`evals skill install\` copies skills from the installed package, so users only get skills/ changes after a release. Use a fix (patch), feat (minor), perf or revert PR title so Release Please bumps the version."
