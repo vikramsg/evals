@@ -15,10 +15,10 @@ Start from a session, review or PR where an agent did the wrong thing. Agree wit
 
 ### Problem statement
 
-State the problem in one or two plain sentences: what agents do wrong, and what the experiment tests. Do not list file paths, optimizer names, or every guardrail.
+State what agents do wrong in one or two plain sentences. Do not list file paths, optimizer names, or every guardrail, and do not restate that the experiment tests whether updated context fixes it.
 
 - **Bad:** "When updating documentation for a code or config change, agents leak implementation notes, internal mechanics, log traces, and over-defensive caveats into committed user-facing files (`README.md`, CLI docs, comments) instead of keeping them out of the repository. This experiment tests whether editing `docs/style.md` via GEPA stops that leak without dropping keys, commands, setup steps, or blockers."
-- **Good:** "Agents write implementation details into user-facing READMEs instead of sticking to how to use the tool. Can updated writing guidance stop that?"
+- **Good:** "Agents write implementation details into user-facing READMEs instead of sticking to how to use the tool."
 
 ## Write the definition
 
