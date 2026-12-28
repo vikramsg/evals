@@ -3,10 +3,9 @@
  * a fake model endpoint so no paid model is called.
  */
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { optimizeContext as optimizeWithAx } from "../../src/ax.ts";
 import { judgeOutcome } from "../../src/judgment.ts";
 import { ContextOptimization } from "../../src/models.ts";
-import type { Model, OptimizationResult, Rubric } from "../../src/models.ts";
+import type { Model, Rubric } from "../../src/models.ts";
 import { openModelCaller } from "../../src/opencode/host.ts";
 import { optimizeContext } from "../../src/optimize/index.ts";
 import type { SearchDeps } from "../../src/optimize/index.ts";
@@ -51,13 +50,11 @@ test("aborting a call that the model holds open rejects, and the host takes the 
   await expect(host.call("Answer.")).resolves.toMatchObject({ response: "next" });
 });
 
-const strip = <T extends { description: string }>(change: T) => ({ ...change, description: "" });
-
 /**
- * Runs one search round with `optimize` through the host, the model answering with `turns`. Proposals score 0.5 and the
- * starting context 0; returns the result without the change description, which names the implementation.
+ * Runs one search round through the host, the model answering with `turns`. Proposals score 0.5 and the starting
+ * context 0; returns the selected edits and the number of model requests.
  */
-async function searchRound(optimize: typeof optimizeContext, optimization: ContextOptimization, turns: Array<Turn>) {
+async function searchRound(optimization: ContextOptimization, turns: Array<Turn>) {
   upstream.setScript(turns);
   const before = upstream.requests.length;
   const deps: SearchDeps = {
@@ -71,32 +68,23 @@ async function searchRound(optimize: typeof optimizeContext, optimization: Conte
       feedback: examples.map(({ task, slot }) => ({ trialId: `${task}-${slot}`, passed: false, score: proposal ? 0.5 : 0, response: "A review.", reasons: ["It missed the point."] })),
     }),
   };
-  const result: OptimizationResult = await optimize(optimization, { tasks: [{ id: "review", prompt: "Review this change." }] }, [{ path: "REVIEW.md", content: "- Coding\n" }], deps);
+  const result = await optimizeContext(optimization, { tasks: [{ id: "review", prompt: "Review this change." }] }, [{ path: "REVIEW.md", content: "- Coding\n" }], deps);
   const requests = upstream.requests.slice(before).filter((request) => request.body.model === model.id && !JSON.stringify(request.body.input).includes("You name conversations"));
   expect(requests.every((request) => request.headers["api-key"] === fakeRealKey && (request.body.tools ?? []).length === 0)).toBe(true);
-  return {
-    requests: requests.length,
-    result: { ...result, selectedChange: result.selectedChange && strip(result.selectedChange), proposals: result.proposals.map((entry) => ({ ...entry, proposal: { ...entry.proposal, contextChange: strip(entry.proposal.contextChange) } })) },
-  };
+  return { requests: requests.length, edits: result.selectedChange?.edits };
 }
 
 const json = (value: object): Turn => ({ text: JSON.stringify(value) });
 const settings = { editablePaths: ["REVIEW.md"], maxProposals: 1, trialsPerProposal: 2 };
 
-test("a GEPA round on the host proposes the same edit as Ax's GEPA from the same replies", async () => {
+test("a GEPA round on the host proposes an edit from the model's fenced reply", async () => {
   const turns = [json({ feedbackSummary: "Reviews miss the point." }), { text: "```json\n" + JSON.stringify({ newValue: "- Coding\n- Name what to cut.\n" }) + "\n```" }];
-  const native = await searchRound(optimizeContext, ContextOptimization.parse(settings), turns);
-  expect(native.requests).toBe(2);
-  expect(native.result.selectedChange?.edits).toEqual([{ kind: "modify", path: "REVIEW.md", find: "- Coding\n", replace: "- Coding\n- Name what to cut." }]);
-  expect(await searchRound(optimizeWithAx, ContextOptimization.parse(settings), turns)).toEqual(native);
+  expect(await searchRound(ContextOptimization.parse(settings), turns)).toEqual({ requests: 2, edits: [{ kind: "modify", path: "REVIEW.md", find: "- Coding\n", replace: "- Coding\n- Name what to cut." }] });
 });
 
-test("an ACE round on the host curates the same playbook as Ax's ACE from the same replies", async () => {
+test("an ACE round on the host curates a playbook from the model's replies", async () => {
   const optimization = ContextOptimization.parse({ ...settings, optimizer: "ace", ace: { maxEpochs: 1, maxReflectorRounds: 1 } });
   const reflection = { reasoning: "r", errorIdentification: "The review misses a point.", rootCauseAnalysis: "r", correctApproach: "r", keyInsight: "r", bulletTags: [] };
   const turns = [json(reflection), json({ reasoning: "r", operations: [{ type: "ADD", section: "Guidelines", content: "Name the reader." }] })];
-  const native = await searchRound(optimizeContext, optimization, turns);
-  expect(native.requests).toBe(2);
-  expect(native.result.selectedChange?.edits).toEqual([{ kind: "modify", path: "REVIEW.md", find: "- Coding\n", replace: "- Coding\n\n## Learned guidance\n\n### Guidelines\n\n- Name the reader.\n" }]);
-  expect(await searchRound(optimizeWithAx, optimization, turns)).toEqual(native);
+  expect(await searchRound(optimization, turns)).toEqual({ requests: 2, edits: [{ kind: "modify", path: "REVIEW.md", find: "- Coding\n", replace: "- Coding\n\n## Learned guidance\n\n### Guidelines\n\n- Name the reader.\n" }] });
 });
