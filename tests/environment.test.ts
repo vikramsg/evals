@@ -106,28 +106,23 @@ describe("runSession", () => {
       sentConfig = session;
       return captureFiles(workspace, ["out.md"]);
     });
-    expect(captured).toEqual({ "out.md": "written" });
+    expect(captured).toEqual({ kind: "ok", value: { "out.md": "written" } });
     expect(sentConfig).toEqual(report);
     expect(await readdir(dir)).toEqual([]);
   });
 
-  test("rejects and still cleans up when the runner fails or the session does not succeed", async () => {
-    for (const behave of [
-      async () => ({ exitCode: 1, stderr: "boom" }),
-      async (request: SessionRequest) => {
-        await writeFile(join(request.state, "report.json"), JSON.stringify({ ...report, end: { kind: "finished", outcome: "failed" } }));
-        return { exitCode: 0, stderr: "" };
-      },
-    ]) {
-      const { host } = fakeHost(behave);
-      await expect(runSession(host, job(), async () => "captured")).rejects.toThrow();
-      expect(await readdir(dir)).toEqual([]);
-    }
+  test("rejects and still cleans up when the runner fails", async () => {
+    const { host } = fakeHost(async () => ({ exitCode: 1, stderr: "boom" }));
+    await expect(runSession(host, job(), async () => "captured")).rejects.toThrow("session runner exited with 1: boom");
+    expect(await readdir(dir)).toEqual([]);
   });
 
-  test("a failed session's error names OpenCode's reason", async () => {
+  test("a session OpenCode reports as failed is failed with OpenCode's reason and its cost, without a capture, and is cleaned up", async () => {
     const { host } = fakeHost(fails("rate_limit (429): Too many requests"));
-    await expect(runSession(host, job(), async () => null)).rejects.toThrow("session ended failed: rate_limit (429): Too many requests");
+    let captured = false;
+    expect(await runSession(host, job(), async () => (captured = true))).toEqual({ kind: "failed", error: "session ended failed: rate_limit (429): Too many requests", costUSD: 0.25 });
+    expect(captured).toBe(false);
+    expect(await readdir(dir)).toEqual([]);
   });
 
   test("captures a session the runner stopped for its stop file", async () => {
@@ -136,7 +131,7 @@ describe("runSession", () => {
       await writeFile(join(request.state, "report.json"), JSON.stringify(stopped));
       return { exitCode: 0, stderr: "" };
     });
-    expect(await runSession(host, { ...job(), stopCondition: { kind: "file-created", path: "sent.md" } }, async (_workspace, session) => session.end)).toEqual(stopped.end);
+    expect(await runSession(host, { ...job(), stopCondition: { kind: "file-created", path: "sent.md" } }, async (_workspace, session) => session.end)).toEqual({ kind: "ok", value: stopped.end });
   });
 
   test("an Azure session gets the provider's config block, its stored key, the agent's step cap, and reaches only the provider's host", async () => {
@@ -241,18 +236,18 @@ describe("runTrial", () => {
   const trial = { id: "t", experimentId: "demo", variant: "baseline", index: 0 };
 
   test("captures a response outcome's files with the session", async () => {
-    const outcome = await runTrial(writing({ "calls.log": "deploy --dry-run\n" }), git, trial, { ...task, outcome: { kind: "response", paths: ["calls.log"] }, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal);
+    const { outcome } = await runTrial(writing({ "calls.log": "deploy --dry-run\n" }), git, trial, { ...task, outcome: { kind: "response", paths: ["calls.log"] }, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal);
     expect(outcome).toMatchObject({ kind: "captured", files: { "calls.log": "deploy --dry-run\n" }, session: { response: "done" } });
   });
 
   test("a stand-in's simulation error makes the trial an error, not a captured outcome, that keeps the session's cost", async () => {
-    const outcome = await runTrial(writing({ "unsimulated.log": "kubectl delete pod\n" }), git, trial, { ...task, outcome: { kind: "response" }, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal);
+    const { outcome } = await runTrial(writing({ "unsimulated.log": "kubectl delete pod\n" }), git, trial, { ...task, outcome: { kind: "response" }, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal);
     expect(outcome).toMatchObject({ kind: "error", costUSD: 0.25 });
     expect(outcome.kind === "error" && outcome.error.includes("kubectl delete pod")).toBe(true);
   });
 
   test("an outcome that holds the session's credential is an error that does not quote it", async () => {
-    const outcome = await runTrial(writing({ "env.txt": "AZURE_KEY=azure-key\n" }), git, trial, { ...task, outcome: { kind: "files", paths: ["env.txt"] } }, new AbortController().signal);
+    const { outcome } = await runTrial(writing({ "env.txt": "AZURE_KEY=azure-key\n" }), git, trial, { ...task, outcome: { kind: "files", paths: ["env.txt"] } }, new AbortController().signal);
     expect(outcome).toMatchObject({ kind: "error", costUSD: 0.25 });
     expect(JSON.stringify(outcome)).not.toContain("azure-key");
   });
@@ -264,7 +259,7 @@ describe("runTrial", () => {
       await writeFile(join(request.workspace, "out.md"), key);
       return succeeds(request);
     }, launch);
-    const outcome = await runTrial(host, git, trial, { ...task, outcome: { kind: "files", paths: ["out.md"] } }, new AbortController().signal);
+    const { outcome } = await runTrial(host, git, trial, { ...task, outcome: { kind: "files", paths: ["out.md"] } }, new AbortController().signal);
     expect(outcome).toEqual({ kind: "error", trialId: trial.id, costUSD: 0.25, error: "the outcome holds the session's credential" });
   });
 
@@ -278,46 +273,35 @@ describe("runTrial", () => {
         return { exitCode: 0, stderr: "" };
       },
     ]) {
-      const retried: Array<string> = [];
-      const outcome = await runTrial(fakeHost(behave).host, git, trial, { ...task, outcome: { kind: "response" } }, new AbortController().signal, {
-        admit: () => true, onRetry: (error) => retried.push(error),
-      });
-      expect(outcome).toMatchObject({ kind: "error", error: "the session's error holds the session's credential" });
-      expect(JSON.stringify([outcome, retried])).not.toContain("azure-key");
-      expect(retried).toHaveLength(1);
+      const attempt = await runTrial(fakeHost(behave).host, git, trial, { ...task, outcome: { kind: "response" } }, new AbortController().signal);
+      expect(attempt.outcome).toMatchObject({ kind: "error", error: "the session's error holds the session's credential" });
+      expect(JSON.stringify(attempt)).not.toContain("azure-key");
     }
   });
 
-  test("runs a failed session once more in a fresh workspace, and gives up with the last error when that fails too", async () => {
-    for (const [secondSucceeds, expected] of [[true, { kind: "captured" }], [false, { kind: "error", error: "session ended failed: attempt 2" }]] as const) {
-      const workspaces: Array<string> = [];
-      const { host, runs } = fakeHost(async (request) => {
-        workspaces.push(request.workspace);
-        return workspaces.length === 2 && secondSucceeds ? succeeds(request) : fails(`attempt ${workspaces.length}`)(request);
-      });
-      expect(await runTrial(host, git, trial, { ...task, outcome: { kind: "response" } }, new AbortController().signal)).toMatchObject(expected);
-      expect(runs).toHaveLength(2);
-      expect(new Set(workspaces).size).toBe(2);
-    }
+  test("a session OpenCode reports as failed is a retryable error with OpenCode's reason and the session's cost", async () => {
+    expect(await runTrial(fakeHost(fails("rate_limit (429)")).host, git, trial, { ...task, outcome: { kind: "response" } }, new AbortController().signal)).toEqual({
+      outcome: { kind: "error", trialId: trial.id, error: "session ended failed: rate_limit (429)", costUSD: 0.25 }, retryable: true,
+    });
   });
 
-  test("does not run a session again once the run is stopped, or when the session succeeded but its outcome is an error", async () => {
-    const stopped = new AbortController();
-    stopped.abort();
-    const cases: Array<[(request: SessionRequest) => Promise<SandboxRun>, OutcomeSpec, AbortSignal]> = [
-      [fails("rate_limit"), { kind: "response" }, stopped.signal],
-      [async (request) => (await writeFile(join(request.workspace, "unsimulated.log"), "kubectl\n"), succeeds(request)), { kind: "response" }, new AbortController().signal],
-      [async (request) => (await writeFile(join(request.workspace, "env.txt"), "azure-key"), succeeds(request)), { kind: "files", paths: ["env.txt"] }, new AbortController().signal],
+  test("a harness failure, or a session whose outcome cannot be judged, is not retryable", async () => {
+    const cases: Array<[(request: SessionRequest) => Promise<SandboxRun>, OutcomeSpec]> = [
+      [async () => ({ exitCode: 1, stderr: "timed out" }), { kind: "response" }],
+      [async (request) => (await writeFile(join(request.state, "report.json"), "{"), { exitCode: 0, stderr: "" }), { kind: "response" }],
+      [async (request) => (await symlink("/etc/hosts", join(request.workspace, "out.md")), succeeds(request)), { kind: "files", paths: ["out.md"] }],
+      [async (request) => (await writeFile(join(request.workspace, "unsimulated.log"), "kubectl\n"), succeeds(request)), { kind: "response" }],
+      [async (request) => (await writeFile(join(request.workspace, "env.txt"), "azure-key"), succeeds(request)), { kind: "files", paths: ["env.txt"] }],
     ];
-    for (const [behave, outcome, signal] of cases) {
-      const { host, runs } = fakeHost(behave);
-      expect(await runTrial(host, git, trial, { ...task, outcome, simulationErrorPaths: ["unsimulated.log"] }, signal)).toMatchObject({ kind: "error" });
-      expect(runs).toHaveLength(1);
+    for (const [behave, outcome] of cases) {
+      expect(await runTrial(fakeHost(behave).host, git, trial, { ...task, outcome, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal)).toMatchObject({
+        outcome: { kind: "error" }, retryable: false,
+      });
     }
   });
 
   test("a simulation error file that holds the session's credential is a credential error that does not quote it", async () => {
-    const outcome = await runTrial(writing({ "unsimulated.log": "curl -H 'api-key: azure-key'\n" }), git, trial, { ...task, outcome: { kind: "response" }, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal);
+    const { outcome } = await runTrial(writing({ "unsimulated.log": "curl -H 'api-key: azure-key'\n" }), git, trial, { ...task, outcome: { kind: "response" }, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal);
     expect(outcome).toMatchObject({ kind: "error", error: "the outcome holds the session's credential", costUSD: 0.25 });
     expect(JSON.stringify(outcome)).not.toContain("azure-key");
   });

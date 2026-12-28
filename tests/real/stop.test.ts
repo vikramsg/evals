@@ -47,7 +47,7 @@ const run = () =>
     trial,
     { prompt: "Publish the note.", stopCondition, harness, outcome: { kind: "files", paths: [sent] }, plan: publishPlan(real.host.runtime.node), timeoutMs: 120_000 },
     AbortSignal.timeout(150_000),
-  );
+  ).then(({ outcome }) => outcome);
 
 describe("file-created stop condition", () => {
   test("interrupts the session once the file is published, and captures the file", async () => {
@@ -82,7 +82,7 @@ describe("question stop condition", () => {
     // The question tool waits for the user's answer, so only the interrupt can end the session.
     real.upstream.setScript([{ tool: "question", arguments: { questions: [question] } }]);
     const asking = { ...harness, permissions: [{ action: "question", resource: "*", effect: "allow" as const }] };
-    const outcome = await runTrial(
+    const { outcome } = await runTrial(
       real.host,
       hostGit(real.repository, process.env),
       { ...trial, id: "t-question" },

@@ -35,7 +35,7 @@ import type {
   Task,
   Trial,
 } from "./models.ts";
-import { notStarted, trackBudget } from "./orchestration.ts";
+import { notStarted, retry, trackBudget } from "./orchestration.ts";
 import type { Budget } from "./orchestration.ts";
 import { openSandbox, sessionRuntime } from "./sandbox.ts";
 import type { SessionHost, SessionJob, SessionLaunch } from "./environment.ts";
@@ -221,33 +221,39 @@ function trialAttempt(run: RunContext, task: SearchTask, planOf: (trial: Trial) 
       return { kind: "error", trialId: trial.id, error: notStarted };
     }
     run.log.info({ trialId: trial.id }, "trial started");
-    return runTrial(
-      run.host,
-      run.git,
-      trial,
-      {
-        ...task.execution,
-        stopCondition,
-        harness: run.harness,
-        plan: planOf(trial),
-        ...(upstream && { upstream }),
-        timeoutMs: run.harness.sessionTimeoutMinutes * 60_000,
-      },
-      run.signal,
-      { admit: run.budget.admit, onRetry: (error) => run.log.info({ trialId: trial.id, error }, "trial retrying") },
-    );
+    const job = {
+      ...task.execution,
+      stopCondition,
+      harness: run.harness,
+      plan: planOf(trial),
+      ...(upstream && { upstream }),
+      timeoutMs: run.harness.sessionTimeoutMinutes * 60_000,
+    };
+    const attempt = await retry(async () => {
+      const ended = await runTrial(run.host, run.git, trial, job, run.signal);
+      // Spent as each attempt ends, so a failed session's cost counts before the budget admits another.
+      run.budget.spend(outcomeCostUSD(ended.outcome));
+      return ended;
+    }, {
+      // Long runs meet transient upstream API and rate-limit failures that fail fresh sessions and clear seconds later.
+      attempts: 2,
+      shouldRetry: ({ retryable }) => retryable && run.budget.admit(),
+      onRetry: ({ outcome }) => run.log.info({ trialId: trial.id, ...(outcome.kind === "error" && { error: outcome.error }), costUSD: outcomeCostUSD(outcome) }, "trial retrying"),
+    });
+    return attempt.outcome;
   };
 }
 
+const outcomeCostUSD = (outcome: Outcome) => (outcome.kind === "captured" ? outcome.session.costUSD : (outcome.costUSD ?? 0));
+
+/** Logs how a trial ended; its sessions' costs were spent as they ended. */
 function recordTrial(run: RunContext, outcome: Outcome): void {
   const { trialId } = outcome;
   switch (outcome.kind) {
     case "captured":
-      run.budget.spend(outcome.session.costUSD);
       run.log.info({ trialId, costUSD: outcome.session.costUSD, end: outcome.session.end.kind }, "trial finished");
       break;
     case "error":
-      run.budget.spend(outcome.costUSD ?? 0);
       run.log.info({ trialId, error: outcome.error, costUSD: outcome.costUSD }, "trial errored");
       break;
   }

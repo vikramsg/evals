@@ -27,16 +27,16 @@ async function captureOutcome(
   return containsCredential(outcome) || containsCredential(JSON.stringify(outcome)) ? credentialError : outcome;
 }
 
-/** Whether a failed session may run again, and what to do when it does; `error` is already free of the credential. */
-export type TrialRetry = { admit(): boolean; onRetry(error: string): void };
-
-const alwaysRetry: TrialRetry = { admit: () => true, onRetry: () => {} };
+/**
+ * One trial's outcome, and whether it is a session OpenCode reported as failed, which a fresh session may not repeat.
+ * A harness failure or an outcome that cannot be judged is not.
+ */
+export type TrialAttempt = { outcome: Outcome; retryable: boolean };
 
 /**
- * Runs one trial of a task and returns its outcome. A harness or session failure becomes an `error` outcome, and so
- * does a session after which a simulation error file exists, because its stand-ins met a command they do not
- * simulate, or whose outcome holds the session's credential, which must reach neither the judge nor the run's files.
- * A failed session runs once more in a fresh workspace unless `signal` aborted or `retry` does not admit it.
+ * Runs one trial of a task once. A harness or session failure becomes an `error` outcome, and so does a session after
+ * which a simulation error file exists, because its stand-ins met a command they do not simulate, or whose outcome
+ * holds the session's credential, which must reach neither the judge nor the run's files.
  */
 export async function runTrial(
   host: SessionHost,
@@ -50,8 +50,7 @@ export async function runTrial(
     timeoutMs: number;
   },
   signal: AbortSignal,
-  retry: TrialRetry = alwaysRetry,
-): Promise<Outcome> {
+): Promise<TrialAttempt> {
   const job: SessionJob = {
     agent: task.harness.agent,
     permissions: task.harness.permissions,
@@ -65,23 +64,16 @@ export async function runTrial(
     timeoutMs: task.timeoutMs,
     signal,
   };
-  const session = () => runSession(host, job, (workspace, report) =>
-    captureOutcome(trial, task, workspace, report, (value) => host.launch.containsCredential(value)),
-  );
-  const failure = (error: unknown): Extract<Outcome, { kind: "error" }> => {
-    // The runner's stderr, OpenCode's error and the start of a report that is not JSON reach the message, and any can hold the credential.
-    const message = error instanceof Error ? error.message : String(error);
-    return { kind: "error", trialId: trial.id, error: host.launch.containsCredential(message) ? "the session's error holds the session's credential" : message };
-  };
+  // The runner's stderr, OpenCode's error and the start of a report that is not JSON reach the message, and any can hold the credential.
+  const scrub = (message: string) => (host.launch.containsCredential(message) ? "the session's error holds the session's credential" : message);
   try {
-    return await session();
+    const ended = await runSession(host, job, (workspace, report) =>
+      captureOutcome(trial, task, workspace, report, (value) => host.launch.containsCredential(value)),
+    );
+    return ended.kind === "ok"
+      ? { outcome: ended.value, retryable: false }
+      : { outcome: { kind: "error", trialId: trial.id, error: scrub(ended.error), costUSD: ended.costUSD }, retryable: true };
   } catch (error) {
-    const first = failure(error);
-    // Long runs meet transient upstream API and rate-limit failures that fail fresh sessions and clear seconds later.
-    if (signal.aborted || !retry.admit()) {
-      return first;
-    }
-    retry.onRetry(first.error);
-    return await session().catch(failure);
+    return { outcome: { kind: "error", trialId: trial.id, error: scrub(error instanceof Error ? error.message : String(error)) }, retryable: false };
   }
 }

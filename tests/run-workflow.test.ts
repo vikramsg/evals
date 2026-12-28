@@ -1,7 +1,6 @@
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { z } from "zod";
 import { ExperimentResult, RunRecord } from "../src/models.ts";
@@ -46,11 +45,15 @@ function optimized(selectedChange: ContextChange | null): OptimizationResult {
 
 const noChange = async () => optimized(null);
 
+type Session = number | { costUSD: number; error: string };
+const overloaded = (costUSD: number): Session => ({ costUSD, error: "api (529): upstream overloaded" });
+
 async function fakeRun(
   label: string,
   authored: DefinitionInput,
   optimize: RunEffects["optimize"],
-  onSession: (request: SessionRequest, signal: AbortSignal, count: number) => number | Promise<number> = () => 0,
+  /** The session's cost, or its cost and OpenCode's error for a session that ends failed. */
+  onSession: (request: SessionRequest, signal: AbortSignal, count: number) => Session | Promise<Session> = () => 0,
 ) {
   const file = join(root, `${label}.mjs`);
   await writeFile(file, `export default async () => (${JSON.stringify(authored)});`);
@@ -71,9 +74,12 @@ async function fakeRun(
       async run(_policy, argv, _env, signal) {
         const request = SessionRequest.parse(JSON.parse(await readFile(argv.at(-1) ?? "", "utf8")));
         seen.signals.push(signal);
-        const costUSD = await onSession(request, signal, seen.signals.length);
+        const session = await onSession(request, signal, seen.signals.length);
+        const { costUSD, end } = typeof session === "number"
+          ? { costUSD: session, end: { kind: "finished", outcome: "succeeded" } }
+          : { costUSD: session.costUSD, end: { kind: "finished", outcome: "failed", error: session.error } };
         await writeFile(join(request.state, "report.json"), JSON.stringify({
-          response: "Done", end: { kind: "finished", outcome: "succeeded" }, models: [], filesRead: [], costUSD,
+          response: "Done", end, models: [], filesRead: [], costUSD,
           tokens: { input: 1, output: 1, reasoning: 0 },
         }));
         return { exitCode: 0, stderr: "" };
@@ -172,31 +178,30 @@ test("spending the budget stops new work without aborting sessions already start
   expect((await work.record()).totals).toMatchObject({ spentUSD: 4, overBudget: true, stopped: false });
 });
 
-test("a session that fails runs once more and its trial is judged when the second session succeeds", async () => {
-  const work = await fakeRun("retry", definition({ study: task }), noChange, (_request, _signal, count) => {
-    if (count === 1) {
-      throw new Error("upstream overloaded");
-    }
-    return 0;
-  });
+test("a session OpenCode reports as failed runs once more, both sessions' costs are spent, and the trial is judged when the second succeeds", async () => {
+  const work = await fakeRun("retry", definition({ study: task }), noChange, (_request, _signal, count) => (count === 1 ? overloaded(0.25) : 0.5));
   await work.start({ concurrency: 1, candidates: { kind: "baseline-only" } });
   expect(work.seen.signals).toHaveLength(2);
   expect(work.seen.logged).toContain("trial retrying");
   expect((await work.result("study")).baseline).toMatchObject({ trials: 1, scored: 1 });
+  expect((await work.record()).totals.spentUSD).toBe(0.75);
 });
 
-test("a failed session does not run again once the budget is spent", async () => {
-  const work = await fakeRun("retry-budget", definition({ study: task }), noChange, async (_request, _signal, count) => {
-    if (count === 1) {
-      return 2;
-    }
-    while (!work.seen.logged.includes("trial finished")) {
-      await sleep(5);
-    }
-    throw new Error("upstream overloaded");
+test("a failed session whose own cost spends the budget does not run again, and its cost is spent once", async () => {
+  const work = await fakeRun("retry-budget", definition({ study: task }), noChange, () => overloaded(2));
+  await work.start({ concurrency: 1, candidates: { kind: "baseline-only" } });
+  expect(work.seen.signals).toHaveLength(1);
+  expect(work.seen.logged).not.toContain("trial retrying");
+  expect((await work.record()).totals.spentUSD).toBe(2);
+});
+
+test("a session that fails after SIGINT does not run again", async () => {
+  const work = await fakeRun("retry-interrupt", definition({ study: task }), noChange, () => {
+    work.seen.interrupt();
+    return overloaded(0);
   });
-  await work.start({ concurrency: 2, trials: 2, candidates: { kind: "baseline-only" } });
-  expect(work.seen.signals).toHaveLength(2);
+  await work.start({ concurrency: 1, candidates: { kind: "baseline-only" } });
+  expect(work.seen.signals).toHaveLength(1);
   expect(work.seen.logged).not.toContain("trial retrying");
 });
 

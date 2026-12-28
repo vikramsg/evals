@@ -495,9 +495,9 @@ export type AskedQuestion = z.infer<typeof AskedQuestion>;
 
 /**
  * How a session ended. `finished`: it went idle by itself, with OpenCode's outcome, such as `succeeded` or `failed`,
- * and, for a session that did not succeed, OpenCode's reason when it gave one. `stopped`: the runner interrupted it because its stop file appeared. `asked`: the runner interrupted it at the first
- * question the agent raised, with that question form's questions. A stop counts only when the interrupt is what ended
- * the session.
+ * and, for a session that did not succeed, OpenCode's reason when it gave one. `stopped`: the runner interrupted it
+ * because its stop file appeared. `asked`: the runner interrupted it at the first question the agent raised, with that
+ * question form's questions. A stop counts only when the interrupt is what ended the session.
  */
 export const SessionEnd = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("finished"), outcome: z.string(), error: z.string().optional() }),
