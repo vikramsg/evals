@@ -268,7 +268,8 @@ export const TaskExperiment = z.object({
 export const Task = z.object({ execution: TaskExecution, judgment: Rubric, experiment: TaskExperiment });
 export type Task = z.infer<typeof Task>;
 
-const TaskId = z
+/** A task's key in a definition or a calibration suite. */
+export const TaskId = z
   .string()
   .regex(/^[a-z0-9-]+$/)
   .refine((id) => id !== "shared-search", "`shared-search` names the definition search's output directory");
@@ -497,6 +498,13 @@ export const Submission = z.strictObject({
 export type Submission = z.infer<typeof Submission>;
 
 /**
+ * One thing a judge scores: a rubric and a submission. A run's trial, a calibration case and a `POST /api/judge`
+ * request each become one case.
+ */
+export const Case = z.strictObject({ rubric: Rubric, submission: Submission });
+export type Case = z.infer<typeof Case>;
+
+/**
  * A trial's result. `captured` holds O even when the agent changed nothing useful; `error` means the harness or the
  * session failed, so there is nothing to score.
  */
@@ -540,6 +548,129 @@ export const Judgment = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("error"), blindId: z.string(), error: z.string(), invalidReplies: z.array(InvalidReply).optional() }),
 ]);
 export type Judgment = z.infer<typeof Judgment>;
+
+/** A calibration case's key within its task. */
+export const CaseId = z.string().regex(/^[a-z0-9-]+$/);
+
+/**
+ * What a calibration case expects the judge to decide about its submission. Only the rubric's required checks count,
+ * except in `checks`, which names any checks by ID with the verdict each must get.
+ *
+ * - `pass`: every required check passes.
+ * - `fail`: at least one required check fails.
+ * - `fail-precision`: at least one required `precision` check fails, and every required `recall` check passes.
+ * - `fail-recall`: at least one required `recall` check fails, and every required `precision` check passes.
+ * - `checks`: each named check passes (`true`) or fails (`false`).
+ */
+export const CalibrationExpectation = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("pass") }),
+  z.object({ kind: z.literal("fail") }),
+  z.object({ kind: z.literal("fail-precision") }),
+  z.object({ kind: z.literal("fail-recall") }),
+  z.object({
+    kind: z.literal("checks"),
+    checks: z.record(z.string().min(1), z.boolean()).refine((checks) => Object.keys(checks).length > 0, "expected checks must not be empty"),
+  }),
+]);
+export type CalibrationExpectation = z.infer<typeof CalibrationExpectation>;
+
+/** One known submission in a calibration file and the verdict it expects. */
+export const CalibrationEntry = z.strictObject({ id: CaseId, submission: Submission, expect: CalibrationExpectation });
+export type CalibrationEntry = z.infer<typeof CalibrationEntry>;
+
+/** One rubric and the known submissions it is calibrated on. */
+export const CalibrationTask = z.strictObject({ rubric: Rubric, cases: z.array(CalibrationEntry).min(1) });
+export type CalibrationTask = z.infer<typeof CalibrationTask>;
+
+/** Why a case's expectation cannot be met by any verdict of its task's rubric, or undefined when it can. */
+function unmeetableExpectation(rubric: Rubric, expect: CalibrationExpectation): string | undefined {
+  const requires = (kind: "precision" | "recall") => rubric.checks.some((check) => check.required && check.kind === kind);
+  switch (expect.kind) {
+    case "pass":
+    case "fail":
+      return undefined;
+    case "fail-precision":
+      return requires("precision") ? undefined : "`fail-precision` needs a required precision check in the rubric";
+    case "fail-recall":
+      return requires("recall") ? undefined : "`fail-recall` needs a required recall check in the rubric";
+    case "checks": {
+      const unknown = Object.keys(expect.checks).filter((id) => !rubric.checks.some((check) => check.id === id));
+      return unknown.length === 0 ? undefined : `the rubric has no check ${unknown.join(", ")}`;
+    }
+    default:
+      return expect satisfies never;
+  }
+}
+
+/**
+ * A calibration file: the judge model and, per task, a rubric with known submissions and the verdict each expects.
+ * Parsing it rejects an expectation the rubric cannot meet, so a mistake fails before any paid call.
+ */
+export const CalibrationSuite = z
+  .strictObject({
+    model: Model,
+    tasks: z.record(TaskId, CalibrationTask).refine((tasks) => Object.keys(tasks).length > 0, "a calibration suite needs at least one task"),
+  })
+  .superRefine(({ tasks }, context) => {
+    for (const [taskId, task] of Object.entries(tasks)) {
+      const ids = task.cases.map((entry) => entry.id);
+      for (const id of new Set(ids.filter((id, index) => ids.indexOf(id) !== index))) {
+        context.addIssue({ code: "custom", path: ["tasks", taskId, "cases"], message: `case ID ${id} is used more than once` });
+      }
+      for (const [index, entry] of task.cases.entries()) {
+        const reason = unmeetableExpectation(task.rubric, entry.expect);
+        if (reason !== undefined) {
+          context.addIssue({ code: "custom", path: ["tasks", taskId, "cases", index, "expect"], message: `case ${entry.id}: ${reason}` });
+        }
+      }
+    }
+  });
+export type CalibrationSuite = z.infer<typeof CalibrationSuite>;
+
+/** One calibration entry composed with its task's rubric into the case the judge scores. */
+export const CalibrationCase = z.strictObject({ taskId: TaskId, id: CaseId, case: Case, expect: CalibrationExpectation });
+export type CalibrationCase = z.infer<typeof CalibrationCase>;
+
+/**
+ * Whether a judgment met its case's expectation. `mismatched` lists each way it did not; `error` means the judgment
+ * itself failed, so there is no verdict to compare.
+ */
+export const CalibrationVerdict = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("matched") }),
+  z.object({ kind: z.literal("mismatched"), mismatches: z.array(z.string()).min(1) }),
+  z.object({ kind: z.literal("error"), error: z.string() }),
+]);
+export type CalibrationVerdict = z.infer<typeof CalibrationVerdict>;
+
+export const CalibrationCaseResult = z.object({
+  taskId: TaskId,
+  caseId: CaseId,
+  expect: CalibrationExpectation,
+  verdict: CalibrationVerdict,
+  judgment: Judgment,
+  costUSD: z.number(),
+});
+export type CalibrationCaseResult = z.infer<typeof CalibrationCaseResult>;
+
+/**
+ * What `evals calibrate` printed. `calibrated` means at least one case ran, every case matched, and the run was
+ * neither stopped nor over budget.
+ */
+export const CalibrationResult = z.object({
+  model: Model,
+  calibrated: z.boolean(),
+  totals: z.object({
+    cases: z.int().nonnegative(),
+    matched: z.int().nonnegative(),
+    mismatched: z.int().nonnegative(),
+    errors: z.int().nonnegative(),
+    spentUSD: z.number(),
+    stopped: z.boolean(),
+    overBudget: z.boolean(),
+  }),
+  results: z.array(CalibrationCaseResult),
+});
+export type CalibrationResult = z.infer<typeof CalibrationResult>;
 
 export const VariantSummary = z.object({ trials: z.int(), scored: z.int(), passes: z.int(), passRate: z.number().nullable() });
 export type VariantSummary = z.infer<typeof VariantSummary>;
@@ -596,6 +727,16 @@ export const RunSelection = z.object({
   concurrency: z.int().positive().optional(),
 });
 export type RunSelection = z.infer<typeof RunSelection>;
+
+/** Which calibration cases `evals calibrate` judges: every case in `file`, or those of task `only` and the named `cases`. */
+export const CalibrationSelection = z.object({
+  file: Nonblank,
+  budgetUSD: z.number().positive(),
+  only: TaskId.optional(),
+  cases: z.array(CaseId).min(1).readonly().optional(),
+  concurrency: z.int().positive().optional(),
+});
+export type CalibrationSelection = z.infer<typeof CalibrationSelection>;
 
 export const ApiMethod = z.enum(["GET", "POST"]);
 export type ApiMethod = z.infer<typeof ApiMethod>;

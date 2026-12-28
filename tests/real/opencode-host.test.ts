@@ -3,7 +3,7 @@
  * a fake model endpoint so no paid model is called.
  */
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { judgeOutcome } from "../../src/judgment.ts";
+import { judgeCase } from "../../src/judgment.ts";
 import { ContextOptimization } from "../../src/models.ts";
 import type { Model, Rubric } from "../../src/models.ts";
 import { openModelCaller } from "../../src/opencode/host.ts";
@@ -31,7 +31,7 @@ test("a judge call reaches the model with the stored key and no tools, and a fen
   const verdict = JSON.stringify({ checks: { clear: { passed: true, reason: "It is clear." } } });
   upstream.setScript([{ text: "```json\n" + verdict + "\n```" }]);
   const before = upstream.requests.length;
-  const judgment = await judgeOutcome(host.call, rubric, "blind", { files: { "note.md": "A clear note." } }, {
+  const judgment = await judgeCase(host.call, "blind", { rubric, submission: { files: { "note.md": "A clear note." } } }, {
     timeoutMs: 60_000, signal: new AbortController().signal,
   });
   expect(judgment).toMatchObject({ kind: "scored", checks: { clear: { passed: true } }, report: { model: { providerID: "azure", id: "gpt-6.2-sol", variant: "high" } } });

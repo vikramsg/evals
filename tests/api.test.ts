@@ -69,7 +69,7 @@ test("documents all registered methods, paths, and their generated schemas witho
     { method: "GET", path: "/api/run/:id/result", output: { type: "object", properties: { tasks: {}, holdout: {} } } },
     {
       method: "POST", path: "/api/judge",
-      body: { required: ["model", "rubric", "submission"], properties: { timeoutMinutes: { default: 15 } } },
+      body: { required: ["model", "case"], properties: { case: { required: ["rubric", "submission"] }, timeoutMinutes: { default: 15 } } },
       output: { oneOf: expect.arrayContaining([expect.objectContaining({ properties: expect.objectContaining({ checks: expect.anything(), report: expect.anything() }) })]) },
     },
   ]);
@@ -138,8 +138,10 @@ test("an invalid run artifact fails instead of appearing in the list", async () 
 
 const calibration = {
   model,
-  rubric: { task: "Write a note.", materials: "Task material.", example: "Example note.", checks: [{ id: "clear", question: "Is the note clear?", required: true }] },
-  submission: { files: { "note.md": "The known note." }, response: "Done." },
+  case: {
+    rubric: { task: "Write a note.", materials: "Task material.", example: "Example note.", checks: [{ id: "clear", question: "Is the note clear?", required: true }] },
+    submission: { files: { "note.md": "The known note." }, response: "Done." },
+  },
 };
 const checks = { clear: { passed: true, reason: "The note is clear." } };
 const judge = { method: "POST", path: "/api/judge" } as const;
@@ -161,7 +163,7 @@ function modelReply(reply: string) {
 
 test("judge asks the model about the blind submission, releases the model and returns the scored judgment and usage", async () => {
   const models = testModels(async (prompt) => {
-    expect(prompt).toContain(calibration.submission.files["note.md"]);
+    expect(prompt).toContain(calibration.case.submission.files["note.md"]);
     expect(prompt).not.toContain("calibration");
     return modelReply(JSON.stringify({ checks }));
   });
@@ -218,7 +220,7 @@ test("invalid or missing data fails before resolving credentials", async () => {
   const signal = new AbortController().signal;
   await expect(api(judge, signal, context())).rejects.toThrow(/requires --data/);
   await expect(api({ ...judge, data: inline("not JSON") }, signal, context())).rejects.toThrow(/valid JSON/);
-  await expect(api({ ...judge, data: inline(JSON.stringify({ ...calibration, submission: { files: {}, trialId: "would unblind" } })) }, signal, context()))
+  await expect(api({ ...judge, data: inline(JSON.stringify({ ...calibration, case: { ...calibration.case, submission: { files: {}, trialId: "would unblind" } } })) }, signal, context()))
     .rejects.toThrow(/trialId/);
 });
 

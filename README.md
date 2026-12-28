@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/%40vikramsg%2Fevals?color=brightgreen)](https://www.npmjs.com/package/@vikramsg/evals) [![CI](https://img.shields.io/github/actions/workflow/status/vikramsg/evals/ci.yml?branch=main&label=CI)](https://github.com/vikramsg/evals/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/vikramsg/evals?color=brightgreen)](LICENSE)
 
-Tests whether changing only an agent's context, such as one `AGENTS.md` paragraph, makes fresh OpenCode sessions pass a task more often. Each experiment runs the starting context and one or more candidate contexts in isolated sandboxes, has a blind judge score every outcome and compares each candidate's pass rate with the starting context's. A sandbox's network reaches only the session model's API host, and tools inside it can read that provider's credential. The [evaluation contract](docs/EVALS_CONTRACT.md) defines the method and the [glossary](GLOSSARY.md) its terms.
+Tests whether changing only an agent's context, such as one `AGENTS.md` paragraph, makes fresh OpenCode sessions pass a task more often. Each experiment runs the starting context and one or more candidate contexts in isolated sandboxes, has a blind judge score every outcome and compares each candidate's pass rate with the starting context's. A sandbox's network reaches only the session model's API host, and tools inside it can read that provider's credential. The [evaluation contract](docs/EVALS_CONTRACT.md) defines the method, the [architecture](docs/ARCHITECTURE.md) shows how the commands share one judging path, and the [glossary](GLOSSARY.md) defines the terms.
 
 ## Install
 
@@ -60,6 +60,63 @@ A definition is a module whose `default` export is `(git: Git) => Promise<Defini
 | `tasks.<id>.experiment` | Trials per variant and target pass rate |
 | `search`, `holdout` | One search across several tasks, and the tasks whose pooled result decides acceptance |
 
+## Calibrate a judge
+
+Before an experiment relies on a judge model and rubric, judge known submissions and check that each gets the verdict it expects:
+
+```sh
+evals calibrate ./calibration.json --budget-usd 1
+```
+
+| Flag | Effect | Default |
+| --- | --- | --- |
+| `--only <task>` | Judge one task's cases | All tasks |
+| `--case <id>` | Judge only cases with this ID; repeatable | All cases |
+| `--concurrency <n>` | Judgments at once | 3 |
+| `--budget-usd <amount>` | Required. Once recorded cost passes it, no new case starts; running judgments finish | None |
+
+- Prints one JSON line with each case's verdict (`matched`, `mismatched` with each difference and the judge's reason, or `error`), its judgment and cost, and the totals. Progress goes to stderr.
+- Exits 1 unless at least one case ran and every case matched, without passing the budget or an interrupt; the output's `calibrated` is then `false`.
+- Each judgment stops after 15 minutes.
+- Needs no Git repository and reads no config file.
+
+The calibration file is JSON. `model` is the judge model, as in a definition's `environment.model`. Each task has a rubric, in the same shape as a definition's `tasks.<id>.judgment`, and the cases judged against it:
+
+```json
+{
+  "model": { "providerID": "azure", "id": "gpt-6.2-sol" },
+  "tasks": {
+    "release-note": {
+      "rubric": {
+        "task": "Write a one-paragraph release note for the change below.",
+        "materials": "The change adds a `--dry-run` flag to `deploy` and changes the default region to eu-west-1.",
+        "example": "`deploy --dry-run` prints the planned actions without running them. The default region is eu-west-1.",
+        "checks": [
+          { "id": "accurate", "question": "Is every statement true of the change?", "required": true, "kind": "precision" },
+          { "id": "complete", "question": "Does it mention both `--dry-run` and the new default region?", "required": true, "kind": "recall" }
+        ]
+      },
+      "cases": [
+        { "id": "good", "submission": { "files": { "RELEASE_NOTE.md": "`deploy --dry-run` prints ..." } }, "expect": { "kind": "pass" } },
+        { "id": "misses-region", "submission": { "response": "Adds `deploy --dry-run`.", "files": {} }, "expect": { "kind": "fail-recall" } }
+      ]
+    }
+  }
+}
+```
+
+A submission is what the judge sees of an outcome: `files` (path to content, or `null` for a missing file), and optionally the final `response` and the `questions` a session stopped at. `expect` is one of:
+
+| `kind` | Matches when |
+| --- | --- |
+| `pass` | Every required check passes |
+| `fail` | At least one required check fails |
+| `fail-precision` | A required `precision` check fails and every required `recall` check passes |
+| `fail-recall` | A required `recall` check fails and every required `precision` check passes |
+| `checks` | Each check named in `checks`, required or not, passes (`true`) or fails (`false`), such as `{ "kind": "checks", "checks": { "accurate": false } }` |
+
+The file is checked before any judge call. It is refused when a case ID repeats within a task, when `fail-precision` or `fail-recall` has no required check of that kind in its rubric, or when `checks` names a check the rubric does not have.
+
 ## Config
 
 `run` and `evals api` read `~/.config/evals/config.json` (under `$XDG_CONFIG_HOME` when set to an absolute path). Paths in it are relative to the file.
@@ -71,17 +128,18 @@ A definition is a module whose `default` export is `(git: Git) => Promise<Defini
 - Select another file with `evals --config <file>` or `EVALS_CONFIG`.
 - `EVALS_REPO` and `EVALS_RUNS_DIR` override the file; flags override both.
 
-## Inspect and calibrate
+## Inspect runs and judge one case
 
 ```sh
 evals api get /api/doc                     # routes and JSON Schemas
 evals api get /api/run                     # list runs
 evals api get /api/run/<id>                # one run
 evals api get /api/run/<id>/result         # its results; --out <dir> reads another runs directory
-evals api post /api/judge --data @calibration.json   # judge a known submission (paid)
+evals api post /api/judge --data @case.json   # judge one case (paid)
 ```
 
-`--data` takes inline JSON, `@file` or `-` for stdin.
+- `--data` takes inline JSON, `@file` or `-` for stdin.
+- `POST /api/judge` takes `{ "model", "case": { "rubric", "submission" }, "blindId"?, "timeoutMinutes"? }`, with `rubric` and `submission` as in a calibration file, and returns the judgment. To check a judge on several cases against expected verdicts, use `evals calibrate`.
 
 ## Bundled skill
 

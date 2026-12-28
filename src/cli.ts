@@ -8,7 +8,7 @@ import { Command, CommanderError, Option } from "commander";
 import { z } from "zod";
 import manifest from "../package.json" with { type: "json" };
 import type { ApiContext } from "./api.ts";
-import { ApiRequest, Nonblank, RunSelection, SkillRequest } from "./models.ts";
+import { ApiRequest, CalibrationSelection, Nonblank, RunSelection, SkillRequest } from "./models.ts";
 import type { DataSource, Model } from "./models.ts";
 
 /** What `evals run` parsed: the run's options, with the `--repo` and `--out` paths as given instead of resolved. */
@@ -19,10 +19,12 @@ type RunFlags = Omit<RunCommand, "definition" | "budgetUSD" | "candidates"> & {
   baselineOnly?: boolean;
   candidate?: Array<string>;
 };
+type CalibrateFlags = Omit<CalibrationSelection, "file" | "budgetUSD" | "cases"> & { budgetUsd: number; case?: Array<string> };
 type ApiFlags = Pick<ApiRequest, "out" | "data">;
 
 export type CliHandlers = {
   run(command: RunCommand): Promise<void>;
+  calibrate(selection: CalibrationSelection): Promise<void>;
   sessionRunner(requestPath: string): Promise<void>;
   api(request: ApiRequest): Promise<void>;
   skill(request: SkillRequest): Promise<void>;
@@ -72,13 +74,26 @@ export function createProgram(handlers: CliHandlers, paths = { cwd: () => proces
       }));
     });
 
+  program
+    .command("calibrate")
+    .description("Judge known submissions and check each verdict is the one expected")
+    .argument("<file>", "path to the calibration JSON file")
+    .requiredOption("--budget-usd <amount>", "stop admitting cases after recording this cost in USD", Number)
+    .option("--only <task>", "judge only this task's cases")
+    .option("--case <id>", "judge only cases with this ID (repeatable)", (value, ids: Array<string> = []) => [...ids, value])
+    .option("--concurrency <count>", "maximum parallel judgments", Number)
+    .action(async (file: string, flags: CalibrateFlags, command: Command) => {
+      const { budgetUsd, case: cases, ...options } = flags;
+      await handlers.calibrate(parseCommand(command, CalibrationSelection, { ...options, file, budgetUSD: budgetUsd, cases }));
+    });
+
   program.command("internal", { hidden: true })
     .command("session-runner")
     .argument("<request-path>")
     .action((requestPath: string, _flags: unknown, command: Command) => handlers.sessionRunner(parseCommand(command, Nonblank, requestPath)));
 
   program.command("api")
-    .description("Inspect saved runs or calibrate a blind judge")
+    .description("Inspect saved runs or judge one case")
     .argument("<method>")
     .argument("<path>")
     .option("--out <dir>", "runs directory for inspection")
@@ -155,6 +170,18 @@ if (import.meta.main) {
       const stdout = linePrinter(process.stdout);
       await run({ ...options, definition: resolve(cwd, options.definition), repository, git, runsDir }, openRunAccess, import.meta.filename, stdout.print);
       await stdout.flushed();
+    },
+    async calibrate(selection) {
+      const [{ calibrate }, { linePrinter }] = await Promise.all([import("./calibration.ts"), import("./print.ts")]);
+      const { host, effects } = await hostEffects();
+      const stdout = linePrinter(process.stdout);
+      const result = await calibrate(
+        { ...selection, file: resolve(process.cwd(), selection.file) }, (model) => host.openModelCaller(model, effects), stdout.print,
+      );
+      await stdout.flushed();
+      if (!result.calibrated) {
+        process.exitCode = 1;
+      }
     },
     async sessionRunner(requestPath) {
       const { runSessionFile } = await import("./opencode/runner.ts");

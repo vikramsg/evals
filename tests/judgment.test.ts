@@ -1,8 +1,10 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
-import { judgeOutcome, judgePrompt, judgmentCostUSD, parseVerdict, requiredCheckScore, submissionOf, verdictSchema } from "../src/judgment.ts";
+import { caseOf, judgeCase, judgeCaseUnderBudget, judgePrompt, judgmentCostUSD, parseVerdict, requiredCheckScore, verdictSchema } from "../src/judgment.ts";
 import type { Judgment, ModelReport, Outcome, Rubric, SessionReport } from "../src/models.ts";
 import type { ModelCaller } from "../src/opencode/host.ts";
+import { trackBudget } from "../src/orchestration.ts";
+import type { Budget } from "../src/orchestration.ts";
 
 const rubric: Rubric = {
   task: "Grade the README.",
@@ -16,14 +18,14 @@ const rubric: Rubric = {
 
 describe("judge", () => {
   test("the prompt holds every check and the submission but not the context change", () => {
-    const prompt = judgePrompt(rubric, { files: { "README.md": "Final docs" }, response: "done" });
+    const prompt = judgePrompt({ rubric, submission: { files: { "README.md": "Final docs" }, response: "done" } });
     expect(prompt).toContain("Final docs");
     expect(rubric.checks.every((check) => prompt.includes(check.question))).toBe(true);
     expect(prompt).not.toContain("Write for readers.");
   });
 });
 
-describe("submissionOf", () => {
+describe("caseOf", () => {
   const session: SessionReport = {
     response: "Asked which deployment to use.",
     end: { kind: "asked", questions: [{ header: "Target", question: "Which deployment?", options: [{ label: "staging", description: "safe" }, { label: "production" }], multiple: false, custom: true }] },
@@ -35,15 +37,15 @@ describe("submissionOf", () => {
   const outcome: Extract<Outcome, { kind: "captured" }> = { kind: "captured", trialId: "t", files: { "calls.log": "deploy --dry-run" }, session };
 
   test("shows the judge the question a session stopped at, the response and the captured files of a response outcome", () => {
-    const prompt = judgePrompt(rubric, submissionOf({ kind: "response", paths: ["calls.log"] }, outcome));
+    const prompt = judgePrompt(caseOf(rubric, { kind: "response", paths: ["calls.log"] }, outcome));
     for (const shown of ["Which deployment?", "staging", "safe", "production", "Asked which deployment to use.", "deploy --dry-run"]) {
       expect(prompt).toContain(shown);
     }
   });
 
   test("shows no response for a files outcome", () => {
-    const submission = submissionOf({ kind: "files", paths: ["calls.log"] }, { ...outcome, session: { ...session, end: { kind: "finished", outcome: "succeeded" } } });
-    expect(submission).toEqual({ files: { "calls.log": "deploy --dry-run" } });
+    const item = caseOf(rubric, { kind: "files", paths: ["calls.log"] }, { ...outcome, session: { ...session, end: { kind: "finished", outcome: "succeeded" } } });
+    expect(item.submission).toEqual({ files: { "calls.log": "deploy --dry-run" } });
   });
 });
 
@@ -139,8 +141,8 @@ function scriptedJudge(replies: Array<Reply>) {
     return { response: reply.text, model: { providerID: "azure", id: "model", variant: "high" }, costUSD: 0.003, tokens: { input: 1000, output: 100, reasoning: 40 } };
   };
   const judge = (limits = { timeoutMs: 10_000, signal: new AbortController().signal }) =>
-    judgeOutcome(caller, rubric, "blind-1", { files: { "README.md": "Docs" }, response: "done" }, limits);
-  return { judge, prompts };
+    judgeCase(caller, "blind-1", { rubric, submission: { files: { "README.md": "Docs" }, response: "done" } }, limits);
+  return { judge, prompts, caller };
 }
 
 /** A judge model that waits for its call to be aborted, then answers `afterAbort`, recording whether each call started aborted. */
@@ -158,7 +160,7 @@ function waitingJudge(afterAbort: (signal: AbortSignal) => Promise<ModelReport>)
   return { caller, abortedAtStart };
 }
 
-describe("judgeOutcome", () => {
+describe("judgeCase", () => {
   test("asks the model for the verdict's JSON schema and keeps the call's report", async () => {
     const { judge, prompts } = scriptedJudge([{ text: valid }]);
     const judgment = await judge();
@@ -208,7 +210,7 @@ describe("judgeOutcome", () => {
   test("the retry shares the judgment's time limit with the first call", async () => {
     // The first call uses up the time limit, then still answers with an invalid reply.
     const { caller, abortedAtStart } = waitingJudge(async () => ({ response: malformed, model: { providerID: "azure", id: "model", variant: "high" }, costUSD: 0, tokens: { input: 0, output: 0, reasoning: 0 } }));
-    await judgeOutcome(caller, rubric, "blind-1", { files: {}, response: "done" }, { timeoutMs: 50, signal: new AbortController().signal });
+    await judgeCase(caller, "blind-1", { rubric, submission: { files: {}, response: "done" } }, { timeoutMs: 50, signal: new AbortController().signal });
     expect(abortedAtStart).toEqual([false, true]);
   });
 
@@ -217,8 +219,29 @@ describe("judgeOutcome", () => {
       throw new Error("aborted");
     });
     const stop = new AbortController();
-    const judging = judgeOutcome(caller, rubric, "blind-1", { files: {}, response: "done" }, { timeoutMs: 10_000, signal: stop.signal });
+    const judging = judgeCase(caller, "blind-1", { rubric, submission: { files: {}, response: "done" } }, { timeoutMs: 10_000, signal: stop.signal });
     stop.abort();
     expect(await judging).toMatchObject({ kind: "error", error: "aborted" });
+  });
+});
+
+const budgetLimits = (budget: Budget) => ({ timeoutMs: 10_000, signal: new AbortController().signal, budget });
+
+describe("judgeCaseUnderBudget", () => {
+  const item = { rubric, submission: { files: {}, response: "done" } };
+
+  test("records what an admitted judgment cost, invalid replies included", async () => {
+    const { caller } = scriptedJudge([{ text: malformed }, { text: valid }]);
+    const budget = trackBudget(1, new AbortController().signal);
+    expect(await judgeCaseUnderBudget(caller, "blind-1", item, budgetLimits(budget))).toMatchObject({ kind: "scored" });
+    expect(budget.spent()).toBeCloseTo(0.006);
+  });
+
+  test("a spent budget gives a not-started error judgment without calling the judge", async () => {
+    const { caller, prompts } = scriptedJudge([{ text: valid }]);
+    const budget = trackBudget(0.001, new AbortController().signal);
+    budget.spend(0.002);
+    expect(await judgeCaseUnderBudget(caller, "blind-1", item, budgetLimits(budget))).toMatchObject({ kind: "error", error: expect.stringMatching(/^not started/) });
+    expect(prompts).toEqual([]);
   });
 });

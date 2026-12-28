@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 import { z } from "zod";
 import { getRun, listRuns, runResults } from "./artifacts.ts";
-import { judgeOutcome, newBlindId } from "./judgment.ts";
-import { ExperimentResult, HoldoutResult, Judgment, Model, Rubric, RunId, RunRecord, Submission } from "./models.ts";
+import { judgeCase, newBlindId } from "./judgment.ts";
+import { Case, ExperimentResult, HoldoutResult, Judgment, Model, RunId, RunRecord } from "./models.ts";
 import type { SingleModelAccess } from "./opencode/host.ts";
 import type { ApiMethod, ApiRequest, DataSource } from "./models.ts";
 
@@ -24,8 +24,7 @@ const RouteCatalog = z.array(z.object({
 const RunResults = z.object({ tasks: z.record(z.string(), ExperimentResult), holdout: HoldoutResult.nullable() });
 const JudgeBody = z.strictObject({
   model: Model,
-  rubric: Rubric,
-  submission: Submission,
+  case: Case,
   blindId: z.string().min(1).optional(),
   // Node's timers cannot wait beyond a signed 32-bit count of milliseconds.
   timeoutMinutes: z.number().positive().max(2_147_483_647 / 60_000).default(15),
@@ -125,11 +124,11 @@ function routes() {
     route({
       method: "POST", path: "/api/judge",
       parameters: z.strictObject({}), body: JudgeBody, output: Judgment,
-      run: async ({ model, rubric, submission, blindId, timeoutMinutes }, context, signal) => {
+      run: async ({ model, case: item, blindId, timeoutMinutes }, context, signal) => {
         signal.throwIfAborted();
         await using access = await context.openModelCaller(model);
         signal.throwIfAborted();
-        return await judgeOutcome(access.call, rubric, blindId ?? newBlindId(), submission, {
+        return await judgeCase(access.call, blindId ?? newBlindId(), item, {
           timeoutMs: Math.ceil(timeoutMinutes * 60_000), signal,
         });
       },

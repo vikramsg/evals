@@ -7,7 +7,9 @@ Terms used across `evals/`. Each names one thing; the code's data models use the
 | Task | One prompt, context change, rubric and target in an experiment definition, keyed by its ID. Each task has its own experiment. |
 | Environment | What every session and model call of a run shares: the runtime, the judge model, the session model and the sandbox. |
 | Execution | Running one trial: building its fixture, running the session and capturing the outcome. |
-| Judgment | Scoring one outcome blind against the rubric. A judgment passes when every required check passes. |
+| Case | What a judge scores: a rubric and a submission, the part of an outcome the judge sees. A trial's captured outcome, a calibration entry and a `POST /api/judge` request each become one case. |
+| Judgment | Scoring one case blind. A judgment passes when every required check passes. |
+| Calibration | Judging known submissions, each with the verdict it expects, to check that a judge model and rubric decide as intended before an experiment relies on them. The judge is calibrated when every judgment matches its expected verdict. |
 | Experiment | Scheduling a task's trials and judgments, comparing each candidate's pass rate with the baseline's and deciding whether each candidate is accepted. |
 | Fixture | The task's starting filesystem: a repository with one commit and, when the task needs it, an uncommitted change. |
 | Upstream repository | A Git repository pinned to named commits, such as the project a change updates, that task sessions can read. |
