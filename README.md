@@ -16,17 +16,17 @@ On Linux, `bwrap`, `socat` and `rg` must be in a system tool directory on `PATH`
 ## Credentials
 
 - The harness used is `opencode` so `opencode auth login` is required before running experiments.
+- `claude-agent` sessions sign in with Claude Code (`claude auth login`), not OpenCode; for longer runs, set `EVALS_CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.
+- Other session providers need an API key stored in OpenCode (OAuth sign-ins are refused), and a `baseURL` or Azure `resourceName` in the global OpenCode config, `~/.config/opencode/opencode.json` or `.jsonc` (under `$XDG_CONFIG_HOME` when set to an absolute path).
 
 ## Run an experiment
 
 ```sh
-evals run ./experiment.ts --budget-usd 15
+evals run ./experiment.ts --budget-usd 15          # run an experiment
+evals calibrate ./calibration.json --budget-usd 1  # calibrate a judge
 ```
 
-
-```sh
-evals calibrate ./calibration.json --budget-usd 1
-```
+See `evals <command> --help` for flags, and `evals api get /api/schema/definition` and `evals api get /api/doc` for the definition and calibration schemas.
 
 ## Config
 
@@ -39,23 +39,11 @@ evals calibrate ./calibration.json --budget-usd 1
 - Select another file with `evals --config <file>` or `EVALS_CONFIG`.
 - `EVALS_REPO` and `EVALS_RUNS_DIR` override the file; flags override both.
 
-
 ## Bundled skill
 
 `evals skill install agent-eval` installs the skill into `.agents/skills`; use `--global` for `~/.agents/skills`, `--dir <path>` for another directory and `--force` to replace an install. `evals skill list`, `show agent-eval` and `path agent-eval` list, print and locate it.
 
-## Develop
-
-The [architecture](docs/ARCHITECTURE.md) shows how the commands share one judging path.
-
-```sh
-pnpm typecheck
-pnpm lint
-pnpm test        # fast, in-process fakes
-pnpm test:real   # real sandbox and OpenCode against a fake model; no paid calls
-```
-
-## Inspect and calibrate
+## API
 
 ```sh
 evals api get /api/doc                     # routes and JSON Schemas
@@ -69,3 +57,13 @@ evals api post /api/calibrate --data @calibrate.json   # calibrate a judge (paid
 
 `--data` takes inline JSON, `@file` or `-` for stdin.
 
+## Develop
+
+The [architecture](docs/ARCHITECTURE.md) shows how the commands share one judging path.
+
+```sh
+pnpm typecheck
+pnpm lint
+pnpm test        # fast, in-process fakes
+pnpm test:real   # real sandbox and OpenCode against a fake model; no paid calls
+```
