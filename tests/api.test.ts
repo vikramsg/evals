@@ -4,9 +4,8 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { api } from "../src/api.ts";
 import type { ApiContext } from "../src/api.ts";
-import { Secret } from "../src/credentials.ts";
 import { RunRecord } from "../src/models.ts";
-import { bindResponses } from "../src/provider-auth.ts";
+import type { ModelCaller } from "../src/opencode/host.ts";
 
 const id = "2026-12-26T120000Z";
 const task = {
@@ -14,10 +13,7 @@ const task = {
   judgment: { checks: { required: [], reported: [], precision: [], recall: [] } },
   experiment: { trialsPerVariant: 1, target: 1 },
 } as const;
-const model = {
-  upstream: "https://example.invalid/v1", providerID: "azure", id: "model", variant: "high",
-  providerSettings: {}, modelSettings: {}, price: { inputUSDPerMillion: 1, outputUSDPerMillion: 1 },
-} as const;
+const model = { providerID: "azure", id: "model", variant: "high" } as const;
 const record = RunRecord.parse({
   run: { id, started: "2026-12-26T12:00:00.000Z", finished: "2026-12-26T12:00:30.000Z", definition: { path: "experiment.ts" } },
   environment: { runtime: { platform: "linux", node: "26.8.1" }, model, session: { model, maxStepsPerSession: 200 } },
@@ -49,7 +45,7 @@ function context(overrides: Partial<ApiContext> = {}): ApiContext {
     runsDir: async (out) => join(cwd, out ?? "default"),
     readStdin: unexpected,
     readDataFile: unexpected,
-    judgeTransport: unexpected,
+    openModelCaller: unexpected,
     ...overrides,
   };
 }
@@ -148,37 +144,35 @@ const calibration = {
 const checks = { clear: { passed: true, reason: "The note is clear." } };
 const judge = { method: "POST", path: "/api/judge" } as const;
 const inline = (text: string) => ({ kind: "inline", text }) as const;
-const testTransport = (fetchModel: typeof fetch, key = "fake"): ApiContext["judgeTransport"] =>
-  (model, signal) => bindResponses(model, async () => Secret.parse(key), fetchModel, signal);
-
-function modelReply(reply: string) {
-  return Response.json({
-    status: "completed",
-    output: [{ type: "message", content: [{ type: "output_text", text: reply }] }],
-    usage: { input_tokens: 200, output_tokens: 50, output_tokens_details: { reasoning_tokens: 10 } },
-  });
+/** Model calls answered by `call`, recording the models opened and whether they were released. */
+function testModels(call: ModelCaller) {
+  const opened: Array<unknown> = [];
+  const released: Array<boolean> = [];
+  const openModelCaller: ApiContext["openModelCaller"] = async (model) => {
+    opened.push(model);
+    return { call, [Symbol.asyncDispose]: async () => void released.push(true) };
+  };
+  return { openModelCaller, opened, released };
 }
 
-test("judge sends the blind submission as structured output and returns the scored judgment and usage", async () => {
-  const key = "fake-key";
+function modelReply(reply: string) {
+  return { response: reply, model: { ...model }, costUSD: 0.00025, tokens: { input: 200, output: 50, reasoning: 10 } };
+}
+
+test("judge asks the model about the blind submission, releases the model and returns the scored judgment and usage", async () => {
+  const models = testModels(async (prompt) => {
+    expect(prompt).toContain(calibration.submission.files["note.md"]);
+    expect(prompt).not.toContain("calibration");
+    return modelReply(JSON.stringify({ checks }));
+  });
   const response = await api(
     { ...judge, data: inline(JSON.stringify({ ...calibration, blindId: "calibration", timeoutMinutes: 1 })) },
     new AbortController().signal,
-    context({
-      judgeTransport: testTransport(async (url, init) => {
-        expect(url).toBe(`${model.upstream}/responses`);
-        expect(new Headers(init?.headers).get("api-key")).toBe(key);
-        expect(JSON.parse(String(init?.body))).toMatchObject({
-          model: model.id, reasoning: { effort: model.variant }, store: false,
-          input: expect.stringContaining(calibration.submission.files["note.md"]),
-          text: { format: { type: "json_schema", strict: true } },
-        });
-        expect(String(init?.body)).not.toContain("calibration");
-        return modelReply(JSON.stringify({ checks }));
-      }, key),
-    }),
+    context({ openModelCaller: models.openModelCaller }),
   );
   expect(response).toMatchObject({ kind: "scored", blindId: "calibration", checks, report: { tokens: { input: 200, output: 50, reasoning: 10 }, costUSD: 0.00025 } });
+  expect(models.opened).toEqual([model]);
+  expect(models.released).toEqual([true]);
 });
 
 test("judge resolves the data file relative to the caller and generates an ID", async () => {
@@ -190,7 +184,7 @@ test("judge resolves the data file relative to the caller and generates an ID", 
         expect(path).toBe(join(cwd, "nested", "judge.json"));
         return JSON.stringify(calibration);
       },
-      judgeTransport: testTransport(async () => modelReply(JSON.stringify({ checks }))),
+      openModelCaller: testModels(async () => modelReply(JSON.stringify({ checks }))).openModelCaller,
     }),
   );
   expect(judgment).toMatchObject({ kind: "scored", blindId: expect.stringMatching(/^[0-9a-f]{12}$/) });
@@ -202,7 +196,7 @@ test("judge reads calibration data from stdin", async () => {
     new AbortController().signal,
     context({
       readStdin: async () => JSON.stringify(calibration),
-      judgeTransport: testTransport(async () => modelReply(JSON.stringify({ checks }))),
+      openModelCaller: testModels(async () => modelReply(JSON.stringify({ checks }))).openModelCaller,
     }),
   );
   expect(judgment).toMatchObject({ kind: "scored", checks });
@@ -212,7 +206,7 @@ test("judge returns each invalid reply after one retry", async () => {
   const judgment = await api(
     { ...judge, data: inline(JSON.stringify(calibration)) },
     new AbortController().signal,
-    context({ judgeTransport: testTransport(async () => modelReply("not a verdict")) }),
+    context({ openModelCaller: testModels(async () => modelReply("not a verdict")).openModelCaller }),
   );
   expect(judgment).toMatchObject({
     kind: "error",
@@ -240,12 +234,12 @@ test("cancellation aborts an in-flight judge request", async () => {
     { ...judge, data: inline(JSON.stringify(calibration)) },
     stop.signal,
     context({
-      judgeTransport: testTransport(async (_url, init) => {
+      openModelCaller: testModels(async (_prompt, signal) => {
         started.resolve();
-        return new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener("abort", () => reject(new Error("cancelled request")), { once: true });
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new Error("cancelled request")), { once: true });
         });
-      }),
+      }).openModelCaller,
     }),
   );
   await started.promise;

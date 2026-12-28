@@ -1,16 +1,39 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { Secret } from "../../src/credentials.ts";
 import type { SessionHost } from "../../src/environment.ts";
-import type { ExecutionHarness } from "../../src/models.ts";
-import { prepareSessionLaunch } from "../../src/provider-auth.ts";
+import type { ExecutionHarness, Model } from "../../src/models.ts";
+import { openRunAccess } from "../../src/opencode/host.ts";
+import type { HostEffects } from "../../src/opencode/host.ts";
 import { openSandbox, sessionRuntime } from "../../src/sandbox.ts";
 import { startFakeUpstream } from "./fake-upstream.ts";
 
 export const fakeRealKey = "fake-real-key-0123456789";
 
 export const harness: ExecutionHarness = { agent: "build", permissions: [{ action: "question", resource: "*", effect: "deny" }] };
+
+/**
+ * Effects that start OpenCode on a config with only an Azure provider at `baseURL`, which stores `fakeRealKey` as its
+ * active credential.
+ */
+export function fakeAzureEffects(baseURL: string, models: ReadonlyArray<string>): HostEffects {
+  const config = { providers: { azure: { settings: { transport: "http", baseURL }, models: Object.fromEntries(models.map((id) => [id, { settings: { reasoningSummary: "auto" } }])) } } };
+  return {
+    async start(configDirectory) {
+      const { OpenCode } = await import("@opencode/sdk");
+      return OpenCode.create({
+        database: { path: ":memory:" },
+        config: { directory: configDirectory, project: false, claude: false, content: JSON.stringify(config) },
+        instructions: { claude: false },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+        events: { persist: false },
+      });
+    },
+    readCredentials: async () => JSON.stringify([{ id: "c", integrationID: "azure", label: "fake", active: true, value: { type: "key", key: fakeRealKey } }]),
+    listTimeoutMs: 30_000,
+  };
+}
 
 /** The real sandbox in front of a fake Azure model endpoint on loopback, its only allowed host. Dispose it to stop them and remove its sessions. */
 export async function startRealHost() {
@@ -26,10 +49,13 @@ export async function startRealHost() {
   const runtime = await sessionRuntime(process.env.EVALS_TEST_ENTRYPOINT ?? join(packageRoot, "src", "cli.ts"), repository, runs);
   const id = "gpt-6.2-sol";
   const upstream = await startFakeUpstream(id);
-  const launch = await prepareSessionLaunch(
-    { providerID: "azure", id, variant: "high", upstream: upstream.url.href, providerSettings: { transport: "http" }, modelSettings: { reasoningSummary: "auto" } },
-    async () => Secret.parse(fakeRealKey),
-  );
+  const model: Model = { providerID: "azure", id, variant: "high" };
+  const opencode = await openRunAccess(model, model, {
+    ...fakeAzureEffects(upstream.url.href, [id]),
+    resolveCredential: () => Promise.reject(new Error("no Claude subscription in real tests")),
+    executable: () => Promise.reject(new Error("no Claude Code in real tests")),
+  });
+  const launch = opencode.session;
   const { allowedHosts } = launch;
   const sandbox = await openSandbox(allowedHosts);
   const host: SessionHost = { launch, maxStepsPerSession: 20, sandbox, runtime, sessionsRoot };
@@ -41,6 +67,7 @@ export async function startRealHost() {
     repository,
     async [Symbol.asyncDispose]() {
       await sandbox[Symbol.asyncDispose]();
+      await opencode[Symbol.asyncDispose]();
       await upstream[Symbol.asyncDispose]();
       await rm(root, { recursive: true, force: true });
     },

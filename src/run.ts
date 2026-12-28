@@ -14,7 +14,6 @@ import type { BlindOutcome, ExperimentSteps } from "./experiment.ts";
 import { fixturePlanner, prepareUpstreamCopies } from "./fixture.ts";
 import type { FixturePlan, FixturePlanner, Git } from "./fixture.ts";
 import { judgeOutcome, judgmentCostUSD, newBlindId, passes, submissionOf } from "./judgment.ts";
-import type { JudgeModel, ResponsesTransport } from "./judgment.ts";
 import { Definition, RunId } from "./models.ts";
 import type {
   Candidate,
@@ -29,7 +28,6 @@ import type {
   OptimizationResult,
   Outcome,
   Rubric,
-  SessionModel,
   RunConfiguration,
   RunRecord,
   RunSelection,
@@ -39,6 +37,7 @@ import type {
 } from "./models.ts";
 import { openSandbox, sessionRuntime } from "./sandbox.ts";
 import type { SessionHost, SessionJob, SessionLaunch } from "./environment.ts";
+import type { ModelCaller, RunModelAccess } from "./opencode/host.ts";
 import { searchContext } from "./search.ts";
 import type { SearchPlan, SearchTask } from "./search.ts";
 
@@ -55,10 +54,8 @@ export type RunOptions = RunSelection & {
   runsDir: string;
 };
 
-export type RunAuthentication = {
-  responses(model: Model): Promise<ResponsesTransport>;
-  session(model: SessionModel): Promise<SessionLaunch>;
-};
+/** Opens calls to the run's judge and optimizer model, and the sign-in of its sessions' model. */
+export type RunAuthentication = (model: Model, sessionModel: Model) => Promise<RunModelAccess>;
 
 type ResolvedTask = Task & { id: string; fixture: FixtureSource };
 type RunChoices = Omit<RunSelection, "definition"> & { definitionPath: string };
@@ -132,8 +129,7 @@ function describeRun(
   const started = context.started.toISOString();
   const { reference } = definition.judgment;
   const { model, sessionModel } = definition.environment;
-  const { price: _, ...modelSettings } = model;
-  const session = sessionModel ?? modelSettings;
+  const session = sessionModel ?? model;
   return {
     // The run ID is the UTC start time to the second, such as 2026-12-12T170544Z.
     run: { id: RunId.parse(`${started.slice(0, 19).replaceAll(":", "")}Z`), started, definition: { path: options.definitionPath } },
@@ -169,7 +165,8 @@ export function resolveRun(definition: Definition, options: RunChoices, context:
 type RunContext = {
   host: SessionHost;
   git: Git;
-  judge: JudgeModel;
+  /** The run's model, for judge and optimizer calls. */
+  model: ModelCaller;
   harness: RunConfiguration["execution"]["harness"];
   judgmentTimeoutMs: number;
   /** What fills a task session's upstream directory for `fixture`; undefined when it has no upstream repositories. */
@@ -257,7 +254,7 @@ function recordTrial(run: RunContext, outcome: Outcome): void {
 
 async function judgeTrial(run: RunContext, task: SearchTask, blindId: string, outcome: BlindOutcome): Promise<Judgment> {
   const judgment: Judgment = run.admit()
-    ? await judgeOutcome(run.judge, task.judgment, blindId, submissionOf(task.execution.outcome, outcome), { timeoutMs: run.judgmentTimeoutMs, signal: run.signal })
+    ? await judgeOutcome(run.model, task.judgment, blindId, submissionOf(task.execution.outcome, outcome), { timeoutMs: run.judgmentTimeoutMs, signal: run.signal })
     : { kind: "error", blindId, error: notStarted };
   const costUSD = judgmentCostUSD(judgment);
   run.spend(costUSD);
@@ -294,17 +291,11 @@ type Comparison = { kind: "baseline-only" }
 type RunSearch = (key: string, search: SearchPlan, label: SearchLabel) => Promise<OptimizationResult>;
 
 function searchForRun(run: RunContext, files: RunFiles, plan: FixturePlanner, optimize: typeof optimizeContext): RunSearch {
-  const { model, transport } = run.judge;
-  const timedTransport: ResponsesTransport = {
-    url: transport.url,
-    fetch: (input, init) => transport.fetch(input, {
-      ...init,
-      signal: AbortSignal.any([run.signal, AbortSignal.timeout(run.judgmentTimeoutMs), ...(init?.signal ? [init.signal] : [])]),
-    }),
-  };
+  const timedModel: ModelCaller = (prompt, signal) =>
+    run.model(prompt, AbortSignal.any([run.signal, AbortSignal.timeout(run.judgmentTimeoutMs), ...(signal ? [signal] : [])]));
   return async (key, search, label) => {
-    const result = await searchContext(search, join(files.out, key), model, {
-      plan, optimize, log: files.log, model: timedTransport, admit: run.admit, spend: run.spend,
+    const result = await searchContext(search, join(files.out, key), {
+      plan, optimize, log: files.log, model: timedModel, admit: run.admit, spend: run.spend,
       steps: (task, dir, planOf) => trialSteps(run, task, dir, planOf),
     });
     files.searches[key] = { ...result.cost, selected: result.selectedChange !== null };
@@ -487,12 +478,12 @@ export async function run(
   const { tasks, shared, configuration } = await loadDefinition(options, effects);
   const model = configuration.environment.model;
   const session = configuration.environment.session;
-  const transport = await authentication.responses(model);
-  const launch = await authentication.session(session.model);
 
   await using resources = new AsyncDisposableStack();
+  // First in, so OpenCode stops only after every session and call that uses it.
+  const access = resources.use(await authentication(model, session.model));
   const { runs, out, log } = await prepareRunDirectory(options.runsDir, configuration.run.id, resources, effects.progress);
-  const host = await prepareSessionHost(launch, session.maxStepsPerSession, entrypoint, options.repository, runs, resources, effects);
+  const host = await prepareSessionHost(access.session, session.maxStepsPerSession, entrypoint, options.repository, runs, resources, effects);
   const stop = new AbortController();
   resources.defer(effects.onInterrupt(() => stop.abort()));
   const { budgetUSD, concurrency } = configuration.experiment.orchestration;
@@ -503,7 +494,7 @@ export async function run(
     const selected = Object.values(tasks);
     const context: RunContext = {
       host, git: options.git, log, concurrency, signal: stop.signal, random: effects.random,
-      admit: budget.admit, spend: budget.spend, judge: { model, transport },
+      admit: budget.admit, spend: budget.spend, model: access.model,
       harness: configuration.execution.harness, judgmentTimeoutMs: configuration.judgment.judgmentTimeoutMinutes * 60_000,
       upstreamOf: await prepareUpstreamCopies(options.git, selected.map(({ fixture }) => fixture), host.sessionsRoot),
     };

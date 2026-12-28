@@ -7,7 +7,8 @@ import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SessionReport } from "./models.ts";
-import type { PermissionRule, SandboxEnvironment, SeedTurn, SessionLaunchRequest, SessionRequest, StopCondition } from "./models.ts";
+import type { PermissionRule, SandboxEnvironment, SeedTurn, StopCondition } from "./models.ts";
+import type { SessionLaunchRequest, SessionRequest } from "./opencode/schema.ts";
 import { sessionPolicy } from "./sandbox.ts";
 import type { Runtime, Sandbox } from "./sandbox.ts";
 

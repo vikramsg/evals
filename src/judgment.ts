@@ -1,12 +1,14 @@
 /**
- * Blind judging of one outcome, and whether a judgment passes. The judge is one Responses API call from the host to the
- * Azure model, with no tools, whose answer must match a strict JSON schema of the rubric's checks. Its prompt holds the
+ * Blind judging of one outcome, and whether a judgment passes. The judge is one model call through the host's OpenCode,
+ * with no tools, whose answer must match a strict JSON schema of the rubric's checks. Its prompt holds the
  * rubric, the task materials, the judge-only example and the outcome, and nothing about the variant, the context or the
  * session that produced the outcome.
  */
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import type { AskedQuestion, InvalidReply, Judgment, Model, ModelReport, Outcome, OutcomeSpec, Rubric, Submission } from "./models.ts";
+import type { AskedQuestion, InvalidReply, Judgment, ModelReport, Outcome, OutcomeSpec, Rubric, Submission } from "./models.ts";
+import { jsonReplyInstruction, unfence } from "./opencode/host.ts";
+import type { ModelCaller } from "./opencode/host.ts";
 
 export function newBlindId(): string {
   return randomBytes(6).toString("hex");
@@ -18,8 +20,6 @@ export function submissionOf(spec: OutcomeSpec, outcome: Pick<Extract<Outcome, {
   return { files: outcome.files, ...(spec.kind === "response" && { response }), ...(end.kind === "asked" && { questions: end.questions }) };
 }
 
-export type ResponsesTransport = { url: string; fetch: typeof fetch };
-export type JudgeModel = { transport: ResponsesTransport; model: Model };
 
 const renderQuestion = (question: AskedQuestion) =>
   [
@@ -47,12 +47,13 @@ export function judgePrompt(rubric: Rubric, submission: Submission): string {
     `# Task materials\n\n${rubric.materials}`,
     `# Example of a good outcome\n\nThis is one acceptable outcome, for reference only. A submission does not need to match its wording or structure.\n\n${rubric.example}`,
     `# Submission\n\n${renderSubmission(submission)}`,
+    jsonReplyInstruction(z.toJSONSchema(verdictSchema(rubric), { target: "draft-7" })),
   ].join("\n\n");
 }
 
 const CheckAnswer = z.strictObject({ passed: z.boolean(), reason: z.string() });
 
-/** The verdict for `rubric`: an answer to exactly its checks. Strict objects, so its JSON schema meets strict structured outputs. */
+/** The verdict for `rubric`: an answer to exactly its checks, and nothing else. */
 export function verdictSchema(rubric: Rubric) {
   return z.strictObject({ checks: z.strictObject(Object.fromEntries(rubric.checks.map((check) => [check.id, CheckAnswer]))) });
 }
@@ -71,9 +72,12 @@ const JsonString = z.codec(z.string(), z.unknown(), {
   encode: (value) => JSON.stringify(value),
 });
 
-/** Parses the judge's reply. Fails unless it is one JSON object that answers exactly the rubric's checks. */
+/**
+ * Parses the judge's reply. Fails unless it is one JSON object, optionally in one markdown code fence, that answers
+ * exactly the rubric's checks.
+ */
 export function parseVerdict(rubric: Rubric, reply: string) {
-  return JsonString.pipe(verdictSchema(rubric)).safeDecode(reply);
+  return JsonString.pipe(verdictSchema(rubric)).safeDecode(unfence(reply));
 }
 
 /** Whether a scored judgment passes: every required check of the rubric passed. Other checks are only reported. */
@@ -108,70 +112,13 @@ export function judgmentCostUSD(judgment: Judgment): number {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** An output item of type `message`: the answer text, or the model's refusal. Other items, such as reasoning, are skipped. */
-const Message = z.object({
-  type: z.literal("message"),
-  content: z.array(z.discriminatedUnion("type", [z.object({ type: z.literal("output_text"), text: z.string() }), z.object({ type: z.literal("refusal"), refusal: z.string() })])),
-});
-
-const OtherOutput = z.object({ type: z.string().refine((type) => type !== "message") }).transform(() => null);
-
-const JudgeResponse = z.object({
-  status: z.string(),
-  incomplete_details: z.object({ reason: z.string() }).nullish(),
-  output: z.array(z.union([Message, OtherOutput])),
-  usage: z.object({ input_tokens: z.int(), output_tokens: z.int(), output_tokens_details: z.object({ reasoning_tokens: z.int() }).optional() }),
-});
-
-/**
- * One judge call's answer with what it cost: `answered` when the response completed with text, `unanswered` with why
- * when it did not complete, such as at its token limit, or the model refused.
- */
+/** One judge call's answer with what it cost, or, when the reply is empty, why it did not answer. */
 type JudgeReply = { kind: "answered"; report: ModelReport } | { kind: "unanswered"; reason: string; report: ModelReport };
 
-/**
- * Calls the judge model once and bills the call at the model's price. Rejects when the call fails, returns an HTTP
- * error, or its reply has no usage to bill.
- */
-async function callJudge(judgeModel: JudgeModel, rubric: Rubric, prompt: string, signal: AbortSignal): Promise<JudgeReply> {
-  const { model } = judgeModel;
-  const { url, fetch } = judgeModel.transport;
-  const response = await fetch(`${url}/responses`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      model: model.id,
-      reasoning: { effort: model.variant },
-      // Judge prompts hold the rubric, its reference material and the outcome; the provider keeps none of them.
-      store: false,
-      input: prompt,
-      text: { format: { type: "json_schema", strict: true, name: "verdict", schema: z.toJSONSchema(verdictSchema(rubric), { target: "draft-7" }) } },
-    }),
-    signal,
-  });
-  if (!response.ok) {
-    // Releases the connection the unread body holds.
-    await response.body?.cancel();
-    throw new Error(`the judge model call failed with HTTP ${response.status}`);
-  }
-  const { status, incomplete_details: incomplete, output, usage } = JudgeResponse.parse(await response.json());
-  const content = output.flatMap((item) => item?.content ?? []);
-  const refusal = content.flatMap((part) => (part.type === "refusal" ? [part.refusal] : []));
-  const text = content.flatMap((part) => (part.type === "output_text" ? [part.text] : []));
-  const report: ModelReport = {
-    response: (refusal.length > 0 ? refusal : text).join(""),
-    model: { providerID: model.providerID, id: model.id, variant: model.variant },
-    costUSD: (usage.input_tokens * model.price.inputUSDPerMillion + usage.output_tokens * model.price.outputUSDPerMillion) / 1e6,
-    tokens: { input: usage.input_tokens, output: usage.output_tokens, reasoning: usage.output_tokens_details?.reasoning_tokens ?? 0 },
-  };
-  // A response cut off at its token limit can still end in a valid verdict, so only a completed one is scored.
-  if (status !== "completed") {
-    return { kind: "unanswered", reason: `the judge's response is ${status}${incomplete ? `: ${incomplete.reason}` : ""}`, report };
-  }
-  if (refusal.length > 0) {
-    return { kind: "unanswered", reason: `the judge refused: ${report.response}`, report };
-  }
-  return { kind: "answered", report };
+/** Calls the judge model once. Rejects when the call fails. */
+async function callJudge(judge: ModelCaller, prompt: string, signal: AbortSignal): Promise<JudgeReply> {
+  const report = await judge(prompt, signal);
+  return report.response.trim() === "" ? { kind: "unanswered", reason: "the judge gave an empty reply", report } : { kind: "answered", report };
 }
 
 /** A reply as a scored judgment, or why it is not a valid verdict. */
@@ -192,7 +139,7 @@ function verdictOf(rubric: Rubric, blindId: string, reply: JudgeReply): Extract<
  * `error` judgment. Failed calls are not retried. `limits.timeoutMs` bounds the whole judgment, retry included.
  */
 export async function judgeOutcome(
-  judgeModel: JudgeModel,
+  judge: ModelCaller,
   rubric: Rubric,
   blindId: string,
   submission: Submission,
@@ -207,7 +154,7 @@ export async function judgeOutcome(
   for (let call = 0; call < maxCalls; call += 1) {
     let reply: JudgeReply;
     try {
-      reply = await callJudge(judgeModel, rubric, prompt, deadline);
+      reply = await callJudge(judge, prompt, deadline);
     } catch (error) {
       return { kind: "error", blindId, error: message(error), ...withInvalid() };
     }

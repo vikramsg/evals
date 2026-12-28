@@ -6,7 +6,7 @@ import { evaluateProposal } from "./experiment.ts";
 import type { ExperimentSteps } from "./experiment.ts";
 import { readContext, taskPaths } from "./fixture.ts";
 import type { FixturePlan, FixturePlanner } from "./fixture.ts";
-import type { ContextOptimization, ContextScore, FixtureSource, Model, OptimizationResult, Proposal, Rubric, Trial, TrialExecution, TrialFeedback } from "./models.ts";
+import type { ContextOptimization, ContextScore, FixtureSource, OptimizationResult, Proposal, Rubric, Trial, TrialExecution, TrialFeedback } from "./models.ts";
 
 export type SearchTask = { id: string; execution: TrialExecution; fixture: FixtureSource; judgment: Rubric };
 type StartingTask = { task: SearchTask; starting: FixturePlan };
@@ -104,12 +104,12 @@ async function evaluateSearchTask(
 }
 
 /** Freezes the optimization result before returning a change that a comparison can use. */
-export async function searchContext(search: SearchPlan, dir: string, model: Model, effects: SearchEffects): Promise<OptimizationResult> {
+export async function searchContext(search: SearchPlan, dir: string, effects: SearchEffects): Promise<OptimizationResult> {
   const prepared = await prepareSearch(search, effects.plan);
   const batches = join(dir, "search");
   await mkdir(batches, { recursive: true });
   const tasks = search.tasks.map(({ id, execution }) => ({ id, prompt: execution.prompt }));
-  const result = await effects.optimize(search.optimization, { tasks, model }, prepared.contexts, {
+  const result = await effects.optimize(search.optimization, { tasks }, prepared.contexts, {
     model: effects.model,
     admit: effects.admit,
     spend: effects.spend,

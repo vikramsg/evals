@@ -92,7 +92,7 @@ describe("Definition with a search and a holdout", () => {
     experiment: { trialsPerVariant: 3, target: 2 / 3 },
   });
   const base = {
-    environment: { model: { upstream: "https://example.invalid/v1", providerID: "azure", id: "m", variant: "high", providerSettings: {}, modelSettings: {}, price: { inputUSDPerMillion: 2, outputUSDPerMillion: 10 } } },
+    environment: { model: { providerID: "azure", id: "m", variant: "high" } },
     execution: { harness: { agent: "build", permissions: [] }, fixture: { baseCommit: "a".repeat(40), changeCommit: "b".repeat(40), exclude: [], baseEdits: [] } },
     judgment: {},
   };

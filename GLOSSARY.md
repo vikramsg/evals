@@ -16,7 +16,7 @@ Terms used across `evals/`. Each names one thing; the code's data models use the
 | Seed | Earlier conversation turns a task session continues; the prompt is the next user turn. |
 | Stop condition | When a task session ends: when the agent finishes, as soon as a named fixture file exists, or at the first question the agent raises to the user. What the judge sees is the outcome the task names, with that question when there is one. |
 | Harness | The agent program held fixed across variants: OpenCode, its agent and its permissions. Only task sessions run one. |
-| Session model | The model every task session runs on, including its reasoning effort and settings: the judge model, or a Claude model on a Claude subscription. |
+| Session model | The OpenCode model and variant every task session runs on: the judge model unless the definition names a `sessionModel`, such as a Claude model on a Claude subscription. |
 | Sandbox environment | What exists for one session: a fresh workspace, home and state directory, and the runtime that starts OpenCode. |
 | Sandbox policy | What a session may do: which paths it may read and write, and which hosts it may reach. |
 | Judge model | The model that scores one outcome against the rubric, in a fresh model call that never sees the variant. |

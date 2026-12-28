@@ -14,8 +14,9 @@
 import { AxACE, AxAIOpenAIResponsesBase, AxGEPA, AxGen, AxSignature, axAIOpenAIResponsesDefaultConfig } from "@ax-llm/ax";
 import type { AxACEPlaybook, AxAIFeatures, AxAIOpenAIResponsesRequest, AxAIService, AxGEPAAdapter, AxOptimizableComponent, AxProgrammable } from "@ax-llm/ax";
 import { z } from "zod";
-import type { ResponsesTransport } from "./judgment.ts";
-import type { Context, ContextChange, ContextOptimization, ContextScore, FileEdit, Model, OptimizationResult, Proposal, ProposalResult, TrialFeedback } from "./models.ts";
+import type { Context, ContextChange, ContextOptimization, ContextScore, FileEdit, OptimizationResult, Proposal, ProposalResult, TrialFeedback } from "./models.ts";
+import { jsonReplyInstruction, unfence } from "./opencode/host.ts";
+import type { ModelCaller } from "./opencode/host.ts";
 
 export type SearchDeps = {
   /**
@@ -23,8 +24,8 @@ export type SearchDeps = {
    * them blind. A scored result lists its feedback in the order of `examples`.
    */
   evaluate(proposal: Proposal | null, examples: ReadonlyArray<Example>): Promise<ContextScore>;
-  /** The authenticated transport for optimizer calls. */
-  model: ResponsesTransport;
+  /** Calls the optimizer model. */
+  model: ModelCaller;
   /** False once no more paid work may start: the run was stopped or its budget is spent. */
   admit(): boolean;
   /** Records the cost of one optimizer model call. */
@@ -39,14 +40,11 @@ type AceExample = Example & { prompt: string };
 type Prediction = { review: string; judgeReasons: Array<string> };
 type EvaluateTexts = (texts: ReadonlyArray<string>, batch: ReadonlyArray<Example>) => Promise<Array<TrialFeedback>>;
 
-const Usage = z.object({ usage: z.object({ input_tokens: z.number(), output_tokens: z.number() }) });
-const OptimizerReply = z.object({
-  status: z.string(),
-  incomplete_details: z.object({ reason: z.string() }).nullish(),
-  output: z.array(z.looseObject({ type: z.string(), phase: z.string().nullish() })).nullish(),
-});
-const AnswerMessage = z.object({
-  content: z.array(z.object({ type: z.string(), text: z.string().optional() })),
+/** The parts of Ax's Responses API request an optimizer prompt is made of. */
+const ResponsesRequest = z.object({
+  instructions: z.string().optional(),
+  input: z.union([z.string(), z.array(z.object({ role: z.string().optional(), content: z.union([z.string(), z.array(z.object({ text: z.string().optional() }))]) }))]),
+  text: z.object({ format: z.object({ schema: z.record(z.string(), z.json()).optional() }) }).optional(),
 });
 const CuratorRequest = z.object({
   text: z.object({ format: z.object({ schema: z.object({ properties: z.object({ operations: z.object({}) }) }) }) }),
@@ -185,37 +183,25 @@ function proposalEvaluator(
   };
 }
 
-function optimizerAnswer(body: unknown): string {
-  const reply = OptimizerReply.safeParse(body);
-  if (!reply.success) {
-    throw new Error("invalid Responses API reply");
-  }
-  const { status, incomplete_details: incomplete, output } = reply.data;
-  if (status !== "completed") {
-    throw new Error(`response status is ${status}${incomplete ? `: ${incomplete.reason}` : ""}`);
-  }
-  // Ax takes the last non-commentary message as the result. Reasoning and commentary are not answers.
-  const message = output?.findLast((item) => item.type === "message" && item.phase !== "commentary");
-  const answer = AnswerMessage.safeParse(message);
-  const parts = answer.success ? answer.data.content : [];
-  if (parts.some((part) => part.type === "refusal")) {
-    throw new Error("the optimizer model refused");
-  }
-  const text = parts.filter((part) => part.type === "output_text").map((part) => part.text).join("");
-  if (!text.trim()) {
-    throw new Error("response has no output with answer text");
-  }
-  return text;
+/** Ax's Responses API request as one prompt: its instructions, each input message and the answer's JSON schema. */
+function responsesPrompt(body: unknown): string {
+  const { instructions, input, text } = ResponsesRequest.parse(body);
+  const messages = typeof input === "string"
+    ? [input]
+    : input.map(({ role, content }) => {
+      const words = typeof content === "string" ? content : content.flatMap((part) => (part.text === undefined ? [] : [part.text])).join("");
+      return role === undefined || role === "user" ? words : `# ${role} message\n\n${words}`;
+    });
+  const schema = text?.format.schema;
+  return [...(instructions === undefined ? [] : [instructions]), ...messages, ...(schema === undefined ? [] : [jsonReplyInstruction(schema)])].join("\n\n");
 }
 
-/** Bills before checking the answer. Ax retries thrown failures and server errors, so return a refusal on failure. */
-function optimizerFetch(
-  optimization: ContextOptimization,
-  price: Model["price"],
-  deps: Pick<SearchDeps, "model" | "admit" | "spend">,
-  progress: SearchProgress,
-): typeof fetch {
-  return async (input, init) => {
+/**
+ * Answers Ax's Responses API requests through the optimizer model, billing each call at the cost it reports before
+ * checking the answer. Ax retries thrown failures and server errors, so return a refusal on failure.
+ */
+function optimizerFetch(optimization: ContextOptimization, deps: Pick<SearchDeps, "model" | "admit" | "spend">, progress: SearchProgress): typeof fetch {
+  return async (_input, init) => {
     if (!progress.halt && !deps.admit()) {
       progress.halt = { kind: "failed", error: new Error("not started: the run was stopped or the budget was spent") };
     }
@@ -223,39 +209,34 @@ function optimizerFetch(
       return refused();
     }
     progress.cost.optimizerCalls += 1;
-    let response: Response | undefined;
     try {
-      response = await deps.model.fetch(input, init);
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+      const body: unknown = JSON.parse(String(init?.body));
+      const report = await deps.model(responsesPrompt(body), init?.signal ?? undefined);
+      progress.cost.optimizerUSD += report.costUSD;
+      deps.spend(report.costUSD);
+      const text = unfence(report.response);
+      if (!text.trim()) {
+        throw new Error("the reply has no answer text");
       }
-      const body: unknown = await response.clone().json();
-      const usage = Usage.safeParse(body);
-      if (usage.success) {
-        const tokens = usage.data.usage;
-        const costUSD = (tokens.input_tokens * price.inputUSDPerMillion + tokens.output_tokens * price.outputUSDPerMillion) / 1e6;
-        progress.cost.optimizerUSD += costUSD;
-        deps.spend(costUSD);
-      }
-
-      const text = optimizerAnswer(body);
-      if (!usage.success) {
-        throw new Error("the optimizer model reported no token usage");
-      }
-      if (optimization.optimizer === "ace" && typeof init?.body === "string" && CuratorRequest.safeParse(JSON.parse(init.body)).success) {
+      if (optimization.optimizer === "ace" && CuratorRequest.safeParse(body).success) {
         validateCuratorReply(text);
       }
-      return response;
+      return Response.json({
+        status: "completed",
+        output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }],
+        usage: { input_tokens: report.tokens.input, output_tokens: report.tokens.output },
+      });
     } catch (error) {
       progress.halt = { kind: "failed", error: new Error(`the optimizer model call failed: ${error instanceof Error ? error.message : String(error)}`) };
-      // Ax will not consume a rejected response's original body.
-      await response?.body?.cancel();
       return refused();
     }
   };
 }
 
-function optimizerClient(model: Pick<Model, "id" | "variant">, url: string, fetch: typeof globalThis.fetch): AxAIService {
+/** The model name Ax sends; `deps.model` picks the model. */
+const optimizerModelName = "opencode";
+
+function optimizerClient(fetch: typeof globalThis.fetch): AxAIService {
   /**
    * Ax's defaults for this client, except that every answer is a JSON object under a strict schema. Ax's plain-text
    * answer format asks for one `field: value` pair per line, so the optimizer model put a whole multi-line file on one
@@ -279,21 +260,21 @@ function optimizerClient(model: Pick<Model, "id" | "variant">, url: string, fetc
   };
   // The base class, because Ax's ready-made Responses client accepts only the OpenAI model names Ax knows.
   return new AxAIOpenAIResponsesBase<string, string, string, AxAIOpenAIResponsesRequest<string>>({
-    // Ax requires a key. The bound transport supplies authentication.
-    apiKey: "evals-transport",
-    apiURL: url,
-    config: { ...axAIOpenAIResponsesDefaultConfig(), model: model.id, reasoningEffort: model.variant, stream: false },
+    // Ax requires a key and a URL. Its requests never leave `fetch`, which calls the model through OpenCode.
+    apiKey: "evals-opencode",
+    apiURL: "http://opencode.invalid/v1",
+    config: { ...axAIOpenAIResponsesDefaultConfig(), model: optimizerModelName, stream: false },
     options: { fetch },
     supportFor: features,
     // Ax knows nothing about this deployment, so it would send sampling settings the model rejects.
-    modelInfo: [{ name: model.id, notSupported: { temperature: true, topP: true } }],
+    modelInfo: [{ name: optimizerModelName, notSupported: { temperature: true, topP: true } }],
   });
 }
 
 /** Searches the starting context with fresh, blinded trials and selects only a change that improves its score. */
 export async function optimizeContext(
   optimization: ContextOptimization,
-  search: { tasks: ReadonlyArray<{ id: string; prompt: string }>; model: Pick<Model, "id" | "variant" | "price"> },
+  search: { tasks: ReadonlyArray<{ id: string; prompt: string }> },
   contexts: ReadonlyArray<Context>,
   deps: SearchDeps,
 ): Promise<OptimizationResult> {
@@ -306,8 +287,8 @@ export async function optimizeContext(
     Array.from({ length: optimization.trialsPerProposal }, (_, slot) => ({ task: id, slot, prompt })),
   );
   const evaluate = proposalEvaluator(optimization, contexts, examples.length, deps, progress, fail);
-  const fetch = optimizerFetch(optimization, search.model.price, deps, progress);
-  const model = optimizerClient(search.model, deps.model.url, fetch);
+  const fetch = optimizerFetch(optimization, deps, progress);
+  const model = optimizerClient(fetch);
   const rejected: Array<string> = [];
   const validate = (text: string) => {
     const problem = proposalProblem(text, deps.taskPaths);

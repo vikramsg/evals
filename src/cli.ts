@@ -9,7 +9,7 @@ import { z } from "zod";
 import manifest from "../package.json" with { type: "json" };
 import type { ApiContext } from "./api.ts";
 import { ApiRequest, Nonblank, RunSelection, SkillRequest } from "./models.ts";
-import type { DataSource } from "./models.ts";
+import type { DataSource, Model } from "./models.ts";
 
 /** What `evals run` parsed: the run's options, with the `--repo` and `--out` paths as given instead of resolved. */
 const RunCommand = RunSelection.extend({ repo: Nonblank.optional(), out: Nonblank.optional() });
@@ -120,30 +120,44 @@ export function createProgram(handlers: CliHandlers, paths = { cwd: () => proces
   return program;
 }
 
+/** Effects that start the user's OpenCode. */
+async function hostEffects() {
+  const host = await import("./opencode/host.ts");
+  return { host, effects: host.userHostEffects(process.env, await host.userConfigFile(process.env, homedir())) };
+}
+
+/**
+ * Opens the user's OpenCode for a run. Takes the credential overrides out of the environment first, so no program
+ * started afterwards inherits them.
+ */
+async function runAccessOpener() {
+  const credentials = await import("./credentials.ts");
+  const overrides = credentials.takeCredentialOverrides(process.env);
+  const resolveCredential = credentials.credentialResolver(overrides, credentials.hostCredentialSources(process.env, process.platform, homedir()));
+  const { host, effects } = await hostEffects();
+  return (model: Model, sessionModel: Model) => host.openRunAccess(model, sessionModel, { ...effects, resolveCredential, executable: host.claudeCodeExecutable });
+}
+
 if (import.meta.main) {
   const configOptions = (cwd: string) => ({ file: program.opts<{ config?: string }>().config, cwd, home: homedir(), env: process.env });
   const program = createProgram({
     async run({ repo, out, ...options }) {
-      const [{ run }, credentials, { bindResponses, prepareSessionLaunch }, { hostGit, repositoryRoot }, { linePrinter }, { loadConfig, resolveRunsDir }] = await Promise.all([
-        import("./run.ts"), import("./credentials.ts"), import("./provider-auth.ts"), import("./fixture.ts"), import("./print.ts"), import("./config.ts"),
+      const [{ run }, { hostGit, repositoryRoot }, { linePrinter }, { loadConfig, resolveRunsDir }] = await Promise.all([
+        import("./run.ts"), import("./fixture.ts"), import("./print.ts"), import("./config.ts"),
       ]);
       // Taken before the repository lookup, so no git command inherits the credentials.
-      const overrides = credentials.takeCredentialOverrides(process.env);
-      const resolveCredential = credentials.credentialResolver(overrides, credentials.hostCredentialSources(process.env, process.platform, homedir()));
+      const openRunAccess = await runAccessOpener();
       const cwd = process.cwd();
       const config = await loadConfig(configOptions(cwd));
       const repository = await repositoryRoot(resolve(cwd, repo ?? config.repo ?? "."), process.env);
       const git = hostGit(repository, process.env);
       const runsDir = await resolveRunsDir(config, cwd, out, async () => repository);
       const stdout = linePrinter(process.stdout);
-      await run({ ...options, definition: resolve(cwd, options.definition), repository, git, runsDir }, {
-        responses: (model) => bindResponses(model, resolveCredential, fetch),
-        session: (model) => prepareSessionLaunch(model, resolveCredential),
-      }, import.meta.filename, stdout.print);
+      await run({ ...options, definition: resolve(cwd, options.definition), repository, git, runsDir }, openRunAccess, import.meta.filename, stdout.print);
       await stdout.flushed();
     },
     async sessionRunner(requestPath) {
-      const { runSessionFile } = await import("./session-runner.ts");
+      const { runSessionFile } = await import("./opencode/runner.ts");
       await runSessionFile(requestPath);
     },
     async api(options) {
@@ -161,11 +175,9 @@ if (import.meta.main) {
         },
         readDataFile: (file, signal) => readFile(file, { encoding: "utf8", signal }),
         readStdin: (signal) => text(addAbortSignal(signal, process.stdin)),
-        async judgeTransport(model, signal) {
-          const [credentials, { bindResponses }] = await Promise.all([import("./credentials.ts"), import("./provider-auth.ts")]);
-          const overrides = credentials.takeCredentialOverrides(process.env);
-          const resolveCredential = credentials.credentialResolver(overrides, credentials.hostCredentialSources(process.env, process.platform, homedir()));
-          return bindResponses(model, resolveCredential, fetch, signal);
+        async openModelCaller(model) {
+          const { host, effects } = await hostEffects();
+          return host.openModelCaller(model, effects);
         },
       };
       const stdout = linePrinter(process.stdout);
