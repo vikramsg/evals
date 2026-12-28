@@ -36,7 +36,7 @@ export async function runTrial(
   host: SessionHost,
   git: Git,
   trial: Trial,
-  task: Pick<TrialExecution, "prompt" | "outcome" | "seed" | "bin" | "simulationErrorPaths"> & {
+  task: Pick<TrialExecution, "prompt" | "outcome" | "seed" | "bin" | "simulationErrorPaths" | "standIns"> & {
     stopCondition: StopCondition;
     harness: ExecutionHarness;
     plan: FixturePlan;
@@ -52,6 +52,7 @@ export async function runTrial(
     prompt: task.prompt,
     stopCondition: task.stopCondition,
     ...(task.bin !== undefined && { bin: task.bin }),
+    ...(task.standIns !== undefined && { standIns: task.standIns }),
     prepare: (workspace) => writeFixture(git, task.plan, workspace),
     ...(task.upstream && { upstream: task.upstream }),
     timeoutMs: task.timeoutMs,

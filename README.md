@@ -54,7 +54,8 @@ A definition is a module whose `default` export is `(git: Git) => Promise<Defini
 | `tasks.<id>.execution` | Prompt, withheld paths, outcome to capture and `candidates` |
 | `tasks.<id>.execution.stopCondition` | Stop the session when a file is created or the agent asks a question |
 | `tasks.<id>.execution.seed` | Earlier conversation turns the session starts from |
-| `tasks.<id>.execution.bin`, `simulationErrorPaths` | Stand-in commands put first on `PATH`, and files whose existence voids a trial |
+| `tasks.<id>.execution.bin`, `simulationErrorPaths` | A workspace directory of command scripts put first on `PATH`, and files whose existence voids a trial |
+| `tasks.<id>.execution.standIns` | Host-provided stand-in commands, on `PATH` after `bin`, that run a Node module's `main(config, workspace)`. `ghStandIn({ repository, pullRequest })` is a `gh` with no network access whose `gh pr create` writes the pull request to the `pullRequest` file |
 | `tasks.<id>.execution.candidates` | Named candidates: a `contextChange`, an `optimization` (GEPA by default, or `optimizer: "ace"`), or `{ "search": "definition" }` |
 | `tasks.<id>.judgment` | Rubric: the task as the judge sees it, materials, checks and an example |
 | `tasks.<id>.experiment` | Trials per variant and target pass rate |

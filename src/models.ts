@@ -70,7 +70,8 @@ export type FixtureSource = z.infer<typeof FixtureSource>;
 
 /**
  * Directories that exist for one sandboxed session. All are absolute host paths under `root`. `upstream`, the session's
- * read-only upstream repositories, exists only for a task that has them.
+ * read-only upstream repositories, exists only for a task that has them; `standIns`, the read-only launchers of the
+ * task's stand-in commands, only for a task that has some.
  */
 export const SandboxEnvironment = z.object({
   root: z.string(),
@@ -78,6 +79,7 @@ export const SandboxEnvironment = z.object({
   home: z.string(),
   state: z.string(),
   upstream: z.string().optional(),
+  standIns: z.string().optional(),
 });
 export type SandboxEnvironment = z.infer<typeof SandboxEnvironment>;
 
@@ -202,14 +204,29 @@ export type StopCondition = z.infer<typeof StopCondition>;
 export const SeedTurn = z.object({ role: z.enum(["user", "assistant"]), text: z.string().min(1) });
 export type SeedTurn = z.infer<typeof SeedTurn>;
 
+/**
+ * A stand-in command on a task session's `PATH`, after the task's `bin`: an executable `name` that runs the Node module
+ * `module`, an absolute host path, as `main(config, workspace)` with the command's arguments and standard streams, inside
+ * the sandbox. `workspace` is the session's absolute workspace path. The session can read, but not write, only the
+ * module file and the runner's runtime: `models`, `opencode/*` and the runner's dependencies. So a module beside the
+ * evals entrypoint can import those, and a module elsewhere can import nothing of its own.
+ */
+export const StandIn = z.strictObject({
+  name: z.string().regex(/^[A-Za-z0-9._-]+$/).refine((name) => name !== "." && name !== "..", "must be a command name"),
+  module: z.string().refine((path) => path.startsWith("/"), "must be an absolute path"),
+  config: z.record(z.string(), z.json()),
+});
+export type StandIn = z.infer<typeof StandIn>;
+
 /** A proposal must not write the outcome it is scored on, nor a file the task withholds from the agent. */
 const editableIsNotOutcome = (editablePaths: ReadonlyArray<string>, { withheld, outcome }: { withheld: ReadonlyArray<string>; outcome: OutcomeSpec }) =>
   editablePaths.every((path) => !withheld.includes(path) && !(outcome.paths ?? []).includes(path));
 
 /**
  * What every trial of a task runs, whichever context it has: the prompt, the files left out of its change, what to
- * capture, and optionally when to stop, its own fixture source, the conversation it continues, a directory of stand-in
- * commands and the files a stand-in writes when the session ran a command it does not simulate.
+ * capture, and optionally when to stop, its own fixture source, the conversation it continues, a workspace directory of
+ * command scripts, the files those scripts write when the session ran a command they do not simulate, and host-provided
+ * stand-in commands.
  */
 const trialShape = {
   prompt: z.string(),
@@ -221,13 +238,18 @@ const trialShape = {
   fixture: FixtureSource.optional(),
   /** Earlier turns, alternating and starting with `user`; `prompt` is the user turn after the last assistant turn. */
   seed: z.array(SeedTurn).min(2).optional(),
-  /** A workspace directory put first on the session's `PATH`, such as stand-ins for commands the task must not run for real. */
+  /** A workspace directory of command scripts put first on the session's `PATH`, for commands the task must not run for real. */
   bin: FixturePath.optional(),
   /**
-   * Files a stand-in writes when the agent ran a command it does not simulate. When one exists after the session, the
+   * Files a `bin` script writes when the agent ran a command it does not simulate. When one exists after the session, the
    * trial has no outcome, because the session's world was not the one the task describes.
    */
   simulationErrorPaths: z.array(FixturePath).optional(),
+  /** Host-provided stand-in commands, each with a unique name. */
+  standIns: z
+    .array(StandIn)
+    .refine((standIns) => new Set(standIns.map((standIn) => standIn.name)).size === standIns.length, "stand-in names must be unique")
+    .optional(),
 };
 
 const seedAlternates = ({ seed = [] }: { seed?: ReadonlyArray<SeedTurn> | undefined }) =>

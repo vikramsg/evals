@@ -15,6 +15,7 @@ Terms used across `evals/`. Each names one thing; the code's data models use the
 | Candidate | One named context a task compares with the baseline, such as `manual` or `gepa`: a given change, a change an optimization searches for, or the change the definition's search selects. |
 | Seed | Earlier conversation turns a task session continues; the prompt is the next user turn. |
 | Stop condition | When a task session ends: when the agent finishes, as soon as a named fixture file exists, or at the first question the agent raises to the user. What the judge sees is the outcome the task names, with that question when there is one. |
+| Stand-in | A host-provided command (`StandIn`) on a task session's `PATH`, outside the workspace and read-only to the session, that runs a Node module in place of a real CLI, such as `ghStandIn` for `gh`. |
 | Harness | The agent program held fixed across variants: OpenCode, its agent and its permissions. Only task sessions run one. |
 | Session model | The OpenCode model and variant every task session runs on: the judge model unless the definition names a `sessionModel`, such as a Claude model on a Claude subscription. |
 | Sandbox environment | What exists for one session: a fresh workspace, home and state directory, and the runtime that starts OpenCode. |

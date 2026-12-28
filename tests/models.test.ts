@@ -64,6 +64,16 @@ describe("TaskExecution", () => {
     expect(TaskExecution.safeParse({ ...common, outcome: { kind: "response", paths: ["calls.log"] }, candidates: { gepa: { optimization: optimization(["calls.log"]) } } }).success).toBe(false);
   });
 
+  const parses = (standIns: Array<object>) => TaskExecution.safeParse({ ...common, standIns, candidates: { manual: { contextChange } } }).success;
+
+  test("takes stand-ins with unique command names and absolute module paths", () => {
+    const standIn = { name: "gh", module: "/evals/dist/gh.js", config: { repository: "octo/widgets" } };
+    expect(parses([standIn, { ...standIn, name: "deploy" }])).toBe(true);
+    for (const standIns of [[standIn, standIn], [{ ...standIn, name: "bin/gh" }], [{ ...standIn, name: ".." }], [{ ...standIn, module: "dist/gh.js" }]]) {
+      expect(parses(standIns)).toBe(false);
+    }
+  });
+
   test("takes seed turns that alternate from a user turn to an assistant turn, so the prompt is the next user turn", () => {
     expect(TaskExecution.safeParse({ ...common, candidates: { manual: { contextChange } }, seed: [turn("user"), turn("assistant")] }).success).toBe(true);
     for (const seed of [[turn("user"), turn("user")], [turn("assistant"), turn("user")], [turn("user"), turn("assistant"), turn("user")]]) {

@@ -84,7 +84,7 @@ export function hostSandbox(platform: NodeJS.Platform): HostSandbox {
 /**
  * The policy for one session. Reads under the user, volume and temporary directories, the repository, artifacts and
  * the sessions root are denied except the session's own directories and the runner's runtime. The session writes
- * its workspace, home and state; its upstream directory, when it has one, is read-only.
+ * its workspace, home and state; its upstream and stand-in directories, when it has them, are read-only.
  */
 export function sessionPolicy(
   environment: SandboxEnvironment,
@@ -105,6 +105,7 @@ export function sessionPolicy(
       environment.home,
       environment.state,
       ...(environment.upstream === undefined ? [] : [environment.upstream]),
+      ...(environment.standIns === undefined ? [] : [environment.standIns]),
       runtime.node,
       ...runtime.dependencies,
       ...extraReadPaths,

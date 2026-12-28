@@ -1,4 +1,5 @@
 export { applyEdits, hostGit, readTree } from "./fixture.ts";
+export { ghStandIn } from "./gh.ts";
 export type { FileEntry, FixturePlan, Git, Tree } from "./fixture.ts";
 export {
   AskedQuestion,
@@ -39,6 +40,7 @@ export {
   SeedTurn,
   SessionEnd,
   SessionReport,
+  StandIn,
   StopCondition,
   Submission,
   Task,
