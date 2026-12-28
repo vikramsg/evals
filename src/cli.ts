@@ -8,7 +8,7 @@ import { Command, CommanderError, Option } from "commander";
 import { z } from "zod";
 import manifest from "../package.json" with { type: "json" };
 import type { ApiContext } from "./api.ts";
-import { ApiRequest, Nonblank, RunSelection, SkillRequest } from "./models.ts";
+import { ApiRequest, CalibrationSelection, Nonblank, RunSelection, SkillRequest } from "./models.ts";
 import type { DataSource, Model } from "./models.ts";
 
 /** What `evals run` parsed: the run's options, with the `--repo` and `--out` paths as given instead of resolved. */
@@ -19,10 +19,12 @@ type RunFlags = Omit<RunCommand, "definition" | "budgetUSD" | "candidates"> & {
   baselineOnly?: boolean;
   candidate?: Array<string>;
 };
+type CalibrateFlags = Omit<CalibrationSelection, "file" | "budgetUSD" | "cases"> & { budgetUsd: number; case?: Array<string> };
 type ApiFlags = Pick<ApiRequest, "out" | "data">;
 
 export type CliHandlers = {
   run(command: RunCommand): Promise<void>;
+  calibrate(selection: CalibrationSelection): Promise<void>;
   sessionRunner(requestPath: string): Promise<void>;
   api(request: ApiRequest): Promise<void>;
   skill(request: SkillRequest): Promise<void>;
@@ -72,13 +74,26 @@ export function createProgram(handlers: CliHandlers, paths = { cwd: () => proces
       }));
     });
 
+  program
+    .command("calibrate")
+    .description("Judge known submissions and check each verdict is the one expected")
+    .argument("<file>", "path to the calibration JSON file")
+    .requiredOption("--budget-usd <amount>", "stop admitting cases after recording this cost in USD", Number)
+    .option("--only <task>", "judge only this task's cases")
+    .option("--case <id>", "judge only cases with this ID (repeatable)", (value, ids: Array<string> = []) => [...ids, value])
+    .option("--concurrency <count>", "maximum parallel judgments", Number)
+    .action(async (file: string, flags: CalibrateFlags, command: Command) => {
+      const { budgetUsd, case: cases, ...options } = flags;
+      await handlers.calibrate(parseCommand(command, CalibrationSelection, { ...options, file, budgetUSD: budgetUsd, cases }));
+    });
+
   program.command("internal", { hidden: true })
     .command("session-runner")
     .argument("<request-path>")
     .action((requestPath: string, _flags: unknown, command: Command) => handlers.sessionRunner(parseCommand(command, Nonblank, requestPath)));
 
   program.command("api")
-    .description("Inspect saved runs or calibrate a blind judge")
+    .description("Inspect saved runs or judge one case")
     .argument("<method>")
     .argument("<path>")
     .option("--out <dir>", "runs directory for inspection")
@@ -126,6 +141,12 @@ async function hostEffects() {
   return { host, effects: host.userHostEffects(process.env, await host.userConfigFile(process.env, homedir())) };
 }
 
+/** Opens the user's OpenCode for calls to `model`, reading its config only when called. */
+async function openUserModelCaller(model: Model) {
+  const { host, effects } = await hostEffects();
+  return host.openModelCaller(model, effects);
+}
+
 /**
  * Opens the user's OpenCode for a run. Takes the credential overrides out of the environment first, so no program
  * started afterwards inherits them.
@@ -156,18 +177,28 @@ if (import.meta.main) {
       await run({ ...options, definition: resolve(cwd, options.definition), repository, git, runsDir }, openRunAccess, import.meta.filename, stdout.print);
       await stdout.flushed();
     },
+    async calibrate(selection) {
+      const [{ calibrate }, { linePrinter }] = await Promise.all([import("./calibration.ts"), import("./print.ts")]);
+      const stdout = linePrinter(process.stdout);
+      // OpenCode's config is read only once the file and selection are valid.
+      const result = await calibrate({ ...selection, file: resolve(process.cwd(), selection.file) }, openUserModelCaller, stdout.print);
+      await stdout.flushed();
+      if (!result.calibrated) {
+        process.exitCode = 1;
+      }
+    },
     async sessionRunner(requestPath) {
       const { runSessionFile } = await import("./opencode/runner.ts");
       await runSessionFile(requestPath);
     },
     async api(options) {
-      const [{ api }, { repositoryRoot }, { linePrinter }] = await Promise.all([
-        import("./api.ts"), import("./fixture.ts"), import("./print.ts"),
+      const [{ api }, { repositoryRoot }, { linePrinter }, { pino }] = await Promise.all([
+        import("./api.ts"), import("./fixture.ts"), import("./print.ts"), import("pino"),
       ]);
       const cwd = process.cwd();
       const context: ApiContext = {
         cwd,
-        // Resolved only for routes that read runs, so documentation and calibration work outside a Git checkout.
+        // Resolved only for routes that read runs, so documentation, judging and calibration work outside a Git checkout.
         async runsDir(out) {
           const { loadConfig, resolveRunsDir } = await import("./config.ts");
           const config = await loadConfig(configOptions(cwd));
@@ -175,10 +206,8 @@ if (import.meta.main) {
         },
         readDataFile: (file, signal) => readFile(file, { encoding: "utf8", signal }),
         readStdin: (signal) => text(addAbortSignal(signal, process.stdin)),
-        async openModelCaller(model) {
-          const { host, effects } = await hostEffects();
-          return host.openModelCaller(model, effects);
-        },
+        openModelCaller: openUserModelCaller,
+        progress: pino.destination(2),
       };
       const stdout = linePrinter(process.stdout);
       const stop = new AbortController();

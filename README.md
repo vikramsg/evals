@@ -61,6 +61,21 @@ A definition is a module whose `default` export is `(git: Git) => Promise<Defini
 | `tasks.<id>.experiment` | Trials per variant and target pass rate |
 | `search`, `holdout` | One search across several tasks, and the tasks whose pooled result decides acceptance |
 
+## Calibrate a judge
+
+```sh
+evals calibrate ./calibration.json --budget-usd 1
+```
+
+| Flag | Effect | Default |
+| --- | --- | --- |
+| `--only <task>` | Judge one task's cases | All tasks |
+| `--case <id>` | Judge only cases with this ID; repeatable | All cases |
+| `--concurrency <n>` | Judgments at once | 3 |
+| `--budget-usd <amount>` | Required. Stop admitting cases after recording this cost | None |
+
+Prints a JSON result to stdout and exits 1 unless every case matched within budget. Run `evals api get /api/doc` for the calibration file's JSON Schema (under `POST /api/calibrate`'s `suite`).
+
 ## Config
 
 `run` and `evals api` read `~/.config/evals/config.json` (under `$XDG_CONFIG_HOME` when set to an absolute path). Paths in it are relative to the file.
@@ -79,7 +94,8 @@ evals api get /api/doc                     # routes and JSON Schemas
 evals api get /api/run                     # list runs
 evals api get /api/run/<id>                # one run
 evals api get /api/run/<id>/result         # its results; --out <dir> reads another runs directory
-evals api post /api/judge --data @calibration.json   # judge a known submission (paid)
+evals api post /api/judge --data @case.json            # judge one case (paid)
+evals api post /api/calibrate --data @calibrate.json   # calibrate a judge (paid)
 ```
 
 `--data` takes inline JSON, `@file` or `-` for stdin.
@@ -89,6 +105,8 @@ evals api post /api/judge --data @calibration.json   # judge a known submission 
 `evals skill install agent-eval` installs the skill into `.agents/skills`; use `--global` for `~/.agents/skills`, `--dir <path>` for another directory and `--force` to replace an install. `evals skill list`, `show agent-eval` and `path agent-eval` list, print and locate it.
 
 ## Develop
+
+The [architecture](docs/ARCHITECTURE.md) shows how the commands share one judging path.
 
 ```sh
 pnpm typecheck

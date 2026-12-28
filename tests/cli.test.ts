@@ -2,16 +2,18 @@ import { describe, expect, test } from "vitest";
 import { resolve } from "node:path";
 import { createProgram } from "../src/cli.ts";
 import type { CliHandlers, RunCommand } from "../src/cli.ts";
-import type { ApiRequest, SkillRequest } from "../src/models.ts";
+import type { ApiRequest, CalibrationSelection, SkillRequest } from "../src/models.ts";
 
 function program(overrides: Partial<CliHandlers> = {}) {
   const runs: Array<RunCommand> = [];
+  const calibrations: Array<CalibrationSelection> = [];
   const requests: Array<string> = [];
   const apiCalls: Array<ApiRequest> = [];
   const skills: Array<SkillRequest> = [];
   const outputs: Array<string> = [];
   const cli = createProgram({
     run: async (options) => { runs.push(options); },
+    calibrate: async (selection) => { calibrations.push(selection); },
     sessionRunner: async (path) => { requests.push(path); },
     api: async (options) => { apiCalls.push(options); },
     skill: async (request) => { skills.push(request); },
@@ -20,7 +22,7 @@ function program(overrides: Partial<CliHandlers> = {}) {
     writeOut: (text) => { outputs.push(text); },
     writeErr: (text) => { outputs.push(text); },
   });
-  return { runs, requests, apiCalls, skills, outputs, parse: (args: Array<string>) => cli.parseAsync(args, { from: "user" }) };
+  return { runs, calibrations, requests, apiCalls, skills, outputs, parse: (args: Array<string>) => cli.parseAsync(args, { from: "user" }) };
 }
 
 test.each([[], ["unknown"]])("an absent or unknown command fails with help: %j", async (...args) => {
@@ -79,6 +81,27 @@ describe("run", () => {
     const cli = program();
     await expect(cli.parse(args)).rejects.toMatchObject({ exitCode: 1 });
     expect(cli.runs).toEqual([]);
+  });
+});
+
+describe("calibrate", () => {
+  test("dispatches the file, budget, task, case IDs in order and concurrency", async () => {
+    const cli = program();
+    await cli.parse(["calibrate", "calibration.json", "--budget-usd", "0.5", "--only", "notes", "--case", "good", "--case", "bad", "--concurrency", "2"]);
+    expect(cli.calibrations).toEqual([{ file: "calibration.json", budgetUSD: 0.5, only: "notes", cases: ["good", "bad"], concurrency: 2 }]);
+  });
+
+  test.each([
+    [["calibrate", "calibration.json"]],
+    [["calibrate", "--budget-usd", "1"]],
+    [["calibrate", "calibration.json", "--budget-usd", "0"]],
+    [["calibrate", "calibration.json", "--budget-usd", "1", "--case", "Not An ID"]],
+    [["calibrate", "calibration.json", "--budget-usd", "1", "--concurrency", "0"]],
+    [["calibrate", "calibration.json", "--budget-usd", "1", "--repo", "repo"]],
+  ])("invalid inputs do not dispatch: %j", async (args) => {
+    const cli = program();
+    await expect(cli.parse(args)).rejects.toMatchObject({ exitCode: 1 });
+    expect(cli.calibrations).toEqual([]);
   });
 });
 

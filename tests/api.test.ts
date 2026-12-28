@@ -46,6 +46,7 @@ function context(overrides: Partial<ApiContext> = {}): ApiContext {
     readStdin: unexpected,
     readDataFile: unexpected,
     openModelCaller: unexpected,
+    progress: { write: () => {} },
     ...overrides,
   };
 }
@@ -69,8 +70,13 @@ test("documents all registered methods, paths, and their generated schemas witho
     { method: "GET", path: "/api/run/:id/result", output: { type: "object", properties: { tasks: {}, holdout: {} } } },
     {
       method: "POST", path: "/api/judge",
-      body: { required: ["model", "rubric", "submission"], properties: { timeoutMinutes: { default: 15 } } },
+      body: { required: ["model", "case"], properties: { case: { required: ["rubric", "submission"] }, timeoutMinutes: { default: 15 } } },
       output: { oneOf: expect.arrayContaining([expect.objectContaining({ properties: expect.objectContaining({ checks: expect.anything(), report: expect.anything() }) })]) },
+    },
+    {
+      method: "POST", path: "/api/calibrate",
+      body: { required: expect.arrayContaining(["suite", "budgetUSD"]), properties: { suite: { required: ["model", "tasks"] } } },
+      output: { required: expect.arrayContaining(["calibrated", "totals", "results"]) },
     },
   ]);
 });
@@ -136,10 +142,12 @@ test("an invalid run artifact fails instead of appearing in the list", async () 
   await expect(request("/api/run", "custom")).rejects.toThrow(/environment/);
 });
 
-const calibration = {
+const judgeInput = {
   model,
-  rubric: { task: "Write a note.", materials: "Task material.", example: "Example note.", checks: [{ id: "clear", question: "Is the note clear?", required: true }] },
-  submission: { files: { "note.md": "The known note." }, response: "Done." },
+  case: {
+    rubric: { task: "Write a note.", materials: "Task material.", example: "Example note.", checks: [{ id: "clear", question: "Is the note clear?", required: true }] },
+    submission: { files: { "note.md": "The known note." }, response: "Done." },
+  },
 };
 const checks = { clear: { passed: true, reason: "The note is clear." } };
 const judge = { method: "POST", path: "/api/judge" } as const;
@@ -161,12 +169,12 @@ function modelReply(reply: string) {
 
 test("judge asks the model about the blind submission, releases the model and returns the scored judgment and usage", async () => {
   const models = testModels(async (prompt) => {
-    expect(prompt).toContain(calibration.submission.files["note.md"]);
+    expect(prompt).toContain(judgeInput.case.submission.files["note.md"]);
     expect(prompt).not.toContain("calibration");
     return modelReply(JSON.stringify({ checks }));
   });
   const response = await api(
-    { ...judge, data: inline(JSON.stringify({ ...calibration, blindId: "calibration", timeoutMinutes: 1 })) },
+    { ...judge, data: inline(JSON.stringify({ ...judgeInput, blindId: "calibration", timeoutMinutes: 1 })) },
     new AbortController().signal,
     context({ openModelCaller: models.openModelCaller }),
   );
@@ -182,7 +190,7 @@ test("judge resolves the data file relative to the caller and generates an ID", 
     context({
       readDataFile: async (path) => {
         expect(path).toBe(join(cwd, "nested", "judge.json"));
-        return JSON.stringify(calibration);
+        return JSON.stringify(judgeInput);
       },
       openModelCaller: testModels(async () => modelReply(JSON.stringify({ checks }))).openModelCaller,
     }),
@@ -190,12 +198,12 @@ test("judge resolves the data file relative to the caller and generates an ID", 
   expect(judgment).toMatchObject({ kind: "scored", blindId: expect.stringMatching(/^[0-9a-f]{12}$/) });
 });
 
-test("judge reads calibration data from stdin", async () => {
+test("judge reads its data from stdin", async () => {
   const judgment = await api(
     { ...judge, data: { kind: "stdin" } },
     new AbortController().signal,
     context({
-      readStdin: async () => JSON.stringify(calibration),
+      readStdin: async () => JSON.stringify(judgeInput),
       openModelCaller: testModels(async () => modelReply(JSON.stringify({ checks }))).openModelCaller,
     }),
   );
@@ -204,7 +212,7 @@ test("judge reads calibration data from stdin", async () => {
 
 test("judge returns each invalid reply after one retry", async () => {
   const judgment = await api(
-    { ...judge, data: inline(JSON.stringify(calibration)) },
+    { ...judge, data: inline(JSON.stringify(judgeInput)) },
     new AbortController().signal,
     context({ openModelCaller: testModels(async () => modelReply("not a verdict")).openModelCaller }),
   );
@@ -218,7 +226,7 @@ test("invalid or missing data fails before resolving credentials", async () => {
   const signal = new AbortController().signal;
   await expect(api(judge, signal, context())).rejects.toThrow(/requires --data/);
   await expect(api({ ...judge, data: inline("not JSON") }, signal, context())).rejects.toThrow(/valid JSON/);
-  await expect(api({ ...judge, data: inline(JSON.stringify({ ...calibration, submission: { files: {}, trialId: "would unblind" } })) }, signal, context()))
+  await expect(api({ ...judge, data: inline(JSON.stringify({ ...judgeInput, case: { ...judgeInput.case, submission: { files: {}, trialId: "would unblind" } } })) }, signal, context()))
     .rejects.toThrow(/trialId/);
 });
 
@@ -231,7 +239,7 @@ test("cancellation aborts an in-flight judge request", async () => {
   const stop = new AbortController();
   const started = Promise.withResolvers<void>();
   const judgment = api(
-    { ...judge, data: inline(JSON.stringify(calibration)) },
+    { ...judge, data: inline(JSON.stringify(judgeInput)) },
     stop.signal,
     context({
       openModelCaller: testModels(async (_prompt, signal) => {
@@ -245,4 +253,36 @@ test("cancellation aborts an in-flight judge request", async () => {
   await started.promise;
   stop.abort();
   expect(await judgment).toMatchObject({ kind: "error", error: "cancelled request" });
+});
+
+const calibrateInput = {
+  suite: {
+    model,
+    tasks: {
+      notes: {
+        rubric: judgeInput.case.rubric,
+        cases: [
+          { id: "clear", submission: { files: { "note.md": "A clear note." } }, expect: { kind: "pass" } },
+          { id: "muddled", submission: { files: { "note.md": "A muddled note." } }, expect: { kind: "fail" } },
+        ],
+      },
+    },
+  },
+  budgetUSD: 1,
+};
+const calibrate = { method: "POST", path: "/api/calibrate" } as const;
+
+test("calibrate judges every case through one host for the suite's model, releases it and returns the result", async () => {
+  const models = testModels(async (prompt) => modelReply(JSON.stringify({ checks: { clear: { passed: !prompt.includes("muddled"), reason: "r" } } })));
+  const result = await api({ ...calibrate, data: inline(JSON.stringify(calibrateInput)) }, new AbortController().signal, context({ openModelCaller: models.openModelCaller }));
+  expect(result).toMatchObject({ model, calibrated: true, totals: { cases: 2, matched: 2 } });
+  expect(models.opened).toEqual([model]);
+  expect(models.released).toEqual([true]);
+});
+
+test.each([
+  { name: "an unknown task", body: { ...calibrateInput, only: "missing" }, message: /no task with id missing/ },
+  { name: "an unknown case", body: { ...calibrateInput, cases: ["missing"] }, message: /no case missing/ },
+])("calibrate with $name fails before opening a host", async ({ body, message }) => {
+  await expect(api({ ...calibrate, data: inline(JSON.stringify(body)) }, new AbortController().signal, context())).rejects.toThrow(message);
 });

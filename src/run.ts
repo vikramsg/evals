@@ -13,7 +13,7 @@ import { notCompared, poolHoldout, runExperiment } from "./experiment.ts";
 import type { BlindOutcome, ExperimentSteps } from "./experiment.ts";
 import { fixturePlanner, prepareUpstreamCopies } from "./fixture.ts";
 import type { FixturePlan, FixturePlanner, Git } from "./fixture.ts";
-import { judgeOutcome, judgmentCostUSD, newBlindId, passes, submissionOf } from "./judgment.ts";
+import { caseOf, judgeCaseUnderBudget, judgmentCostUSD, newBlindId, passes } from "./judgment.ts";
 import { Definition, RunId } from "./models.ts";
 import type {
   Candidate,
@@ -35,6 +35,8 @@ import type {
   Task,
   Trial,
 } from "./models.ts";
+import { notStarted, trackBudget } from "./orchestration.ts";
+import type { Budget } from "./orchestration.ts";
 import { openSandbox, sessionRuntime } from "./sandbox.ts";
 import type { SessionHost, SessionJob, SessionLaunch } from "./environment.ts";
 import type { ModelCaller, RunModelAccess } from "./opencode/host.ts";
@@ -172,14 +174,11 @@ type RunContext = {
   /** What fills a task session's upstream directory for `fixture`; undefined when it has no upstream repositories. */
   upstreamOf: (fixture: FixtureSource) => SessionJob["upstream"];
   signal: AbortSignal;
-  admit: () => boolean;
-  spend: (costUSD: number) => void;
+  budget: Budget;
   concurrency: number;
   log: Logger;
   random: ExperimentSteps["random"];
 };
-
-const notStarted = "not started: the run was stopped or the budget was spent";
 
 /** A judgment's verdict for the progress log. */
 function verdictLabel(rubric: Rubric, judgment: Judgment): "passed" | "failed" | "error" {
@@ -217,7 +216,7 @@ function trialAttempt(run: RunContext, task: SearchTask, planOf: (trial: Trial) 
   const upstream = run.upstreamOf(task.fixture);
   const stopCondition: StopCondition = task.execution.stopCondition ?? { kind: "completion" };
   return async (trial: Trial): Promise<Outcome> => {
-    if (!run.admit()) {
+    if (!run.budget.admit()) {
       return { kind: "error", trialId: trial.id, error: notStarted };
     }
     run.log.info({ trialId: trial.id }, "trial started");
@@ -242,22 +241,21 @@ function recordTrial(run: RunContext, outcome: Outcome): void {
   const { trialId } = outcome;
   switch (outcome.kind) {
     case "captured":
-      run.spend(outcome.session.costUSD);
+      run.budget.spend(outcome.session.costUSD);
       run.log.info({ trialId, costUSD: outcome.session.costUSD, end: outcome.session.end.kind }, "trial finished");
       break;
     case "error":
-      run.spend(outcome.costUSD ?? 0);
+      run.budget.spend(outcome.costUSD ?? 0);
       run.log.info({ trialId, error: outcome.error, costUSD: outcome.costUSD }, "trial errored");
       break;
   }
 }
 
 async function judgeTrial(run: RunContext, task: SearchTask, blindId: string, outcome: BlindOutcome): Promise<Judgment> {
-  const judgment: Judgment = run.admit()
-    ? await judgeOutcome(run.model, task.judgment, blindId, submissionOf(task.execution.outcome, outcome), { timeoutMs: run.judgmentTimeoutMs, signal: run.signal })
-    : { kind: "error", blindId, error: notStarted };
+  const judgment = await judgeCaseUnderBudget(run.model, blindId, caseOf(task.judgment, task.execution.outcome, outcome), {
+    timeoutMs: run.judgmentTimeoutMs, signal: run.signal, budget: run.budget,
+  });
   const costUSD = judgmentCostUSD(judgment);
-  run.spend(costUSD);
   // The blind ID and verdict only: a trial ID or variant would unblind the judgment.
   run.log.info({ blindId, verdict: verdictLabel(task.judgment, judgment), costUSD }, "judgment recorded");
   return judgment;
@@ -295,7 +293,7 @@ function searchForRun(run: RunContext, files: RunFiles, plan: FixturePlanner, op
     run.model(prompt, AbortSignal.any([run.signal, AbortSignal.timeout(run.judgmentTimeoutMs), ...(signal ? [signal] : [])]));
   return async (key, search, label) => {
     const result = await searchContext(search, join(files.out, key), {
-      plan, optimize, log: files.log, model: timedModel, admit: run.admit, spend: run.spend,
+      plan, optimize, log: files.log, model: timedModel, admit: run.budget.admit, spend: run.budget.spend,
       steps: (task, dir, planOf) => trialSteps(run, task, dir, planOf),
     });
     files.searches[key] = { ...result.cost, selected: result.selectedChange !== null };
@@ -364,15 +362,6 @@ async function compareTask(run: RunContext, task: ResolvedTask, comparison: Comp
   const ran = await runExperiment(task.id, task, names, trialSteps(run, task, dir, planOf));
   await writeFile(join(dir, "assignment.json"), JSON.stringify({ order: ran.order, blindIds: ran.assignment }, null, 2));
   return { ...ran.result, candidates: { ...ran.result.candidates, ...notRun } };
-}
-
-function trackBudget(budgetUSD: number, signal: AbortSignal) {
-  let spentUSD = 0;
-  return {
-    spent: () => spentUSD,
-    spend: (costUSD: number) => { spentUSD += costUSD; },
-    admit: () => !signal.aborted && spentUSD <= budgetUSD,
-  };
 }
 
 async function compareTasks(
@@ -494,7 +483,7 @@ export async function run(
     const selected = Object.values(tasks);
     const context: RunContext = {
       host, git: options.git, log, concurrency, signal: stop.signal, random: effects.random,
-      admit: budget.admit, spend: budget.spend, model: access.model,
+      budget, model: access.model,
       harness: configuration.execution.harness, judgmentTimeoutMs: configuration.judgment.judgmentTimeoutMinutes * 60_000,
       upstreamOf: await prepareUpstreamCopies(options.git, selected.map(({ fixture }) => fixture), host.sessionsRoot),
     };

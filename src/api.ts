@@ -1,8 +1,10 @@
 import { resolve } from "node:path";
+import type { DestinationStream } from "pino";
 import { z } from "zod";
 import { getRun, listRuns, runResults } from "./artifacts.ts";
-import { judgeOutcome, newBlindId } from "./judgment.ts";
-import { ExperimentResult, HoldoutResult, Judgment, Model, Rubric, RunId, RunRecord, Submission } from "./models.ts";
+import { calibrateSuite } from "./calibration.ts";
+import { judgeCase, newBlindId } from "./judgment.ts";
+import { CalibrationResult, CalibrationSelection, CalibrationSuite, Case, ExperimentResult, HoldoutResult, Judgment, Model, RunId, RunRecord } from "./models.ts";
 import type { SingleModelAccess } from "./opencode/host.ts";
 import type { ApiMethod, ApiRequest, DataSource } from "./models.ts";
 
@@ -15,6 +17,8 @@ export type ApiContext = {
   readStdin(signal: AbortSignal): Promise<string>;
   /** Opens calls to `model`; dispose it to release them. */
   openModelCaller(model: Model): Promise<SingleModelAccess>;
+  /** Where calibration logs each case's verdict as it is judged. */
+  progress: DestinationStream;
 };
 
 const RouteCatalog = z.array(z.object({
@@ -24,13 +28,14 @@ const RouteCatalog = z.array(z.object({
 const RunResults = z.object({ tasks: z.record(z.string(), ExperimentResult), holdout: HoldoutResult.nullable() });
 const JudgeBody = z.strictObject({
   model: Model,
-  rubric: Rubric,
-  submission: Submission,
+  case: Case,
   blindId: z.string().min(1).optional(),
   // Node's timers cannot wait beyond a signed 32-bit count of milliseconds.
   timeoutMinutes: z.number().positive().max(2_147_483_647 / 60_000).default(15),
 });
-type ApiOutput = z.infer<typeof RouteCatalog> | Array<RunRecord["run"]> | RunRecord | z.infer<typeof RunResults> | Judgment;
+/** A calibration suite and which of its cases to judge, as `evals calibrate` takes them from a file and flags. */
+const CalibrateBody = CalibrationSelection.omit({ file: true }).extend({ suite: CalibrationSuite }).strict();
+type ApiOutput = z.infer<typeof RouteCatalog> | Array<RunRecord["run"]> | RunRecord | z.infer<typeof RunResults> | Judgment | CalibrationResult;
 
 type Route = {
   method: ApiMethod;
@@ -125,14 +130,20 @@ function routes() {
     route({
       method: "POST", path: "/api/judge",
       parameters: z.strictObject({}), body: JudgeBody, output: Judgment,
-      run: async ({ model, rubric, submission, blindId, timeoutMinutes }, context, signal) => {
+      run: async ({ model, case: item, blindId, timeoutMinutes }, context, signal) => {
         signal.throwIfAborted();
         await using access = await context.openModelCaller(model);
         signal.throwIfAborted();
-        return await judgeOutcome(access.call, rubric, blindId ?? newBlindId(), submission, {
+        return await judgeCase(access.call, blindId ?? newBlindId(), item, {
           timeoutMs: Math.ceil(timeoutMinutes * 60_000), signal,
         });
       },
+    }),
+    route({
+      method: "POST", path: "/api/calibrate",
+      parameters: z.strictObject({}), body: CalibrateBody, output: CalibrationResult,
+      run: ({ suite, ...options }, context, signal) =>
+        calibrateSuite(suite, options, (model) => context.openModelCaller(model), signal, { progress: context.progress }),
     }),
   ];
   return catalog;

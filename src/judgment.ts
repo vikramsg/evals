@@ -1,25 +1,31 @@
 /**
- * Blind judging of one outcome, and whether a judgment passes. The judge is one model call through the host's OpenCode,
- * with no tools, whose answer must match a strict JSON schema of the rubric's checks. Its prompt holds the
- * rubric, the task materials, the judge-only example and the outcome, and nothing about the variant, the context or the
- * session that produced the outcome.
+ * Blind judging of one case, a rubric and a submission, and whether a judgment passes. The judge is one model call
+ * through the host's OpenCode, with no tools, whose answer must match a strict JSON schema of the rubric's checks. Its
+ * prompt holds the rubric, the task materials, the judge-only example and the submission, and nothing about the
+ * variant, the context or the session that produced it.
  */
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import type { AskedQuestion, InvalidReply, Judgment, ModelReport, Outcome, OutcomeSpec, Rubric, Submission } from "./models.ts";
+import type { AskedQuestion, Case, InvalidReply, Judgment, ModelReport, Outcome, OutcomeSpec, Rubric, Submission } from "./models.ts";
 import { jsonReplyInstruction, unfence } from "./opencode/host.ts";
 import type { ModelCaller } from "./opencode/host.ts";
+import { notStarted } from "./orchestration.ts";
+import type { Budget } from "./orchestration.ts";
 
 export function newBlindId(): string {
   return randomBytes(6).toString("hex");
 }
 
 /** What the judge is shown of a captured outcome, for a task whose outcome is `spec`. */
-export function submissionOf(spec: OutcomeSpec, outcome: Pick<Extract<Outcome, { kind: "captured" }>, "files" | "session">): Submission {
+function submissionOf(spec: OutcomeSpec, outcome: Pick<Extract<Outcome, { kind: "captured" }>, "files" | "session">): Submission {
   const { end, response } = outcome.session;
   return { files: outcome.files, ...(spec.kind === "response" && { response }), ...(end.kind === "asked" && { questions: end.questions }) };
 }
 
+/** The case a judge scores for a captured outcome of a task with this rubric and outcome. */
+export function caseOf(rubric: Rubric, spec: OutcomeSpec, outcome: Pick<Extract<Outcome, { kind: "captured" }>, "files" | "session">): Case {
+  return { rubric, submission: submissionOf(spec, outcome) };
+}
 
 const renderQuestion = (question: AskedQuestion) =>
   [
@@ -38,7 +44,7 @@ function renderSubmission(submission: Submission): string {
   ].join("\n\n");
 }
 
-export function judgePrompt(rubric: Rubric, submission: Submission): string {
+export function judgePrompt({ rubric, submission }: Case): string {
   const checks = rubric.checks.map((check) => `- \`${check.id}\`: ${check.question}`).join("\n");
   return [
     `You are grading one submission for this task: ${rubric.task}`,
@@ -134,21 +140,20 @@ function verdictOf(rubric: Rubric, blindId: string, reply: JudgeReply): Extract<
 }
 
 /**
- * Judges one blinded submission. When the response is unanswered or is not a valid verdict, a second call judges the same
+ * Judges one blinded case. When the response is unanswered or is not a valid verdict, a second call judges the same
  * prompt once more; each invalid reply is kept in `invalidReplies`. A failed call, or a second invalid reply, becomes an
  * `error` judgment. Failed calls are not retried. `limits.timeoutMs` bounds the whole judgment, retry included.
  */
-export async function judgeOutcome(
+export async function judgeCase(
   judge: ModelCaller,
-  rubric: Rubric,
   blindId: string,
-  submission: Submission,
+  item: Case,
   limits: { timeoutMs: number; signal: AbortSignal },
 ): Promise<Judgment> {
   /** Judge calls per judgment: one, and one more when the first is unanswered or is not a valid verdict. */
   const maxCalls = 2;
   const deadline = AbortSignal.any([limits.signal, AbortSignal.timeout(limits.timeoutMs)]);
-  const prompt = judgePrompt(rubric, submission);
+  const prompt = judgePrompt(item);
   const invalidReplies: Array<InvalidReply> = [];
   const withInvalid = () => (invalidReplies.length > 0 ? { invalidReplies } : {});
   for (let call = 0; call < maxCalls; call += 1) {
@@ -158,11 +163,29 @@ export async function judgeOutcome(
     } catch (error) {
       return { kind: "error", blindId, error: message(error), ...withInvalid() };
     }
-    const verdict = verdictOf(rubric, blindId, reply);
+    const verdict = verdictOf(item.rubric, blindId, reply);
     if ("kind" in verdict) {
       return { ...verdict, ...withInvalid() };
     }
     invalidReplies.push(verdict);
   }
   return { kind: "error", blindId, error: invalidReplies.at(-1)?.error ?? "the judge gave no reply", invalidReplies };
+}
+
+/**
+ * Judges one case if `limits.budget` admits new work, and records what the judgment cost. When it does not, the case
+ * is not judged and the judgment is an `error` that cost nothing.
+ */
+export async function judgeCaseUnderBudget(
+  judge: ModelCaller,
+  blindId: string,
+  item: Case,
+  limits: { timeoutMs: number; signal: AbortSignal; budget: Budget },
+): Promise<Judgment> {
+  if (!limits.budget.admit()) {
+    return { kind: "error", blindId, error: notStarted };
+  }
+  const judgment = await judgeCase(judge, blindId, item, limits);
+  limits.budget.spend(judgmentCostUSD(judgment));
+  return judgment;
 }

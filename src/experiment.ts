@@ -5,6 +5,7 @@
  * `freeze` before any judgment is matched to its trial.
  */
 import { judgmentCostUSD, passes, requiredCheckScore } from "./judgment.ts";
+import { mapConcurrently } from "./orchestration.ts";
 import type { CandidateResult, ContextScore, ExperimentResult, HoldoutResult, Judgment, Outcome, Rubric, Task, Trial, TrialFeedback, Variant, VariantSummary } from "./models.ts";
 
 /** A captured outcome without its trial ID, as the judge gets it. */
@@ -45,33 +46,6 @@ function shuffle<T extends object>(items: ReadonlyArray<T>, random: () => number
     [shuffled[i], shuffled[j]] = [picked, last];
   }
   return shuffled;
-}
-
-/** Runs `work` on at most `concurrency` items at a time. After a failure no new item starts, and it rejects once the running ones end. */
-async function mapConcurrently<T, R>(items: ReadonlyArray<T>, concurrency: number, work: (item: T) => Promise<R>): Promise<Array<R>> {
-  const results: Array<R> = [];
-  // Workers share one iterator, so each item is taken exactly once.
-  const queue = items.entries();
-  let failed = false;
-  const worker = async () => {
-    for (const [index, item] of queue) {
-      if (failed) {
-        break;
-      }
-      try {
-        results[index] = await work(item);
-      } catch (error) {
-        failed = true;
-        throw error;
-      }
-    }
-  };
-  const settled = await Promise.allSettled(Array.from({ length: Math.min(concurrency, items.length) }, worker));
-  const rejected = settled.find((result) => result.status === "rejected");
-  if (rejected) {
-    throw rejected.reason;
-  }
-  return results;
 }
 
 /**
