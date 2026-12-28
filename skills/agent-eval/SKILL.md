@@ -6,39 +6,51 @@ description: >-
 
 # Evaluate agent context
 
-Flags: `evals --help`. Schemas: `evals api get /api/schema/definition` and `evals api get /api/doc`.
+Use `evals --help` for CLI flags, `evals api get /api/schema/definition` for the experiment schema, and `evals api get /api/doc` for API and calibration schemas.
 
-## 1. Find an observed failure
+## 1. Find a real failure
 
-Check project history, reviews and notes, or `opencode session list` and `opencode session export <session-id> --sanitize`.
+Start from a concrete failure in git history, PR reviews, notes, or a past session (`opencode session list`, `opencode session export <session-id> --sanitize`).
 
-## 2. Frame it with the user
+## 2. Frame the experiment with the user
 
-- **Problem statement:** 1–2 plain sentences on what agents do wrong. No file paths, optimizer names or guardrail lists; don't restate that the experiment tests updated context. Example: "Agents write implementation details into user-facing READMEs instead of sticking to how to use the tool."
-- **Tasks:** Reproduce the prompt, relevant earlier turns and starting change. Withhold target files; exclude spoilers.
-- **Outcome:** Capture the files, response or question that matters; use a `stopCondition` when the evidence appears before the session ends.
-- **Rubric:** The judge runs blind without tools, so the outcome and `materials` hold all evidence. Require checks for the problem and regression guardrails (`kind`: `precision` / `recall`).
-- **Candidates and holdout:** Include conflicting context files in `editablePaths`. If guidance should generalize, reserve distinct-trigger tasks for `holdout`.
+- **Problem:** 1–2 plain sentences on what agents do wrong (no file paths, optimizer names or guardrail lists), e.g. "Agents write implementation details into user-facing READMEs instead of sticking to how to use the tool."
+- **Tasks:** Reproduce the prompt, relevant earlier turns and starting change. Withhold target files and exclude anything that gives away the answer.
+- **Outcome:** Capture the files, response or question that matters. Use a `stopCondition` when the evidence appears before the session ends.
+- **Rubric:** The judge runs blind with no tools, so put all needed evidence in the outcome and `materials`. Include required checks for both the problem and regression guardrails (`kind`: `precision` or `recall`).
+- **Candidates and holdout:** Include context files with conflicting rules in `editablePaths`. When guidance should generalize, reserve tasks with distinct triggers for `holdout`.
 - **Target pass rate and trials.**
 
-## 3. Write the definition
+## 3. Write and approve the experiment file
 
-Default-export `(git: Git) => Promise<DefinitionInput>` with `problem`. Fixture commits must exist locally or be fetchable from `origin`. Run project checks and review resolved inputs with the user. For a run that informs a decision, record the exact definition revision separately from the context changes it tests.
+Write a `.ts` file whose default export builds the experiment definition from `git`:
 
-## 4. Get approval
+```ts
+import type { DefinitionInput, Git } from "@vikramsg/evals";
 
-The user approves the definition, models and `--budget-usd` before any paid call.
+export default async function (git: Git): Promise<DefinitionInput> {
+  // Return an object matching `evals api get /api/schema/definition`
+}
+```
 
-## 5. Run
+- Every commit SHA in a fixture must exist in your local repo or on `origin`.
+- Run the repo's typecheck/lint checks on the file.
+- Get the user's approval on the experiment file, models and `--budget-usd` before any paid call.
 
-1. **Calibrate:** Build the `POST /api/calibrate` `suite` with `pass`, plus `fail-precision` / `fail-recall` when the rubric has required checks of that kind. Run `evals calibrate <file> --budget-usd <budget>`. If any case mismatches or a reason doesn't match its submission, fix the rubric or `materials` first.
-2. **Pilot:** `evals run <definition> --baseline-only --trials 3 --budget-usd <budget>`. Inspect raw outcomes, judgments and per-check passes (`evals api get /api/run/<id>/result`). The baseline must fail problem checks and pass guardrails. Narrow or fix a guardrail failing repeatedly (e.g. >1 of 3 trials), or replace the task, before searching, or the optimizer spends its edits there.
-3. **Compare:** Run approved candidates; inspect `evals api get /api/run/<id>/result`. Report task and holdout pass rates separately, decisions, cost and what agents did differently. Incomplete runs don't establish improvement.
+## 4. Run
 
-## 6. Record
+1. **Calibrate the judge:** Write a calibration JSON (schema under `POST /api/calibrate` in `evals api get /api/doc`) with a `pass` case, plus `fail-precision` and `fail-recall` cases for any required checks of those kinds. Run `evals calibrate <file> --budget-usd <budget>`. Fix the rubric or `materials` until every verdict and reason matches.
+2. **Pilot the baseline:** Run `evals run <file> --baseline-only --trials 3 --budget-usd <budget>` and inspect raw outcomes, judgments and per-check passes (`evals api get /api/run/<id>/result`). The baseline should fail the problem checks and pass the guardrails. If a guardrail fails repeatedly (e.g. >1 of 3 trials), fix it or replace the task before running a search—otherwise the optimizer spends its edits on the guardrail instead of the problem.
+3. **Run the comparison:** Run the approved candidates and inspect `evals api get /api/run/<id>/result`. Report task and holdout pass rates separately, decisions, cost and what agents did differently. Incomplete runs do not establish an improvement.
 
-Give each run that informs a decision, including pilots and incomplete runs, a new record; keep existing records and raw files intact. Include problem statement, run ID, exact definition and runner revisions, session and judge models, task and holdout results, unified diff of the best or selected candidate (even if rejected), cost and the decision's evidence.
+## 5. Record the run
+
+Save a new report for each run that informs a decision (including pilots and incomplete runs); never overwrite existing records or raw run files. Include:
+
+- Problem statement, run ID, experiment commit SHA, `@vikramsg/evals` version, and session/judge models.
+- Task and holdout results, cost, and the evidence behind the decision.
+- The unified diff of the best or selected candidate, even when rejected.
 
 ## Hygiene
 
-Never put credentials, tokens, local filesystem paths or raw session IDs in definitions, calibration JSON, run records or messages. Review before sharing.
+Never put credentials, tokens, local filesystem paths or raw session IDs in experiment files, calibration JSON, run records or messages. Review before sharing.
