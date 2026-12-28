@@ -6,12 +6,21 @@ Compare a change in agent context with the starting context while keeping the ta
 
 Start from a session, review or PR where an agent did the wrong thing. Agree with the user on:
 
-- **Failure class:** Name the general behavior that failed. Inspect all the context the agent used; conflicting instructions can explain a failure as well as a missing rule.
+- **Problem statement:** Name the general behavior that failed and what the experiment tests, as described in [Problem statement](#problem-statement).
 - **Tasks:** Reproduce the prompt, earlier turns if relevant, and the change the agent saw. Withhold the files the agent must produce and exclude material that gives away the answer.
 - **Outcome:** Capture the files, response or question that matters. Use a stop condition when the evidence appears before the session ends.
 - **Rubric:** Give a blind judge enough evidence in the outcome and judge-only materials to decide every check without tools. Require the checks that distinguish a working change from a failure or regression.
 - **Candidates:** Compare a proposed edit, a search, or both against the same baseline. Include context files with conflicting guidance among the editable paths. If the guidance should generalize, reserve tasks with distinct triggers for the holdout.
 - **Target and trials:** Agree on the pass rate worth adopting and how many trials to run. A small run shows what happened in those trials; it does not establish a confidence bound.
+
+### Problem statement
+
+Inspect all the context the agent used before naming the failure; conflicting instructions can explain a failure as well as a missing rule.
+
+State the problem in one or two plain sentences: what agents do wrong, and what the experiment tests. Do not list file paths, optimizer names, or every guardrail.
+
+- **Bad:** "When updating documentation for a code or config change, agents leak implementation notes, internal mechanics, log traces, and over-defensive caveats into committed user-facing files (`README.md`, CLI docs, comments) instead of keeping them out of the repository. This experiment tests whether editing `docs/style.md` via GEPA stops that leak without dropping keys, commands, setup steps, or blockers."
+- **Good:** "Agents write implementation details into user-facing READMEs instead of sticking to how to use the tool. Can updated writing guidance stop that?"
 
 ## Write the definition
 
