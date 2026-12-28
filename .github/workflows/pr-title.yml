@@ -12,7 +12,24 @@ jobs:
     name: Validate PR title
     runs-on: ubuntu-latest
     steps:
-      - uses: amannn/action-semantic-pull-request@b0fd9c20aede61f407aa35cbbc880859a51ceac5 # v6
+      # skills/ ships in the npm package, so a change to it must produce a release.
+      - name: Detect skills changes
+        id: skills
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          matches="$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" \
+            --jq '.[] | select((.filename | startswith("skills/")) or ((.previous_filename // "") | startswith("skills/"))) | .filename')"
+          if [ -n "$matches" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.skills.outputs.changed == 'false'
+        uses: amannn/action-semantic-pull-request@b0fd9c20aede61f407aa35cbbc880859a51ceac5 # v6
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -28,3 +45,21 @@ jobs:
             ci
             chore
             revert
+
+      # Release Please v17 only releases for these types by default.
+      - id: releasing-title
+        if: steps.skills.outputs.changed == 'true'
+        uses: amannn/action-semantic-pull-request@b0fd9c20aede61f407aa35cbbc880859a51ceac5 # v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            revert
+
+      - name: Explain releasing title requirement
+        if: failure() && steps.releasing-title.outcome == 'failure'
+        run: |
+          echo "::error::This PR changes skills/, which ships in the npm package. Use a fix (patch), feat (minor), perf or revert PR title so Release Please bumps the version."
