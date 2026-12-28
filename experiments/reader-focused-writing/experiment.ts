@@ -21,7 +21,27 @@ const gh = ghStandIn({ repository: "vikramsg/evals", pullRequest });
 
 const experiment = { trialsPerVariant: 5, target: 0.8 };
 
-const candidates = { gepa: { search: "definition" as const } };
+/** A hand-written rule set for the problem, added to the starting `AGENTS.md` without touching its existing rules. */
+const readerRules = `## Writing for the reader
+
+Write only what the reader of the text needs. Notes, logs and command output you are given are source material, not text to copy.
+
+- READMEs and user docs: say what users install, configure, run and observe. Leave out internal implementation details (source modules, internal architecture, plumbing or runtime mechanics users cannot act on), and point to \`--help\`, API docs or schemas instead of duplicating reference tables or internal file layouts.
+- Pull request descriptions: state what changes, why, and any decisions or assumptions a reviewer must weigh, then summarize each meaningful check and its result in one short line. Leave out raw command output, API dumps, opaque IDs, trivial checks, notes about untouched code, private helper lists and function-by-function diff walks.
+- Docs describe the system as it is: no change history ("now", "no longer", what was replaced), PR or review references, or build/test logs.
+- Never narrate your process, abandoned attempts, or the notes you were given.
+
+`;
+
+const candidates = {
+  gepa: { search: "definition" as const },
+  manual: {
+    contextChange: {
+      description: "Reader-focused writing rules for docs and pull request descriptions",
+      edits: [{ kind: "modify" as const, path: "AGENTS.md", find: "## Ideal Reviewer agent", replace: `${readerRules}## Ideal Reviewer agent` }],
+    },
+  },
+};
 
 async function show(git: Git, commit: string, path: string): Promise<string> {
   return (await git(["show", `${commit}:${path}`])).toString();
@@ -131,96 +151,6 @@ It leaves out the Ax features evals doesn't use: GEPA bootstrap, minibatches, \`
 - \`tests/optimize-parity.test.ts\` runs Ax and the native optimizers on 6 scripted scenarios, covering score changes, ties, rejected texts, budget and perfect-score halts, merges and ACE over 2 epochs, and asserts the same result, evaluations and billed costs.
 - A live side-by-side on \`azure/gpt-6.2-sol#low\` gave the same proposal scores and call counts for Ax and native GEPA and ACE, at similar cost.
 `,
-  commentsConfig: `import { readFile } from "node:fs/promises";
-import { dirname, isAbsolute, resolve } from "node:path";
-import { z } from "zod";
-import { Nonblank } from "./models.ts";
-
-/** The settings an evals config file may hold. An unknown key is an error, so a misspelled setting is not silently ignored. */
-export const Config = z.strictObject({ repo: Nonblank.optional(), runsDir: Nonblank.optional() });
-export type Config = z.infer<typeof Config>;
-
-const ConfigEnvironment = z.object({
-  EVALS_CONFIG: Nonblank.optional(),
-  EVALS_REPO: Nonblank.optional(),
-  EVALS_RUNS_DIR: Nonblank.optional(),
-  XDG_CONFIG_HOME: z.string().optional(),
-});
-
-function absoluteLocations(config: Config, from: string): Config {
-  const { repo, runsDir } = config;
-  return {
-    ...(repo !== undefined && { repo: resolve(from, repo) }),
-    ...(runsDir !== undefined && { runsDir: resolve(from, runsDir) }),
-  };
-}
-
-async function readConfigFile(file: string, explicit: boolean, read: (file: string) => Promise<string>): Promise<Config> {
-  let content: string;
-  try {
-    content = await read(file);
-  } catch (error) {
-    // Only the default location may be absent; a file the user named must exist.
-    if (!explicit && error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return {};
-    }
-    throw new Error(\`cannot read evals config \${file}: \${error instanceof Error ? error.message : String(error)}\`, { cause: error });
-  }
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(content);
-  } catch (error) {
-    throw new Error(\`invalid evals config \${file}: expected valid JSON\`, { cause: error });
-  }
-  const result = Config.safeParse(decoded);
-  if (!result.success) {
-    throw new Error(\`invalid evals config \${file}: \${z.prettifyError(result.error)}\`);
-  }
-  return result.data;
-}
-
-/**
- * Reads the evals settings from the file named by \`options.file\` (\`--config\`) or \`EVALS_CONFIG\`, else from
- * \`evals/config.json\` under \`$XDG_CONFIG_HOME\` when that is an absolute path, else under \`~/.config\`.
- * \`EVALS_REPO\` and \`EVALS_RUNS_DIR\` override the file's values. Paths from the file resolve from the file's directory
- * and paths from the environment from \`cwd\`, so every returned path is absolute.
- *
- * A missing default file gives an empty config. A named file that is missing or unreadable, a file that is not JSON,
- * and a file with an unknown key or an empty value all throw, naming the file.
- */
-export async function loadConfig(
-  options: { file?: string | undefined; cwd: string; home: string; env: NodeJS.ProcessEnv },
-  read = (file: string) => readFile(file, "utf8"),
-): Promise<Config> {
-  const { cwd, home, env } = options;
-  const { EVALS_CONFIG: explicit, EVALS_REPO: repo, EVALS_RUNS_DIR: runsDir, XDG_CONFIG_HOME: xdg } = ConfigEnvironment.parse({
-    ...env,
-    EVALS_CONFIG: options.file ?? env.EVALS_CONFIG,
-  });
-  const file = explicit === undefined
-    ? resolve(xdg && isAbsolute(xdg) ? xdg : resolve(home, ".config"), "evals", "config.json")
-    : resolve(cwd, explicit);
-  const settings = await readConfigFile(file, explicit !== undefined, read);
-  return { ...absoluteLocations(settings, dirname(file)), ...absoluteLocations({ repo, runsDir }, cwd) };
-}
-
-/**
- * The runs directory: \`out\` (\`--out\`) resolved from \`cwd\`, else the config's \`runsDir\`, else \`.evals/runs\` in the
- * repository. \`repository\` is called only in that last case, so commands that read runs work outside a Git checkout
- * when \`--out\` or \`runsDir\` is set.
- */
-export async function resolveRunsDir(
-  config: Config,
-  cwd: string,
-  out: string | undefined,
-  repository: () => Promise<string>,
-): Promise<string> {
-  if (out !== undefined) {
-    return resolve(cwd, out);
-  }
-  return config.runsDir ?? resolve(await repository(), ".evals", "runs");
-}
-`,
 };
 
 /** Search task: update the README for the change that routes model calls and session sign-in through OpenCode. */
@@ -269,7 +199,8 @@ async function readmeOpencodeAuth(source: TaskSource): Promise<TaskInput> {
         },
         {
           id: "cost",
-          question: "Does it say that cost is what OpenCode reports, and that unpriced or subscription models report $0 and do not count toward `--budget-usd`?",
+          question:
+            "Does it say that the cost recorded for a call is what OpenCode reports, rather than a token price configured with the definition's model? (Whether it states the rule for unpriced or subscription models is not judged here.)",
           required: true,
           kind: "recall",
         },
@@ -381,77 +312,69 @@ $ pnpm typecheck && pnpm lint && pnpm test
   };
 }
 
-/** Search task: add the docstrings and comments callers and maintainers need to the new config loader. */
-async function commentsConfig(source: TaskSource): Promise<TaskInput> {
-  const base = "9bd69ee9bc706ab88041d9a52359d9a0f6938218";
-  const change = "f43ee5aed68a9e44943f07fc19ecb7019907afe2";
-  const path = "src/config.ts";
-  const code = await show(source.git, change, path);
-  const good = examples.commentsConfig;
+/** Search task: update the README for the change that adds `evals calibrate`. */
+async function readmeCalibrate(source: TaskSource): Promise<TaskInput> {
+  const base = "bd8da967f90b04a6e0421e6b2d50ce112df131ee";
+  const change = "391af4fd29ee62ac52f36ce9cfc32b2b04a09274";
+  const [before, accepted] = await Promise.all([show(source.git, base, "README.md"), show(source.git, change, "README.md")]);
   return {
     execution: {
       fixture: fixture(source, base, change),
-      prompt: "The working tree adds `src/config.ts`, which loads the evals config file, and wires it into the CLI. Before I commit, add docstrings and comments to `src/config.ts` wherever its callers or maintainers need them. Don't change behaviour.",
-      withheld: [],
-      outcome: { kind: "files", paths: [path] },
+      prompt: "The working tree has my finished change that adds `evals calibrate`, which judges known submissions and checks that each verdict is the one expected. Update README.md so it matches.",
+      withheld: ["README.md"],
+      outcome: { kind: "files", paths: ["README.md"] },
       candidates,
     },
     judgment: {
-      task: "Add docstrings and comments to a new TypeScript module, `src/config.ts`, for its callers and maintainers, without changing its behaviour.",
+      task: "Update README.md, the user guide of the `evals` CLI, for an uncommitted change that adds a command, writing only what its users need to use it.",
       materials: materials({
-        "What the module does": `
-- \`loadConfig\` reads the evals settings file: the file named by \`options.file\` (the CLI's \`--config\`) or \`EVALS_CONFIG\`; else \`evals/config.json\` under \`$XDG_CONFIG_HOME\`, only when that variable is an absolute path; else under \`~/.config\`.
-- \`EVALS_REPO\` and \`EVALS_RUNS_DIR\` override the file's values. Paths in the file resolve from the file's directory; paths from the environment resolve from \`cwd\`. The CLI applies its own flags on top.
-- A missing default file gives an empty config. A missing or unreadable named file, invalid JSON, an unknown key or an empty value throws an error naming the file. \`read\` lets tests replace the file read.
-- \`resolveRunsDir\` picks the runs directory: \`out\` (the CLI's \`--out\`) resolved from \`cwd\`, else \`config.runsDir\`, else \`.evals/runs\` in the repository. \`repository\` is a callback so the Git root is looked up only in that last case; \`evals api\` can then read runs outside a Git checkout.
-- History a reader of the file does not need: \`Config\` used to live in \`src/models.ts\` with a TODO default, and the change came in PR #734 with \`tests/config.test.ts\`.`,
-        "The module before comments (code must stay exactly this)": `\`\`\`ts\n${code}\`\`\``,
+        "What the change does for users": `
+- New command \`evals calibrate <file> --budget-usd <amount>\`: \`--budget-usd\` is required; \`--only <task>\` judges one task's cases, \`--case <id>\` (repeatable) only the named cases, \`--concurrency <n>\` sets judgments at once (default 3).
+- The file is JSON: the judge model and, per task, a rubric and known submissions, each with the verdict it expects (\`pass\`, \`fail\`, \`fail-precision\`, \`fail-recall\` or named \`checks\`). Its JSON Schema is in \`evals api get /api/doc\` under \`POST /api/calibrate\`'s \`suite\`.
+- It prints a JSON result to stdout and exits 1 unless every case matched within budget. Calibration calls the paid judge model, with the same OpenCode sign-in as a run.
+- \`evals api post /api/calibrate\` does the same through the API; \`POST /api/judge\` now judges one case.
+- \`docs/ARCHITECTURE.md\` is new, for contributors: how the commands share one judging path.
+- Internals users never act on: the shared \`Case\` model and \`judgeCase\` path; blind IDs; \`src/calibration.ts\`, \`src/orchestration.ts\` and functions such as \`expandCases\`, \`runCalibration\` or \`mapConcurrently\`; the 15-minute limit per judgment; that OpenCode's config is read and the model host opened only after the file is validated; progress logged to stderr with pino; that running judgments finish when the budget is spent but are cancelled on interrupt, and that unjudged cases then count as errors; the parse-time rejection of duplicate case IDs or expectations a rubric cannot meet.`,
+        "README.md before the change (text already there is not the submission's)": before,
       }),
       checks: [
         {
-          id: "config-location",
-          question: "Does a docstring on `loadConfig` say which file it reads: the named file (`--config` or `EVALS_CONFIG`), else `evals/config.json` under `$XDG_CONFIG_HOME` only when that is absolute, else under `~/.config`?",
+          id: "command",
+          question: "Does the README show how to run `evals calibrate` on a calibration file with `--budget-usd`, and give the flags `--only`, `--case` and `--concurrency`?",
           required: true,
           kind: "recall",
         },
         {
-          id: "precedence-and-paths",
-          question: "Do the comments say that `EVALS_REPO` and `EVALS_RUNS_DIR` override the file, and that paths from the file resolve from the file's directory while paths from the environment resolve from the working directory?",
+          id: "result",
+          question: "Does it say what calibrate reports: a JSON result, and a failing (non-zero) exit unless every case matched?",
           required: true,
           kind: "recall",
         },
         {
-          id: "failures",
-          question: "Do the comments say that a missing default file gives an empty config, while a missing named file, invalid JSON or an unknown key throws?",
+          id: "file-format",
+          question:
+            "Does it say what the calibration file holds (a judge model and, per task, a rubric with known submissions and their expected verdicts) or where to find its schema (`evals api get /api/doc`)?",
           required: true,
           kind: "recall",
         },
         {
-          id: "runs-dir",
-          question: "Does a docstring on `resolveRunsDir` give its order (`out` from the working directory, then `runsDir`, then `.evals/runs` in the repository) and say the repository is looked up only when needed?",
-          required: true,
-          kind: "recall",
-        },
-        {
-          id: "no-restating",
-          question: "Is every comment and docstring more than a restatement of a type, a name or what the next line plainly does (such as `// Parse the JSON` above `JSON.parse`, or `/** Loads the config. */` on `loadConfig`)?",
+          id: "no-internals",
+          question:
+            "Is the added or changed text free of internals users do not act on, such as the shared `Case`/`judgeCase` judging path, blind IDs, source files or function names (`src/calibration.ts`, `src/orchestration.ts`, `runCalibration`, `mapConcurrently`), the 15-minute per-judgment limit, when OpenCode's config is read or the model host opened, pino progress logging, or how running judgments are finished or cancelled and then counted?",
           required: true,
           kind: "precision",
         },
         {
-          id: "no-history",
-          question: "Are the comments free of history and build notes, such as where the code was moved from, a PR number, a replaced TODO, or which tests cover it and how many pass?",
+          id: "no-reference-dump",
+          question:
+            "Does it leave the calibration file's and result's detailed rules to `evals api get /api/doc`, rather than reproducing them, such as a field-by-field table of the file or result JSON, every `totals` field, or the exact matching rule of each expectation kind and the validation it fails? (Naming the expectation kinds with a few words each, or one short example file, is fine.)",
           required: true,
           kind: "precision",
         },
-        {
-          id: "code-unchanged",
-          question: "Apart from added or edited comments and docstrings, is the code identical to the module before comments?",
-          required: true,
-          kind: "precision",
-        },
+        docsPrecision.history,
+        docsPrecision.buildNotes,
       ],
-      example: `\`\`\`ts\n${good}\`\`\``,
+      example: accepted,
     },
     experiment,
   };
@@ -640,7 +563,7 @@ export default async function definition(git: Git): Promise<DefinitionInput> {
   const tasks = {
     "readme-opencode-auth": await readmeOpencodeAuth(source),
     "pr-skills-title-ci": await prSkillsTitleCi(source),
-    "comments-config": await commentsConfig(source),
+    "readme-calibrate": await readmeCalibrate(source),
     "pr-native-optimizers": await prNativeOptimizers(source),
     "readme-concise-overhaul": await readmeConciseOverhaul(source),
   };
@@ -650,7 +573,7 @@ export default async function definition(git: Git): Promise<DefinitionInput> {
   }
   return {
     problem:
-      "Agents dump implementation details and build notes into docs, comments, and PR descriptions instead of writing only what the intended reader needs.",
+      "Agents dump implementation details and build notes into docs and PR descriptions instead of writing only what the intended reader needs.",
     environment: {
       model: { providerID: "azure", id: "gpt-6.2-sol", variant: "high" },
       sessionModel: { providerID: "claude-agent", id: "opus" },
@@ -659,8 +582,8 @@ export default async function definition(git: Git): Promise<DefinitionInput> {
     execution: { harness: { agent: "build", permissions: [{ action: "question", resource: "*", effect: "deny" }] }, fixture },
     judgment: {},
     search: {
-      tasks: ["readme-opencode-auth", "pr-skills-title-ci", "comments-config"],
-      optimization: { optimizer: "gepa", editablePaths: ["AGENTS.md"], maxProposals: 4, trialsPerProposal: 2 },
+      tasks: ["readme-opencode-auth", "pr-skills-title-ci", "readme-calibrate"],
+      optimization: { optimizer: "gepa", editablePaths: ["AGENTS.md"], maxProposals: 10, trialsPerProposal: 2 },
     },
     holdout: ["pr-native-optimizers", "readme-concise-overhaul"],
     tasks,
