@@ -1,0 +1,103 @@
+{
+  "run": {
+    "id": "2026-12-28T185322Z",
+    "started": "2026-12-28T18:53:22.506Z",
+    "finished": "2026-12-28T18:55:42.955Z"
+  },
+  "definition": {
+    "path": "experiments/reader-focused-writing/experiment.ts",
+    "revision": "db6672f",
+    "ranAt": "run from the uncommitted working tree before that commit; the piloted task resolves identically at the commit",
+    "contents": {
+      "experiment.ts": "3138fc7384981d36515d43d591dfb901607a1e27",
+      "src/": "5ffcead0b4d1a870be68cbee64c98576bc95db37"
+    }
+  },
+  "runner": {
+    "package": "@vikramsg/evals",
+    "version": "0.2.0"
+  },
+  "problem": "Agents dump implementation details and build notes into docs, comments, and PR descriptions instead of writing only what the intended reader needs.",
+  "models": {
+    "judge": {
+      "providerID": "azure",
+      "id": "gpt-6.2-sol",
+      "variant": "high"
+    },
+    "session": {
+      "providerID": "claude-agent",
+      "id": "opus"
+    },
+    "maxStepsPerSession": 200
+  },
+  "harness": {
+    "agent": "build",
+    "permissions": [
+      {
+        "action": "question",
+        "resource": "*",
+        "effect": "deny"
+      }
+    ],
+    "sessionTimeoutMinutes": 30
+  },
+  "orchestration": {
+    "concurrency": 2,
+    "order": "shuffled",
+    "budgetUSD": 1
+  },
+  "search": null,
+  "holdout": null,
+  "tasks": {
+    "readme-opencode-auth": {
+      "fixture": {
+        "baseCommit": "dc0ab0f2b07cb3f39c1fac78e7edd5afa0426b30",
+        "changeCommit": "821aa7bef0d3a3d480dfdb4099bf97b2f9700d99",
+        "exclude": [],
+        "baseEdits": [
+          {
+            "kind": "delete",
+            "path": "AGENTS.md"
+          },
+          {
+            "kind": "add",
+            "path": "AGENTS.md",
+            "content": "Ground rules for code in this repository. The [evaluation contract](docs/EVALS_CONTRACT.md) says what the code must do.\n\n- Write actions as functions. Use a class only for state that must persist across calls and that no function argument can carry.\n- Define data models as Zod schemas with inferred types. They validate and serialize; business logic lives in the functions that act on them.\n- Test with Vitest, one test per distinct observable behaviour. Do not add a test for a change, a schema the library already enforces, or what the type checker proves.\n- Keep the default suite fast and in-process, with fakes passed in as arguments. Tests that run the real sandbox, OpenCode or git are opt-in under `tests/real/`, and only where a fake cannot show the behaviour. Time the suites before and after a change.\n- Write no shell scripts: no shell files, embedded shell programs, wrappers or pipelines in package scripts or recipes. Code is TypeScript and starts programs with argument arrays.\n\n## Ideal Reviewer agent\n\n1. Ideal: Catch real failures (high recall) without flagging noise (high precision).\n2. When there’s a trade-off, precision wins: A quieter reviewer that misses some issues is better than a noisy one that blocks PRs on false positives (backwards-compatibility demands, non-existent setups like Jujutsu/submodules, out-of-scope code, speculative edge cases).\n"
+          }
+        ]
+      },
+      "checks": {
+        "required": [
+          "credentials",
+          "session-sign-in",
+          "model-shape",
+          "cost",
+          "no-internals",
+          "describes-current-system",
+          "no-build-notes"
+        ],
+        "reported": [],
+        "precision": [
+          "no-internals",
+          "describes-current-system",
+          "no-build-notes"
+        ],
+        "recall": [
+          "credentials",
+          "session-sign-in",
+          "model-shape",
+          "cost"
+        ]
+      },
+      "experiment": {
+        "trialsPerVariant": 3,
+        "target": 0.8
+      }
+    }
+  },
+  "totals": {
+    "spentUSD": 0.1198205,
+    "stopped": false,
+    "overBudget": false
+  }
+}
