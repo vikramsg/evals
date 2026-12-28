@@ -62,8 +62,6 @@ A definition is a module whose `default` export is `(git: Git) => Promise<Defini
 
 ## Calibrate a judge
 
-Before an experiment relies on a judge model and rubric, judge known submissions and check that each gets the verdict it expects:
-
 ```sh
 evals calibrate ./calibration.json --budget-usd 1
 ```
@@ -73,56 +71,9 @@ evals calibrate ./calibration.json --budget-usd 1
 | `--only <task>` | Judge one task's cases | All tasks |
 | `--case <id>` | Judge only cases with this ID; repeatable | All cases |
 | `--concurrency <n>` | Judgments at once | 3 |
-| `--budget-usd <amount>` | Required. Once recorded cost passes it, no new case starts; running judgments finish | None |
+| `--budget-usd <amount>` | Required. Stop admitting cases after recording this cost | None |
 
-- Prints one JSON line with each case's verdict (`matched`, `mismatched` with each difference and the judge's reason, or `error`), its judgment and cost, and the totals. Progress goes to stderr.
-- Exits 1 unless at least one case ran and every case matched, without passing the budget or an interrupt; the output's `calibrated` is then `false`.
-- Each judgment stops after 15 minutes.
-- Needs no Git repository and reads no evals config file.
-
-The calibration file is JSON. `model` is the judge model, as in a definition's `environment.model`. Each task has a rubric, in the same shape as a definition's `tasks.<id>.judgment`, and the cases judged against it:
-
-```json
-{
-  "model": { "providerID": "azure", "id": "gpt-6.2-sol" },
-  "tasks": {
-    "release-note": {
-      "rubric": {
-        "task": "Write a one-paragraph release note for the change below.",
-        "materials": "The change adds a `--dry-run` flag to `deploy` and changes the default region to eu-west-1.",
-        "example": "`deploy --dry-run` prints the planned actions without running them. The default region is eu-west-1.",
-        "checks": [
-          { "id": "accurate", "question": "Is every statement true of the change?", "required": true, "kind": "precision" },
-          { "id": "complete", "question": "Does it mention both `--dry-run` and the new default region?", "required": true, "kind": "recall" }
-        ]
-      },
-      "cases": [
-        { "id": "good", "submission": { "files": { "RELEASE_NOTE.md": "`deploy --dry-run` prints ..." } }, "expect": { "kind": "pass" } },
-        { "id": "misses-region", "submission": { "response": "Adds `deploy --dry-run`.", "files": {} }, "expect": { "kind": "fail-recall" } }
-      ]
-    }
-  }
-}
-```
-
-A submission is what the judge sees of an outcome: `files` (path to content, or `null` for a missing file), and optionally the final `response` and the `questions` a session stopped at. `expect` is one of:
-
-| `kind` | Matches when |
-| --- | --- |
-| `pass` | Every required check passes |
-| `fail` | At least one required check fails |
-| `fail-precision` | A required `precision` check fails and every required `recall` check passes |
-| `fail-recall` | A required `recall` check fails and every required `precision` check passes |
-| `checks` | Each check named in `checks`, required or not, passes (`true`) or fails (`false`), such as `{ "kind": "checks", "checks": { "accurate": false } }` |
-
-The file is checked before any judge call. It is refused when:
-
-- a case ID repeats within a task;
-- `fail` has no required check in its rubric;
-- `fail-precision` or `fail-recall` has no required check of that kind in its rubric;
-- `checks` names a check the rubric does not have.
-
-`evals api get /api/doc` gives the file's JSON Schema as the `suite` of `POST /api/calibrate`.
+Prints a JSON result to stdout and exits 1 unless every case matched within budget. Run `evals api get /api/doc` for the calibration file's JSON Schema (under `POST /api/calibrate`'s `suite`).
 
 ## Config
 
@@ -135,7 +86,7 @@ The file is checked before any judge call. It is refused when:
 - Select another file with `evals --config <file>` or `EVALS_CONFIG`.
 - `EVALS_REPO` and `EVALS_RUNS_DIR` override the file; flags override both.
 
-## Inspect runs and judge one case
+## Inspect and calibrate
 
 ```sh
 evals api get /api/doc                     # routes and JSON Schemas
@@ -146,9 +97,7 @@ evals api post /api/judge --data @case.json            # judge one case (paid)
 evals api post /api/calibrate --data @calibrate.json   # calibrate a judge (paid)
 ```
 
-- `--data` takes inline JSON, `@file` or `-` for stdin.
-- `POST /api/judge` takes `{ "model", "case": { "rubric", "submission" }, "blindId"?, "timeoutMinutes"? }`, with `rubric` and `submission` as in a calibration file, and returns the judgment.
-- `POST /api/calibrate` takes `{ "suite", "budgetUSD", "only"?, "cases"?, "concurrency"? }`, where `suite` is a calibration file's content and the rest match `evals calibrate`'s flags, and returns the same result. It does not set an exit code; read `calibrated`.
+`--data` takes inline JSON, `@file` or `-` for stdin.
 
 ## Bundled skill
 
