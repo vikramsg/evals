@@ -45,7 +45,7 @@
     "build": "tsc -p tsconfig.build.json",
     "prepack": "pnpm build",
     "lint": "oxlint .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsrs --noEmit",
     "test": "vitest run --project unit",
     "test:real": "vitest run --project real"
   },
