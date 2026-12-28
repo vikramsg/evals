@@ -188,10 +188,27 @@ function processCalibrationEffects(): CalibrationEffects {
 }
 
 /**
- * Loads the calibration file `options.file`, judges its selected cases through one model host opened for the file's
- * model, prints the {@link CalibrationResult} as one JSON line and returns it. An invalid file or selection fails
- * before the host opens. An interrupt cancels running judgments and starts no new case. The host is released after
- * every judgment ends, whether the run succeeded, failed or was interrupted.
+ * Judges the cases of `suite` that `options` selects through one model host opened for the suite's model. An unknown
+ * task or case fails before the host opens, and so does a `signal` that already aborted. When `signal` aborts later,
+ * running judgments are cancelled and no new case starts. The host is released after every judgment ends.
+ */
+export async function calibrateSuite(
+  suite: CalibrationSuite,
+  options: Omit<CalibrationSelection, "file">,
+  openModelCaller: (model: Model) => Promise<SingleModelAccess>,
+  signal: AbortSignal,
+  effects: { progress: DestinationStream },
+): Promise<CalibrationResult> {
+  const cases = expandCases(suite, options);
+  signal.throwIfAborted();
+  await using access = await openModelCaller(suite.model);
+  signal.throwIfAborted();
+  return await runCalibration(suite.model, cases, { budgetUSD: options.budgetUSD, concurrency: options.concurrency, signal }, access.call, effects);
+}
+
+/**
+ * Loads the calibration file `options.file`, calibrates its selected cases with {@link calibrateSuite}, prints the
+ * {@link CalibrationResult} as one JSON line and returns it. An interrupt aborts the calibration.
  */
 export async function calibrate(
   options: CalibrationSelection,
@@ -200,12 +217,10 @@ export async function calibrate(
   effects: CalibrationEffects = processCalibrationEffects(),
 ): Promise<CalibrationResult> {
   const suite = await loadCalibrationSuite(options.file, effects.read);
-  const cases = expandCases(suite, options);
-  await using resources = new AsyncDisposableStack();
-  const access = resources.use(await openModelCaller(suite.model));
   const stop = new AbortController();
-  resources.defer(effects.onInterrupt(() => stop.abort()));
-  const result = await runCalibration(suite.model, cases, { budgetUSD: options.budgetUSD, concurrency: options.concurrency, signal: stop.signal }, access.call, effects);
+  using interrupts = new DisposableStack();
+  interrupts.defer(effects.onInterrupt(() => stop.abort()));
+  const result = await calibrateSuite(suite, options, openModelCaller, stop.signal, effects);
   print(JSON.stringify(result));
   return result;
 }

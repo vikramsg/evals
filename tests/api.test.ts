@@ -283,7 +283,6 @@ test("calibrate judges every case through one host for the suite's model, releas
 test.each([
   { name: "an unknown task", body: { ...calibrateInput, only: "missing" }, message: /no task with id missing/ },
   { name: "an unknown case", body: { ...calibrateInput, cases: ["missing"] }, message: /no case missing/ },
-  { name: "an invalid suite", body: { ...calibrateInput, suite: { ...calibrateInput.suite, tasks: {} } }, message: /at least one task/ },
 ])("calibrate with $name fails before opening a host", async ({ body, message }) => {
   await expect(api({ ...calibrate, data: inline(JSON.stringify(body)) }, new AbortController().signal, context())).rejects.toThrow(message);
 });

@@ -80,7 +80,7 @@ evals calibrate ./calibration.json --budget-usd 1
 - Each judgment stops after 15 minutes.
 - Needs no Git repository and reads no evals config file.
 
-The calibration file is JSON, a `CalibrationSuite`. `model` is the judge model, as in a definition's `environment.model`. Each task has a rubric, in the same shape as a definition's `tasks.<id>.judgment`, and the cases judged against it:
+The calibration file is JSON. `model` is the judge model, as in a definition's `environment.model`. Each task has a rubric, in the same shape as a definition's `tasks.<id>.judgment`, and the cases judged against it:
 
 ```json
 {
@@ -147,7 +147,6 @@ evals api post /api/calibrate --data @calibrate.json   # calibrate a judge (paid
 ```
 
 - `--data` takes inline JSON, `@file` or `-` for stdin.
-- `evals api get /api/doc` gives the JSON Schema of every route's body and output.
 - `POST /api/judge` takes `{ "model", "case": { "rubric", "submission" }, "blindId"?, "timeoutMinutes"? }`, with `rubric` and `submission` as in a calibration file, and returns the judgment.
 - `POST /api/calibrate` takes `{ "suite", "budgetUSD", "only"?, "cases"?, "concurrency"? }`, where `suite` is a calibration file's content and the rest match `evals calibrate`'s flags, and returns the same result. It does not set an exit code; read `calibrated`.
 
