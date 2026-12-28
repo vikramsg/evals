@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.0](https://github.com/vikramsg/evals/compare/v0.1.3...v0.2.0) (2026-12-28)
+
+
+### Features
+
+* **opencode:** unify model calls and sandbox auth on OpenCode SDK ([#17](https://github.com/vikramsg/evals/issues/17)) ([821aa7b](https://github.com/vikramsg/evals/commit/821aa7bef0d3a3d480dfdb4099bf97b2f9700d99))
+* **optimize:** add OpenCode SDK GEPA and ACE optimizers ([#18](https://github.com/vikramsg/evals/issues/18)) ([462e8ad](https://github.com/vikramsg/evals/commit/462e8ad55668df4ad8ff4ba1ea56dcc3bc37afa2))
+
+
+### Bug Fixes
+
+* **skill:** move problem statement guidance into workflow reference ([#25](https://github.com/vikramsg/evals/issues/25)) ([5cf6e3f](https://github.com/vikramsg/evals/commit/5cf6e3fd401d85bde9cbd649e3049f9776926345))
+
 ## [0.1.3](https://github.com/vikramsg/evals/compare/v0.1.2...v0.1.3) (2026-12-27)
 
 
