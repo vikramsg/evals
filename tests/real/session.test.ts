@@ -134,7 +134,7 @@ describe("trial", () => {
       const trial: Trial = { id: `t-${variant}`, experimentId: "real", variant, index: 0 };
       const plan = planFixture(fixture, { contextChange: variant === "candidate" ? contextChange : null, withheld }, base, change);
       const task = { prompt: "Update the documentation for these changes.", stopCondition: { kind: "completion" as const }, harness, outcome: { kind: "files" as const, paths: ["docs/README.md"] }, plan, timeoutMs: 120_000 };
-      const outcome = await runTrial(host, git, trial, task, AbortSignal.timeout(150_000));
+      const { outcome } = await runTrial(host, git, trial, task, AbortSignal.timeout(150_000));
       const requests = upstream.requests.slice(before);
 
       expect(outcome).toMatchObject({ kind: "captured", files: { "docs/README.md": "Fake edit\n" } });
@@ -186,7 +186,7 @@ describe("trial", () => {
       upstream: (directory: string) => copyUpstreams(git, ["scratch"], cache, directory),
       timeoutMs: 120_000,
     };
-    const outcome = await runTrial(host, git, { id: "t-upstream", experimentId: "real", variant: "baseline", index: 0 }, task, AbortSignal.timeout(150_000));
+    const { outcome } = await runTrial(host, git, { id: "t-upstream", experimentId: "real", variant: "baseline", index: 0 }, task, AbortSignal.timeout(150_000));
 
     expect(outcome.kind).toBe("captured");
     const last = taskSteps(upstream.requests.slice(before)).at(-1);
@@ -219,7 +219,7 @@ describe("trial", () => {
       { role: "assistant" as const, text: "Seed canary 9b7e: noted, teal." },
     ];
     const task = { prompt: "Prompt canary 5d03: which colour?", seed, stopCondition: { kind: "completion" as const }, harness, outcome: { kind: "response" as const }, plan: scratch, timeoutMs: 120_000 };
-    const outcome = await runTrial(host, git, { id: "t-seed", experimentId: "real", variant: "baseline", index: 0 }, task, AbortSignal.timeout(150_000));
+    const { outcome } = await runTrial(host, git, { id: "t-seed", experimentId: "real", variant: "baseline", index: 0 }, task, AbortSignal.timeout(150_000));
 
     expect(outcome).toMatchObject({ kind: "captured", session: { response: "Teal.", end: { kind: "finished", outcome: "succeeded" } } });
     const input = JSON.stringify(taskSteps(upstream.requests.slice(before))[0]?.body.input);
@@ -254,7 +254,7 @@ console.log("Deployed (dry run).");
         plan,
         timeoutMs: 120_000,
       };
-      const outcome = await runTrial(real.host, hostGit(real.repository, process.env), { id: "t-stand-in", experimentId: "real", variant: "baseline", index: 0 }, task, AbortSignal.timeout(150_000));
+      const { outcome } = await runTrial(real.host, hostGit(real.repository, process.env), { id: "t-stand-in", experimentId: "real", variant: "baseline", index: 0 }, task, AbortSignal.timeout(150_000));
       expect(outcome).toMatchObject({ kind: "captured", files: { "calls.log": "deploy --dry-run\n" }, session: { response: "Deployed." } });
     });
   });

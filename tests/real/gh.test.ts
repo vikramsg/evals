@@ -35,7 +35,7 @@ function run(id: string) {
     { id, experimentId: "real", variant: "baseline", index: 0 } satisfies Trial,
     { prompt: "Open the pull request.", stopCondition: { kind: "file-created", path: pullRequest }, harness, outcome: { kind: "files", paths: [pullRequest] }, standIns: [gh], plan, timeoutMs: 120_000 },
     AbortSignal.timeout(150_000),
-  );
+  ).then(({ outcome }) => outcome);
 }
 
 describe("stand-in gh", () => {

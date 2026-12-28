@@ -147,21 +147,30 @@ async function readSessionReport(state: string): Promise<SessionReport> {
   if (reportText === undefined || reportText === null) {
     throw new Error("the session wrote no report");
   }
-  const report = SessionReport.parse(JSON.parse(reportText));
-  if (report.end.kind === "finished" && report.end.outcome !== "succeeded") {
-    throw new Error(`session ended ${report.end.outcome}`);
-  }
-  return report;
+  return SessionReport.parse(JSON.parse(reportText));
 }
 
-/** Captures the workspace and report of one session before removing its directories. */
-export async function runSession<T>(host: SessionHost, job: SessionJob, capture: (workspace: string, report: SessionReport) => Promise<T>): Promise<T> {
+/**
+ * What one session came to: the capture of a session that ran to its end, or the reason and cost of a session that
+ * OpenCode reported as not succeeding.
+ */
+export type SessionOutcome<T> = { kind: "ok"; value: T } | { kind: "failed"; error: string; costUSD: number };
+
+/**
+ * Captures the workspace and report of one session before removing its directories. A session OpenCode reported as
+ * not succeeding is `failed`; the harness failing to run or report the session, or the capture failing, throws.
+ */
+export async function runSession<T>(host: SessionHost, job: SessionJob, capture: (workspace: string, report: SessionReport) => Promise<T>): Promise<SessionOutcome<T>> {
   const root = await mkdtemp(join(host.sessionsRoot, "session-"));
   try {
     const environment = await prepareSessionEnvironment(await realpath(root), job, host.runtime);
     await launchSession(host, job, environment);
     const report = await readSessionReport(environment.state);
-    return await capture(environment.workspace, report);
+    if (report.end.kind === "finished" && report.end.outcome !== "succeeded") {
+      const error = report.end.error ? `session ended ${report.end.outcome}: ${report.end.error}` : `session ended ${report.end.outcome}`;
+      return { kind: "failed", error, costUSD: report.costUSD };
+    }
+    return { kind: "ok", value: await capture(environment.workspace, report) };
   } finally {
     await rm(root, { recursive: true, force: true });
   }

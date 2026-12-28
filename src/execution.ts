@@ -27,10 +27,19 @@ async function captureOutcome(
   return containsCredential(outcome) || containsCredential(JSON.stringify(outcome)) ? credentialError : outcome;
 }
 
+/** What a trial's sessions cost: a captured session's cost, or an error's cost, if it has one. */
+export const outcomeCostUSD = (outcome: Outcome) => (outcome.kind === "captured" ? outcome.session.costUSD : (outcome.costUSD ?? 0));
+
 /**
- * Runs one trial of a task and returns its outcome. A harness or session failure becomes an `error` outcome, and so
- * does a session after which a simulation error file exists, because its stand-ins met a command they do not
- * simulate, or whose outcome holds the session's credential, which must reach neither the judge nor the run's files.
+ * One trial's outcome, and whether it is a session OpenCode reported as failed, which a fresh session may not repeat.
+ * A harness failure or an outcome that cannot be judged is not.
+ */
+export type TrialAttempt = { outcome: Outcome; retryable: boolean };
+
+/**
+ * Runs one trial of a task once. A harness or session failure becomes an `error` outcome, and so does a session after
+ * which a simulation error file exists, because its stand-ins met a command they do not simulate, or whose outcome
+ * holds the session's credential, which must reach neither the judge nor the run's files.
  */
 export async function runTrial(
   host: SessionHost,
@@ -44,7 +53,7 @@ export async function runTrial(
     timeoutMs: number;
   },
   signal: AbortSignal,
-): Promise<Outcome> {
+): Promise<TrialAttempt> {
   const job: SessionJob = {
     agent: task.harness.agent,
     permissions: task.harness.permissions,
@@ -58,13 +67,16 @@ export async function runTrial(
     timeoutMs: task.timeoutMs,
     signal,
   };
+  // The runner's stderr, OpenCode's error and the start of a report that is not JSON reach the message, and any can hold the credential.
+  const scrub = (message: string) => (host.launch.containsCredential(message) ? "the session's error holds the session's credential" : message);
   try {
-    return await runSession(host, job, (workspace, session) =>
-      captureOutcome(trial, task, workspace, session, (value) => host.launch.containsCredential(value)),
+    const ended = await runSession(host, job, (workspace, report) =>
+      captureOutcome(trial, task, workspace, report, (value) => host.launch.containsCredential(value)),
     );
+    return ended.kind === "ok"
+      ? { outcome: ended.value, retryable: false }
+      : { outcome: { kind: "error", trialId: trial.id, error: scrub(ended.error), costUSD: ended.costUSD }, retryable: true };
   } catch (error) {
-    // The runner's stderr and the start of a report that is not JSON reach the message, and either can hold the credential.
-    const message = error instanceof Error ? error.message : String(error);
-    return { kind: "error", trialId: trial.id, error: host.launch.containsCredential(message) ? "the session's error holds the session's credential" : message };
+    return { outcome: { kind: "error", trialId: trial.id, error: scrub(error instanceof Error ? error.message : String(error)) }, retryable: false };
   }
 }

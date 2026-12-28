@@ -7,7 +7,7 @@ import { pino } from "pino";
 import type { DestinationStream, Logger } from "pino";
 import { z } from "zod";
 import { writeRun } from "./artifacts.ts";
-import { runTrial } from "./execution.ts";
+import { outcomeCostUSD, runTrial } from "./execution.ts";
 import { optimizeContext } from "./optimize/index.ts";
 import { notCompared, poolHoldout, runExperiment } from "./experiment.ts";
 import type { BlindOutcome, ExperimentSteps } from "./experiment.ts";
@@ -35,7 +35,7 @@ import type {
   Task,
   Trial,
 } from "./models.ts";
-import { notStarted, trackBudget } from "./orchestration.ts";
+import { notStarted, retry, trackBudget } from "./orchestration.ts";
 import type { Budget } from "./orchestration.ts";
 import { openSandbox, sessionRuntime } from "./sandbox.ts";
 import type { SessionHost, SessionJob, SessionLaunch } from "./environment.ts";
@@ -221,32 +221,47 @@ function trialAttempt(run: RunContext, task: SearchTask, planOf: (trial: Trial) 
       return { kind: "error", trialId: trial.id, error: notStarted };
     }
     run.log.info({ trialId: trial.id }, "trial started");
-    return runTrial(
-      run.host,
-      run.git,
-      trial,
-      {
-        ...task.execution,
-        stopCondition,
-        harness: run.harness,
-        plan: planOf(trial),
-        ...(upstream && { upstream }),
-        timeoutMs: run.harness.sessionTimeoutMinutes * 60_000,
+    const job = {
+      ...task.execution,
+      stopCondition,
+      harness: run.harness,
+      plan: planOf(trial),
+      ...(upstream && { upstream }),
+      timeoutMs: run.harness.sessionTimeoutMinutes * 60_000,
+    };
+    let retriedCostUSD = 0;
+    const { outcome } = await retry(async () => {
+      const ended = await runTrial(run.host, run.git, trial, job, run.signal);
+      // Spent as each attempt ends, so a failed session's cost counts before the budget admits another.
+      run.budget.spend(outcomeCostUSD(ended.outcome));
+      return ended;
+    }, {
+      // Long runs meet transient upstream API and rate-limit failures that fail fresh sessions and clear seconds later.
+      attempts: 2,
+      shouldRetry: ({ retryable }) => retryable && run.budget.admit(),
+      onRetry: ({ outcome }) => {
+        retriedCostUSD += outcomeCostUSD(outcome);
+        run.log.info({ trialId: trial.id, ...(outcome.kind === "error" && { error: outcome.error }), costUSD: outcomeCostUSD(outcome) }, "trial retrying");
       },
-      run.signal,
-    );
+    });
+    // The trial's outcome costs all its sessions, as a search's cost sums its trials' outcomes; each was already spent.
+    if (retriedCostUSD === 0) {
+      return outcome;
+    }
+    return outcome.kind === "captured"
+      ? { ...outcome, session: { ...outcome.session, costUSD: outcome.session.costUSD + retriedCostUSD } }
+      : { ...outcome, costUSD: (outcome.costUSD ?? 0) + retriedCostUSD };
   };
 }
 
+/** Logs how a trial ended; its sessions' costs were spent as they ended. */
 function recordTrial(run: RunContext, outcome: Outcome): void {
   const { trialId } = outcome;
   switch (outcome.kind) {
     case "captured":
-      run.budget.spend(outcome.session.costUSD);
       run.log.info({ trialId, costUSD: outcome.session.costUSD, end: outcome.session.end.kind }, "trial finished");
       break;
     case "error":
-      run.budget.spend(outcome.costUSD ?? 0);
       run.log.info({ trialId, error: outcome.error, costUSD: outcome.costUSD }, "trial errored");
       break;
   }

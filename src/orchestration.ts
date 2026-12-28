@@ -1,4 +1,7 @@
-/** How a command schedules paid work: a spending limit that stops admitting new work, and a cap on work in flight. */
+/**
+ * How a command schedules paid work: a spending limit that stops admitting new work, a cap on work in flight, and a
+ * bounded retry.
+ */
 
 /** Why work a budget did not admit has no result. */
 export const notStarted = "not started: the run was stopped or the budget was spent";
@@ -52,4 +55,21 @@ export async function mapConcurrently<T, R>(items: ReadonlyArray<T>, concurrency
     throw rejected.reason;
   }
   return results;
+}
+
+/**
+ * Runs `work` up to `attempts` times, running it again while `shouldRetry` holds for its result, and returns the last
+ * result. `onRetry` sees each result that is retried.
+ */
+export async function retry<T>(
+  work: () => Promise<T>,
+  options: { attempts: number; shouldRetry: (result: T) => boolean; onRetry?: (result: T) => void },
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    const result = await work();
+    if (attempt >= options.attempts || !options.shouldRetry(result)) {
+      return result;
+    }
+    options.onRetry?.(result);
+  }
 }
