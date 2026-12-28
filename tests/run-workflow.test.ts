@@ -2,21 +2,19 @@ import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { Secret } from "../src/credentials.ts";
-import { ExperimentResult, RunRecord, SessionRequest } from "../src/models.ts";
+import { ExperimentResult, RunRecord } from "../src/models.ts";
 import type { ContextChange, ContextOptimization, ContextScore, DefinitionInput, OptimizationResult, Task, TrialFeedback } from "../src/models.ts";
-import { prepareSessionLaunch } from "../src/provider-auth.ts";
+import { SessionRequest } from "../src/opencode/schema.ts";
+import { openRunAccess } from "../src/opencode/host.ts";
 import { run } from "../src/run.ts";
 import type { RunEffects, RunOptions } from "../src/run.ts";
 import { evaluateSearchBatch } from "../src/search.ts";
+import { fakeEffects, storedKey } from "./opencode-fakes.ts";
 
 const date = "2026-12-27T12:00:00.000Z";
 const id = "2026-12-27T120000Z";
 const fixture = { baseCommit: "a".repeat(40), changeCommit: "b".repeat(40), exclude: [], baseEdits: [] };
-const model = {
-  providerID: "azure", id: "model", variant: "low", upstream: "https://model.invalid/v1", providerSettings: {}, modelSettings: {},
-  price: { inputUSDPerMillion: 0, outputUSDPerMillion: 0 },
-} as const;
+const model = { providerID: "azure", id: "model", variant: "low" } as const;
 const change: ContextChange = { description: "Change the guidance", edits: [{ kind: "modify", path: "AGENTS.md", find: "base", replace: "new" }] };
 const optimization: ContextOptimization = { editablePaths: ["AGENTS.md"], trialsPerProposal: 2, maxProposals: 1 };
 const task: Task = {
@@ -56,7 +54,7 @@ async function fakeRun(
   await writeFile(file, `export default async () => (${JSON.stringify(authored)});`);
   const runsDir = join(root, label);
   const out = join(runsDir, id);
-  const seen = { signals: [] as Array<AbortSignal>, removed: false, disposed: false, interrupt: () => {} };
+  const seen = { signals: [] as Array<AbortSignal>, removed: false, disposed: false, interrupt: () => {}, credentialsRead: [] as Array<string> };
   const effects: RunEffects = {
     now: () => new Date(date),
     random: () => 0.99,
@@ -93,15 +91,15 @@ async function fakeRun(
   };
   return {
     out, seen,
-    start: (overrides: Partial<RunOptions> = {}) => run({ ...options, ...overrides }, {
-      session: (model) => prepareSessionLaunch(model, async () => Secret.parse("session-key")),
-      responses: async (model) => ({
-        url: model.upstream,
-        fetch: async () => Response.json({
-          status: "completed", usage: { input_tokens: 1, output_tokens: 1 },
-          output: [{ type: "message", content: [{ type: "output_text", text: '{"checks":{"done":{"passed":true,"reason":"done"}}}' }] }],
-        }),
-      }),
+    start: (overrides: Partial<RunOptions> = {}) => run({ ...options, ...overrides }, async (judgeModel, sessionModel) => {
+      // OpenCode lists only the judge model and stores only an Azure key.
+      const opencode = fakeEffects({
+        models: [judgeModel],
+        providers: { azure: { settings: { baseURL: "https://model.invalid/v1" } } },
+        generate: async () => ({ text: '{"checks":{"done":{"passed":true,"reason":"done"}}}', cost: 0 }),
+      }, { azure: JSON.stringify([storedKey("azure", "session-key")]) });
+      seen.credentialsRead = opencode.reads;
+      return openRunAccess(judgeModel, sessionModel, opencode.effects);
     }, "/evals/cli.js", () => {}, effects),
     record: async () => RunRecord.parse(JSON.parse(await readFile(join(out, "run.json"), "utf8"))),
     result: async (task: string) => ExperimentResult.parse(JSON.parse(await readFile(join(out, task, "result.json"), "utf8"))),
@@ -135,6 +133,13 @@ test("shared and local optimizations are frozen before any comparison uses their
   await work.start();
   expect(checked).toBe(3);
   expect(Object.keys((await work.result("study")).candidates)).toEqual(["chosen", "local"]);
+});
+
+test("a claude-agent session needs no OpenCode claude-agent sign-in", async () => {
+  const work = await fakeRun("claude-session", { ...definition({ study: task }), environment: { model, sessionModel: { providerID: "claude-agent", id: "opus", variant: "medium" } } }, noChange);
+  await work.start();
+  expect(work.seen.credentialsRead).toEqual(["azure"]);
+  expect((await work.result("study")).candidates.manual).toBeDefined();
 });
 
 test("a baseline-only run still runs trials when an unselected search would skip the entire comparison", async () => {

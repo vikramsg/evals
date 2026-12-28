@@ -2,9 +2,8 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { getRun, listRuns, runResults } from "./artifacts.ts";
 import { judgeOutcome, newBlindId } from "./judgment.ts";
-import type { ResponsesTransport } from "./judgment.ts";
 import { ExperimentResult, HoldoutResult, Judgment, Model, Rubric, RunId, RunRecord, Submission } from "./models.ts";
-
+import type { SingleModelAccess } from "./opencode/host.ts";
 import type { ApiMethod, ApiRequest, DataSource } from "./models.ts";
 
 export type ApiContext = {
@@ -14,7 +13,8 @@ export type ApiContext = {
   runsDir(out?: string): Promise<string>;
   readDataFile(path: string, signal: AbortSignal): Promise<string>;
   readStdin(signal: AbortSignal): Promise<string>;
-  judgeTransport(model: Model, signal: AbortSignal): Promise<ResponsesTransport>;
+  /** Opens calls to `model`; dispose it to release them. */
+  openModelCaller(model: Model): Promise<SingleModelAccess>;
 };
 
 const RouteCatalog = z.array(z.object({
@@ -127,8 +127,9 @@ function routes() {
       parameters: z.strictObject({}), body: JudgeBody, output: Judgment,
       run: async ({ model, rubric, submission, blindId, timeoutMinutes }, context, signal) => {
         signal.throwIfAborted();
-        const transport = await context.judgeTransport(model, signal);
-        return judgeOutcome({ transport, model }, rubric, blindId ?? newBlindId(), submission, {
+        await using access = await context.openModelCaller(model);
+        signal.throwIfAborted();
+        return await judgeOutcome(access.call, rubric, blindId ?? newBlindId(), submission, {
           timeoutMs: Math.ceil(timeoutMinutes * 60_000), signal,
         });
       },

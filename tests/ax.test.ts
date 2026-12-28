@@ -1,16 +1,12 @@
 import { describe, expect, test } from "vitest";
-import { z } from "zod";
 import { optimizeContext } from "../src/ax.ts";
-import { Secret } from "../src/credentials.ts";
 import { applyEdits } from "../src/fixture.ts";
-import { startFakeUpstream } from "./real/fake-upstream.ts";
 import type { SearchDeps } from "../src/ax.ts";
+import type { ModelCaller } from "../src/opencode/host.ts";
 import { ContextChange, ContextOptimization } from "../src/models.ts";
-import type { ContextScore, Model, Proposal } from "../src/models.ts";
-import { bindResponses } from "../src/provider-auth.ts";
+import type { ContextScore, Proposal } from "../src/models.ts";
 
-const model: Pick<Model, "id" | "variant" | "price"> = { id: "gpt-6.2-sol", variant: "high", price: { inputUSDPerMillion: 2, outputUSDPerMillion: 10 } };
-const search = { tasks: [{ id: "review", prompt: "Review this change." }], model };
+const search = { tasks: [{ id: "review", prompt: "Review this change." }] };
 const optimization: ContextOptimization = {
   editablePaths: ["REVIEW.md"],
   maxProposals: 2,
@@ -20,25 +16,29 @@ const contexts = [{ path: "REVIEW.md", content: "- Coding\n" }];
 
 /**
  * A fake optimizer model answering with the JSON object Ax asks for: feedback summaries, and proposals from `proposals`
- * in order. Each call reports 1,000 input and 100 output tokens. `status` gives a call's HTTP status by call number.
+ * in order. Each call costs $0.003. `fails` gives the error a call by number throws, if any.
  */
-function fakeModel(proposals: Array<string>, status: (call: number) => number = () => 200) {
+function fakeModel(proposals: Array<string>, fails?: (call: number) => string | undefined) {
   return fakeResponses(
-    (body) => body.includes("`newValue`") ? { newValue: proposals.shift() ?? "- Coding\n" } : { feedbackSummary: "Reviews miss the point." },
-    status,
+    (prompt) => prompt.includes("`newValue`") ? { newValue: proposals.shift() ?? "- Coding\n" } : { feedbackSummary: "Reviews miss the point." },
+    fails,
   );
 }
 
-function fakeResponses(reply: (body: string) => object, status: (call: number) => number = () => 200, responseFields: object = {}) {
+/** A fake optimizer model answering each prompt with `reply`'s JSON, or with `reply`'s text when it is a string. */
+function fakeResponses(reply: (prompt: string) => object | string, fails: (call: number) => string | undefined = () => undefined) {
   const calls: Array<string> = [];
-  const fetch: typeof globalThis.fetch = async (_input, init) => {
-    const body = String(init?.body);
-    calls.push(body);
-    const text = JSON.stringify(reply(body));
-    const response = { id: "r", object: "response", created_at: 1, model: "gpt-6.2-sol", status: "completed", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }], usage: { input_tokens: 1000, output_tokens: 100 }, ...responseFields };
-    return new Response(JSON.stringify(response), { status: status(calls.length), headers: { "content-type": "application/json" } });
+  const call: ModelCaller = async (prompt) => {
+    calls.push(prompt);
+    const error = fails(calls.length);
+    if (error !== undefined) {
+      throw new Error(error);
+    }
+    const answer = reply(prompt);
+    const response = typeof answer === "string" ? answer : JSON.stringify(answer);
+    return { response, model: { providerID: "azure", id: "gpt-6.2-sol", variant: "high" }, costUSD: 0.003, tokens: { input: 1000, output: 100, reasoning: 0 } };
   };
-  return { calls, fetch };
+  return { calls, call };
 }
 
 /**
@@ -48,7 +48,7 @@ function fakeResponses(reply: (body: string) => object, status: (call: number) =
 function fakeDeps(model: ReturnType<typeof fakeModel>, score: (proposal: Proposal | null, slot: number) => number | boolean, overrides: Partial<SearchDeps> = {}) {
   const seen = { evaluated: [] as Array<{ id: string; slots: Array<number>; tasks: Array<string> }>, spent: [] as Array<number> };
   const deps: SearchDeps = {
-    model: { url: "http://azure.invalid/v1", fetch: model.fetch },
+    model: model.call,
     admit: () => true,
     spend: (costUSD) => seen.spent.push(costUSD),
     taskPaths: ["bin/tool"],
@@ -64,9 +64,6 @@ function fakeDeps(model: ReturnType<typeof fakeModel>, score: (proposal: Proposa
   };
   return { deps, seen };
 }
-
-/** The answer format an optimizer model request asks for. */
-const AnswerFormat = z.object({ text: z.object({ format: z.object({ type: z.string() }) }) });
 
 const textOf = (proposal: Proposal | null) => (proposal?.contextChange.edits[0]?.kind === "modify" ? proposal.contextChange.edits[0].replace : "");
 
@@ -125,8 +122,8 @@ describe("optimizeContext", () => {
     expect([...result.starting.feedback, ...result.proposals.flatMap(({ feedback }) => feedback)].some((trial) => trial.passed)).toBe(false);
     expect(result.selectedChange).toEqual(result.proposals[1]?.proposal.contextChange);
     // The feedback summary and the proposal both see the starting text's scores of 0 and 1/3.
-    expect(model.calls[0]).toContain(`\\"score\\": ${1 / 3}`);
-    expect(model.calls[1]).toContain(`\\"score\\": ${1 / 3}`);
+    expect(model.calls[0]).toContain(`"score": ${1 / 3}`);
+    expect(model.calls[1]).toContain(`"score": ${1 / 3}`);
   });
 
   test.each([
@@ -185,7 +182,7 @@ describe("optimizeContext", () => {
       { id: "b", prompt: "Review b." },
       { id: "c", prompt: "Review c." },
     ];
-    const result = await optimizeContext({ ...optimization, maxProposals: 1, trialsPerProposal: 1 }, { tasks, model: search.model }, contexts, deps);
+    const result = await optimizeContext({ ...optimization, maxProposals: 1, trialsPerProposal: 1 }, { tasks }, contexts, deps);
 
     expect(seen.evaluated.map(({ id, tasks: evaluated, slots }) => ({ id, tasks: evaluated, slots }))).toEqual([
       { id: "starting", tasks: ["a", "b", "c"], slots: [0, 0, 0] },
@@ -205,12 +202,14 @@ describe("optimizeContext", () => {
     expect(result).toMatchObject({ proposals: [], selectedChange: null });
   });
 
-  test("asks the optimizer model for a JSON object under a strict schema, so a multi-line proposal keeps its line breaks", async () => {
-    const model = fakeModel(["- Coding\n- Name what to cut.\n"]);
+  test("asks the optimizer model for a JSON object under a schema, so a multi-line proposal keeps its line breaks, fenced or not", async () => {
+    const proposal = "- Coding\n- Name what to cut.\n";
+    const model = fakeResponses((prompt) => prompt.includes("`newValue`") ? "```json\n" + JSON.stringify({ newValue: proposal }) + "\n```" : { feedbackSummary: "Reviews miss the point." });
     const { deps } = fakeDeps(model, () => false);
     const result = await optimizeContext({ ...optimization, maxProposals: 1 }, search, contexts, deps);
 
-    expect(model.calls.every((body) => AnswerFormat.parse(JSON.parse(body)).text.format.type === "json_schema")).toBe(true);
+    expect(model.calls.length).toBe(2);
+    expect(model.calls.every((prompt) => /# Answer format[\s\S]*"type":"object"/.test(prompt))).toBe(true);
     expect(result.proposals.map(({ proposal }) => textOf(proposal))).toEqual(["- Coding\n- Name what to cut."]);
   });
 
@@ -245,12 +244,9 @@ describe("optimizeContext", () => {
 
     let calls = 0;
     const throwing = fakeDeps(fakeModel([]), () => false, {
-      model: {
-        url: "http://azure.invalid/v1",
-        fetch: async () => {
-          calls += 1;
-          throw new Error("connection reset");
-        },
+      model: async () => {
+        calls += 1;
+        throw new Error("connection reset");
       },
     });
     await expect(optimizeContext(optimization, search, contexts, throwing.deps)).rejects.toThrow(/connection reset/);
@@ -259,9 +255,9 @@ describe("optimizeContext", () => {
   });
 
   test("fails on a failed optimizer model call and on a spent budget, without starting more work", async () => {
-    const failing = fakeModel(["- Coding\n- Name what to cut.\n"], (call) => (call === 1 ? 500 : 200));
+    const failing = fakeModel(["- Coding\n- Name what to cut.\n"], (call) => (call === 1 ? "the provider is down" : undefined));
     const failed = fakeDeps(failing, () => false);
-    await expect(optimizeContext(optimization, search, contexts, failed.deps)).rejects.toThrow(/HTTP 500/);
+    await expect(optimizeContext(optimization, search, contexts, failed.deps)).rejects.toThrow(/the provider is down/);
     expect(failing.calls.length).toBe(1);
     expect(failed.seen.evaluated.map(({ id }) => id)).toEqual(["starting"]);
 
@@ -273,35 +269,13 @@ describe("optimizeContext", () => {
     expect(budgeted.calls.length).toBe(2);
     expect(overBudget.seen.evaluated.map(({ id }) => id)).toEqual(["starting"]);
   });
-
-  test("optimizer model calls reach the model with its key in `api-key`, a parsed answer and no sampling settings", async () => {
-    await using upstream = await startFakeUpstream(model.id);
-    upstream.setScript([{ text: JSON.stringify({ feedbackSummary: "Reviews miss the point." }) }, { text: JSON.stringify({ newValue: "- Coding\n- Name what to cut." }) }]);
-    const transport = await bindResponses(
-      { ...model, providerID: "azure", upstream: upstream.url.href, providerSettings: {}, modelSettings: {} },
-      async () => Secret.parse("real-key"),
-      fetch,
-    );
-    const { deps } = fakeDeps(fakeModel([]), () => false, { model: transport });
-    const result = await optimizeContext({ ...optimization, maxProposals: 1 }, search, contexts, deps);
-
-    expect(result.proposals.map(({ proposal }) => textOf(proposal))).toEqual(["- Coding\n- Name what to cut."]);
-    expect(upstream.requests.length).toBe(2);
-    for (const request of upstream.requests) {
-      expect(request.headers["api-key"]).toBe("real-key");
-      expect(request.headers.authorization).toBeUndefined();
-      expect(request.body).toMatchObject({ model: model.id, stream: false, reasoning: { effort: "high" } });
-      expect(request.body).not.toHaveProperty("temperature");
-      expect(request.body).not.toHaveProperty("top_p");
-    }
-  });
 });
 
 const addBullet = (content: string, section = "Guidelines") => ({ type: "ADD", section, content });
 
-function fakeAce(deltas: Array<unknown>, status?: (call: number) => number) {
-  return fakeResponses((body) => {
-    if (body.includes("`errorIdentification`")) {
+function fakeAce(deltas: Array<unknown>, fails?: (call: number) => string | undefined) {
+  return fakeResponses((prompt) => {
+    if (prompt.includes("`errorIdentification`")) {
       return {
         reasoning: "Compare the review with external feedback.",
         errorIdentification: "The review misses a useful point.",
@@ -311,9 +285,9 @@ function fakeAce(deltas: Array<unknown>, status?: (call: number) => number) {
         bulletTags: "[]",
       };
     }
-    expect(body).toContain("`operations`");
+    expect(prompt).toContain("`operations`");
     return { reasoning: "Keep feedback actionable.", operations: JSON.stringify(deltas.shift() ?? []) };
-  }, status);
+  }, fails);
 }
 
 describe("optimizeContext with ACE", () => {
@@ -436,24 +410,18 @@ describe("optimizeContext with ACE", () => {
   });
 
   test("surfaces an optimizer call failure and starts no more paid work", async () => {
-    const optimizer = fakeAce([], () => 500);
+    const optimizer = fakeAce([], () => "the provider is down");
     const { deps, seen } = fakeDeps(optimizer, () => false);
-    await expect(optimizeContext(config, search, contexts, deps)).rejects.toThrow(/HTTP 500/);
+    await expect(optimizeContext(config, search, contexts, deps)).rejects.toThrow(/the provider is down/);
 
     expect(optimizer.calls).toHaveLength(1);
     expect(seen.evaluated.map(({ id }) => id)).toEqual(["starting"]);
   });
 
-  test.each([
-    { name: "incomplete", fields: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output: [] }, error: /incomplete: max_output_tokens/ },
-    { name: "failed", fields: { status: "failed" }, error: /status is failed/ },
-    { name: "empty output", fields: { output: [] }, error: /no output/ },
-    { name: "missing output", fields: { output: undefined }, error: /no output/ },
-    { name: "reasoning only", fields: { output: [{ id: "reasoning", type: "reasoning", summary: [] }] }, error: /no output with answer text/ },
-  ])("stops after one HTTP 200 teacher reply with $name and bills its usage", async ({ fields, error }) => {
-    const optimizer = fakeResponses(() => ({}), undefined, fields);
+  test("stops after one empty teacher reply and bills it", async () => {
+    const optimizer = fakeResponses(() => " ");
     const { deps, seen } = fakeDeps(optimizer, () => false);
-    await expect(optimizeContext(config, search, contexts, deps)).rejects.toThrow(error);
+    await expect(optimizeContext(config, search, contexts, deps)).rejects.toThrow(/no answer text/);
 
     expect(optimizer.calls).toHaveLength(1);
     expect(seen.evaluated.map(({ id }) => id)).toEqual(["starting"]);

@@ -19,27 +19,23 @@ export const Secret = z.string().min(1).transform((value) => ({
 }));
 export type Secret = z.infer<typeof Secret>;
 
-const OpenCodeAzureCredentials = z.array(z.object({ active: z.boolean(), value: z.object({ type: z.literal("key"), key: Secret }) }));
 const ClaudeCodeCredentials = z.object({ claudeAiOauth: z.object({ accessToken: Secret, expiresAt: z.int().positive() }) });
 const CLAUDE_TOKEN_MIN_TTL_MS = 5 * 60_000;
 
-const CredentialId = z.enum(["azure-key", "claude-subscription"]);
+const CredentialId = z.enum(["claude-subscription"]);
 type CredentialId = z.infer<typeof CredentialId>;
 export type ResolveCredential = (id: CredentialId, signal?: AbortSignal) => Promise<Secret>;
 type CredentialOverrides = Partial<Record<CredentialId, Secret>>;
 
 const Override = z.string().trim().transform((value) => value === "" ? undefined : Secret.parse(value)).optional();
 const CredentialEnvironment = z.object({
-  EVALS_AZURE_API_KEY: Override,
   EVALS_CLAUDE_CODE_OAUTH_TOKEN: Override,
-}).transform(({ EVALS_AZURE_API_KEY, EVALS_CLAUDE_CODE_OAUTH_TOKEN }): CredentialOverrides => ({
-  ...(EVALS_AZURE_API_KEY && { "azure-key": EVALS_AZURE_API_KEY }),
+}).transform(({ EVALS_CLAUDE_CODE_OAUTH_TOKEN }): CredentialOverrides => ({
   ...(EVALS_CLAUDE_CODE_OAUTH_TOKEN && { "claude-subscription": EVALS_CLAUDE_CODE_OAUTH_TOKEN }),
 }));
 
 /** Reads the host's stored credentials on demand. */
 export type CredentialSources = {
-  readOpenCodeAzure(signal?: AbortSignal): Promise<string>;
   readClaudeCredentials(): Promise<string | null>;
   now(): number;
 };
@@ -47,7 +43,6 @@ export type CredentialSources = {
 /** Takes credential overrides out of `env` so child processes never inherit them. Blank values count as unset. */
 export function takeCredentialOverrides(env: NodeJS.ProcessEnv): CredentialOverrides {
   const overrides = CredentialEnvironment.parse(env);
-  delete env.EVALS_AZURE_API_KEY;
   delete env.EVALS_CLAUDE_CODE_OAUTH_TOKEN;
   return overrides;
 }
@@ -77,17 +72,6 @@ async function readSecretSource<T>(subject: string, read: () => Promise<T>, sign
   }
 }
 
-async function openCodeAzureKey(sources: CredentialSources, signal?: AbortSignal): Promise<Secret> {
-  const subject = "`opencode auth export azure`";
-  const raw = await readSecretSource(subject, () => sources.readOpenCodeAzure(signal), signal);
-  const credentials = parseSecret(raw, OpenCodeAzureCredentials, subject);
-  const active = credentials.find((credential) => credential.active);
-  if (!active) {
-    throw new Error("OpenCode has no active Azure API key; add one with `opencode auth login` or set EVALS_AZURE_API_KEY");
-  }
-  return active.value.key;
-}
-
 async function claudeCodeToken(sources: CredentialSources, signal?: AbortSignal): Promise<Secret> {
   const subject = "Claude Code's stored sign-in";
   const raw = await readSecretSource(subject, () => sources.readClaudeCredentials(), signal);
@@ -105,7 +89,6 @@ async function claudeCodeToken(sources: CredentialSources, signal?: AbortSignal)
 export function credentialResolver(overrides: CredentialOverrides, sources: CredentialSources): ResolveCredential {
   const pending = new Map<CredentialId, Promise<Secret>>();
   const stores = {
-    "azure-key": openCodeAzureKey,
     "claude-subscription": claudeCodeToken,
   } satisfies Record<CredentialId, (sources: CredentialSources, signal?: AbortSignal) => Promise<Secret>>;
   return async (id, signal) => {
@@ -150,13 +133,8 @@ function claudeCredentialsReader(platform: NodeJS.Platform, env: NodeJS.ProcessE
   }
 }
 
-async function readOpenCodeAzure(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> {
-  return (await execFileAsync("opencode", ["auth", "export", "azure"], { env, encoding: "utf8", ...(signal && { signal }) })).stdout;
-}
-
 export function hostCredentialSources(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, home: string): CredentialSources {
   return {
-    readOpenCodeAzure: (signal) => readOpenCodeAzure(env, signal),
     readClaudeCredentials: () => claudeCredentialsReader(platform, env, home)(),
     now: () => Date.now(),
   };

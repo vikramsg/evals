@@ -93,40 +93,13 @@ export type SandboxPolicy = z.infer<typeof SandboxPolicy>;
 export const ModelRef = z.object({ providerID: z.string(), id: z.string(), variant: z.string() });
 export type ModelRef = z.infer<typeof ModelRef>;
 
-/** The Responses API reasoning efforts. Judge and optimizer calls send the run's model `variant` as one, so it must name one. */
-export const ReasoningEffort = z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
-
-/** USD per million tokens, for model calls made outside a session, which report tokens but no cost. */
-export const TokenPrice = z.object({ inputUSDPerMillion: z.number().nonnegative(), outputUSDPerMillion: z.number().nonnegative() });
-export type TokenPrice = z.infer<typeof TokenPrice>;
-
 /**
- * An Azure Responses API model: the endpoint that serves it, the settings a session's config receives, and the price
- * its judge and optimizer calls are billed at. A session reports its own cost.
+ * A model OpenCode serves, by its provider and model ID, such as `azure`/`gpt-6.2-sol` or `claude-agent`/`opus`, and
+ * optionally one of the model's variants, such as a reasoning effort. OpenCode's config and sign-in supply everything
+ * else, and OpenCode reports each call's cost.
  */
-export const Model = ModelRef.extend({
-  providerID: z.literal("azure"),
-  variant: ReasoningEffort,
-  upstream: z.url(),
-  providerSettings: z.record(z.string(), z.json()),
-  modelSettings: z.record(z.string(), z.json()),
-  price: TokenPrice,
-});
+export const Model = z.strictObject({ providerID: z.string().min(1), id: z.string().min(1), variant: z.string().min(1).optional() });
 export type Model = z.infer<typeof Model>;
-
-/**
- * A Claude model served by OpenCode's `claude-agent` provider, which runs Claude Code on a Claude subscription. `variant`
- * is Claude Code's effort level.
- */
-export const ClaudeAgentModel = z.strictObject({
-  providerID: z.literal("claude-agent"),
-  id: z.string(),
-  variant: z.enum(["low", "medium", "high", "xhigh", "max"]),
-});
-
-/** The model task sessions run on: an Azure model, or a Claude model on a subscription. */
-export const SessionModel = z.discriminatedUnion("providerID", [Model.omit({ price: true }), ClaudeAgentModel]);
-export type SessionModel = z.infer<typeof SessionModel>;
 
 export const PermissionRule = z.object({
   action: z.string(),
@@ -189,7 +162,7 @@ const AceSettings = z.strictObject({
 /**
  * A search for the context change instead of a given one. Each proposal edits only `editablePaths`, starting from the
  * fixture's files, and runs on `trialsPerProposal` fresh trials of each task it searches on. The environment's model
- * writes the proposals, billed at its price. Search scores only select a change; the experiment then compares it afresh.
+ * writes the proposals, billed at the cost OpenCode reports. Search scores only select a change; the experiment then compares it afresh.
  * Each task's trial slot is one search example. ACE appends guidance to one editable file.
  */
 export const ContextOptimization = z.discriminatedUnion("optimizer", [
@@ -322,7 +295,7 @@ export const Holdout = z
  * What every session, judge call and optimizer call of a run uses. `model` judges and writes proposals; task sessions
  * run on `sessionModel`, or on `model` when it is omitted.
  */
-export const Environment = z.object({ model: Model, sessionModel: SessionModel.optional() });
+export const Environment = z.object({ model: Model, sessionModel: Model.optional() });
 
 /** Whether a task's candidate runs the definition's search. */
 const runsDefinitionSearch = (task: Task) => Object.values(task.execution.candidates).some((candidate) => "search" in candidate);
@@ -383,7 +356,7 @@ export const RunConfiguration = z.object({
   environment: z.object({
     runtime: z.object({ platform: z.string(), node: z.string() }),
     model: Model,
-    session: z.object({ model: SessionModel, maxStepsPerSession: z.int().positive() }),
+    session: z.object({ model: Model, maxStepsPerSession: z.int().positive() }),
   }),
   execution: z.object({ harness: ExecutionHarness.extend({ sessionTimeoutMinutes: z.number().positive() }), fixture: FixtureSource }),
   judgment: z.object({
@@ -474,26 +447,6 @@ export type RunRecord = z.infer<typeof RunRecord>;
 
 export const Trial = z.object({ id: z.string(), experimentId: z.string(), variant: Variant, index: z.int().nonnegative() });
 export type Trial = z.infer<typeof Trial>;
-
-const LaunchConfig = z.record(z.string(), z.json());
-export const SessionLaunchRequest = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("configured"), model: ModelRef.extend({ providerID: z.literal("azure") }), config: LaunchConfig }),
-  z.strictObject({ kind: z.literal("subscription"), model: ClaudeAgentModel, config: LaunchConfig, token: z.string().min(1), executable: z.string().min(1) }),
-]);
-export type SessionLaunchRequest = z.infer<typeof SessionLaunchRequest>;
-
-/** Private request file sent from the host to one sandboxed session runner. */
-export const SessionRequest = z.strictObject({
-  workspace: z.string(),
-  state: z.string(),
-  launch: SessionLaunchRequest,
-  agent: z.string(),
-  permissions: z.array(PermissionRule),
-  seed: z.array(SeedTurn),
-  prompt: z.string(),
-  stopCondition: StopCondition,
-});
-export type SessionRequest = z.infer<typeof SessionRequest>;
 
 /** One question the agent put to the user, with the answers it offered. */
 export const AskedQuestion = z.object({

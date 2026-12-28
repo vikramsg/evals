@@ -25,7 +25,7 @@ const task = (id: string): Task => ({
   },
   experiment: { trialsPerVariant: 3, target: 2 / 3 },
 });
-const model = { upstream: "https://example.invalid/openai/v1", providerID: "azure" as const, id: "m", variant: "high" as const, providerSettings: {}, modelSettings: {}, price: { inputUSDPerMillion: 2, outputUSDPerMillion: 10 } };
+const model = { providerID: "azure", id: "m", variant: "high" };
 const definition: Definition = {
   environment: { model },
   execution: {
@@ -69,7 +69,7 @@ describe("resolveRun", () => {
 
   test("runs sessions on the definition's model unless it names a session model, two at a time on a Claude subscription by default", () => {
     const { configuration } = resolveRun(definition, options, context);
-    expect(configuration.environment.session.model).toEqual({ upstream: model.upstream, providerID: "azure", id: "m", variant: "high", providerSettings: {}, modelSettings: {} });
+    expect(configuration.environment.session.model).toEqual(model);
     expect(configuration.experiment.orchestration.concurrency).toBe(3);
     const claude = resolveRun({ ...definition, environment: { model, sessionModel: { providerID: "claude-agent", id: "opus", variant: "medium" } } }, options, context);
     expect(claude.configuration.environment).toMatchObject({ model, session: { model: { providerID: "claude-agent", id: "opus", variant: "medium" }, maxStepsPerSession: 200 } });

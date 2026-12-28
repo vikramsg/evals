@@ -3,13 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { captureFiles, runSession } from "../src/environment.ts";
-import { Secret } from "../src/credentials.ts";
 import type { SessionHost, SessionJob, SessionLaunch } from "../src/environment.ts";
 import { runTrial } from "../src/execution.ts";
 import type { SandboxPolicy, SessionReport } from "../src/models.ts";
 import type { Sandbox, SandboxRun } from "../src/sandbox.ts";
-import { SessionRequest } from "../src/models.ts";
-import { prepareSessionLaunch } from "../src/provider-auth.ts";
+import { SessionRequest } from "../src/opencode/schema.ts";
+import { fakeSessionLaunch, storedKey } from "./opencode-fakes.ts";
 
 let dir: string;
 beforeEach(async () => {
@@ -42,8 +41,10 @@ describe("captureFiles", () => {
   });
 });
 
-const azureModel = { upstream: "https://azure.example/openai/v1", providerID: "azure", id: "model", variant: "high", providerSettings: { transport: "http" }, modelSettings: { reasoningSummary: "auto" } } as const;
-const azure = await prepareSessionLaunch(azureModel, async () => Secret.parse("azure-key"));
+const azureModel = { providerID: "azure", id: "model", variant: "high" } as const;
+const azureBlock = { settings: { resourceName: "resource", baseURL: "https://azure.example/openai/v1" }, models: { model: { settings: { reasoningSummary: "auto" } } } };
+const azureLaunch = (key: string) => fakeSessionLaunch(azureModel, { providers: { azure: { settings: azureBlock.settings, config: azureBlock } } }, [["azure", storedKey("azure", key)]]);
+const azure = await azureLaunch("azure-key");
 const report: SessionReport = {
   response: "done",
   end: { kind: "finished", outcome: "succeeded" },
@@ -127,7 +128,7 @@ describe("runSession", () => {
     expect(await runSession(host, { ...job(), stopCondition: { kind: "file-created", path: "sent.md" } }, async (_workspace, session) => session.end)).toEqual(stopped.end);
   });
 
-  test("an Azure session gets the model's endpoint and key in its config, the agent's step cap, and reaches only the model's host", async () => {
+  test("an Azure session gets the provider's config block, its stored key, the agent's step cap, and reaches only the provider's host", async () => {
     let sent: SessionRequest | undefined;
     const { host, runs } = fakeHost(async (request) => ((sent = request), succeeds(request)));
     await runSession(host, job(), async () => null);
@@ -135,9 +136,9 @@ describe("runSession", () => {
       model: "azure/model",
       share: "disabled",
       agents: { build: { steps: 200 } },
-      providers: { azure: { settings: { transport: "http", baseURL: "https://azure.example/openai/v1", apiKey: "azure-key" }, models: { model: { settings: { reasoningSummary: "auto" } } } } },
+      providers: { azure: azureBlock },
     });
-    expect(sent?.launch.kind).toBe("configured");
+    expect(sent?.launch).toMatchObject({ kind: "configured", credential: { integrationID: "azure", value: { type: "key", key: "azure-key" } } });
     expect(runs.map((run) => run.policy.allowedHosts)).toEqual([["azure.example"]]);
     expect(runs[0]?.argv).toEqual(["/node", host.runtime.entrypoint, "internal", "session-runner", join(sent!.state, "request.json")]);
     expect(JSON.stringify([runs[0]?.argv, runs[0]?.env])).not.toContain("azure-key");
@@ -145,7 +146,7 @@ describe("runSession", () => {
 
   test("a claude-agent session gets its subscription token and Claude Code, no provider settings, and reaches only Anthropic's API", async () => {
     let sent: SessionRequest | undefined;
-    const claude = await prepareSessionLaunch({ providerID: "claude-agent", id: "opus", variant: "low" }, async () => Secret.parse("oauth-token"), async () => "/install/claude");
+    const claude = await fakeSessionLaunch({ providerID: "claude-agent", id: "opus", variant: "low" });
     const { host, runs } = fakeHost(async (request) => ((sent = request), succeeds(request)), claude);
     await runSession(host, job(), async () => null);
     expect(sent?.launch).toEqual({
@@ -221,7 +222,7 @@ describe("runTrial", () => {
 
   test("discards a captured value containing a credential that JSON would escape", async () => {
     const key = String.raw`key"with\bytes`;
-    const launch = await prepareSessionLaunch(azureModel, async () => Secret.parse(key));
+    const launch = await azureLaunch(key);
     const { host } = fakeHost(async (request) => {
       await writeFile(join(request.workspace, "out.md"), key);
       return succeeds(request);

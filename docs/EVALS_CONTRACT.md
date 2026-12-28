@@ -42,7 +42,7 @@ host: fixture (commits → files) ─► sandbox: OpenCode session ─► host: 
                                          │ model calls with the session's credential,
                                          ▼ only to the session model's host
                                    session model provider
-host: blind ID ─► host: judge model call ─► Azure model ─► host: frozen judgments ─► unblind ─► metrics and decision
+host: blind ID ─► host: judge model call through OpenCode ─► judge model provider ─► host: frozen judgments ─► unblind ─► metrics and decision
 ```
 
 ## Out of scope

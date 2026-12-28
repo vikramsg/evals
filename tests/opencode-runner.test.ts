@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { AskedQuestion, StopCondition } from "../src/models.ts";
-import { reportedRead, runSessionFile, runToStop, workspacePath } from "../src/session-runner.ts";
-import type { DrivenSession } from "../src/session-runner.ts";
-import { prepareSessionAuth } from "../src/session-auth.ts";
+import { prepareSessionAuth } from "../src/opencode/auth.ts";
+import { reportedRead, runSessionFile, runToStop, workspacePath } from "../src/opencode/runner.ts";
+import type { DrivenSession } from "../src/opencode/runner.ts";
 
 let dir: string;
 
@@ -32,7 +32,7 @@ test("rejects a request that pairs a subscription token with the wrong model wit
 
 test("sets the subscription environment only for a subscription session", () => {
   const env: NodeJS.ProcessEnv = {};
-  prepareSessionAuth({ kind: "configured", model: { providerID: "azure", id: "m", variant: "low" }, config: {} }, env, dir);
+  prepareSessionAuth({ kind: "configured", model: { providerID: "azure", id: "m", variant: "low" }, config: {}, credential: { integrationID: "azure", value: { type: "key", key: "k", metadata: {} } } }, env, dir);
   expect(env).toEqual({});
   prepareSessionAuth({
     kind: "subscription", model: { providerID: "claude-agent", id: "opus", variant: "low" },

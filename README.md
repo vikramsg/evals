@@ -15,9 +15,12 @@ On Linux, task sessions and real tests need `bwrap`, `socat` and `rg` in system 
 
 ### Credentials
 
-Azure task sessions, judges and optimizers use the active Azure API key in OpenCode, read through `opencode auth export azure`. Sign in with `opencode auth login`, or set `EVALS_AZURE_API_KEY` to override the active key.
+Run `opencode auth login` for the provider of `model`, and of `sessionModel` unless it is `claude-agent`. Provider settings, such as an Azure `resourceName` or `baseURL`, come from your global OpenCode config, `~/.config/opencode/opencode.json` or `opencode.jsonc` (under `$XDG_CONFIG_HOME` if it is set to an absolute path). Judge and optimizer calls accept any OpenCode sign-in, including subscriptions.
 
-Task sessions on `claude-agent` run the package-local Claude Code and use the host sign-in from macOS Keychain or `~/.claude/.credentials.json` on Linux. A cached access token needs more than five minutes left and is read once, without refresh during the run. For a run that may outlast it, set `EVALS_CLAUDE_CODE_OAUTH_TOKEN` to a long-lived token from `claude setup-token`. Judging and search still need Azure credentials.
+Task sessions sign in by the provider of their model:
+
+- **`claude-agent`:** Claude Code's sign-in on this machine, from macOS Keychain or `~/.claude/.credentials.json` on Linux; OpenCode needs no `claude-agent` sign-in. The access token is read once and needs more than five minutes left. For a longer run, set `EVALS_CLAUDE_CODE_OAUTH_TOKEN` to a long-lived token from `claude setup-token`.
+- **Any other provider:** An API key stored in OpenCode; an OAuth sign-in is refused. A session reaches only the provider's `baseURL`, else its Azure resource host.
 
 ## Test
 
@@ -34,7 +37,7 @@ An experiment definition is a module whose default export takes a `Git` function
 
 | Section | Holds |
 | --- | --- |
-| `environment` | `model`: the Azure model every judge and optimizer call runs on, its endpoint and settings, and the token price those calls are billed at. `sessionModel`, optional: the model task sessions run on instead of `model`, such as `{ "providerID": "claude-agent", "id": "opus", "variant": "medium" }` for Claude Opus on a Claude subscription |
+| `environment` | `model`: the OpenCode model every judge and optimizer call runs on, as `{ "providerID", "id", "variant"? }`, such as `{ "providerID": "azure", "id": "gpt-6.2-sol", "variant": "high" }`. `sessionModel`, optional: the model task sessions run on instead of `model`, such as `{ "providerID": "claude-agent", "id": "opus", "variant": "medium" }` for Claude Opus on a Claude subscription |
 | `execution` | The task sessions' agent and permissions, and the fixture source: base and change commits, excluded paths, base edits and, optionally, upstream repositories |
 | `judgment` | When there is one, a judge-only reference such as the accepted commit |
 | `search`, `holdout` | Optional: one search across several tasks and the tasks whose pooled result decides acceptance; see [`DefinitionSearch` and `Holdout`](src/models.ts) |
@@ -45,7 +48,7 @@ An experiment definition is a module whose default export takes a `Git` function
 
 Every candidate of a task is compared with the same baseline trials, and each gets its own decision.
 
-Running it calls the paid model for every Azure trial, every judgment and every optimizer model call. Sessions on `claude-agent` run on the Claude subscription and report no cost; judging still calls Azure.
+Running it calls the session model for every trial, and `model` for every judgment and optimizer model call. Each call is billed at the cost OpenCode reports. A model OpenCode has no price for, such as a subscription model or an unpriced custom deployment, reports $0, so its calls never count toward `--budget-usd`.
 
 ```sh
 evals run ./example/experiment.ts --repo /path/to/worktree --budget-usd 15
@@ -141,7 +144,7 @@ Paths in the file are relative to its directory. Select a different file with `e
 
 Run `evals api post /api/judge --data @calibration.json` to judge a known submission against a rubric before running an experiment. See `evals api get /api/doc` for the schemas. Pass JSON directly, use `@file` for a path relative to the current directory, or use `-` to read from stdin.
 
-Calibration uses the same [Azure credentials](#credentials) and paid judge calls as a run. A scored judgment includes the answer and reason for each check and reports usage and cost. A failed judgment reports the error and any invalid replies.
+Calibration uses the same [OpenCode credentials](#credentials) and paid judge calls as a run. A scored judgment includes the answer and reason for each check and reports usage and cost. A failed judgment reports the error and any invalid replies.
 
 ## Use the bundled skill
 

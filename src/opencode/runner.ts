@@ -1,7 +1,7 @@
 /**
  * Runs one OpenCode session in-process and reports it. The CLI calls this inside SRT with the path of a request
  * file; the host reads `report.json` from the request's state directory afterwards.
- * The sandbox policy allows the runner to read its models and sign-in adapter.
+ * The sandbox policy allows the runner to read its request schema, the models it reuses and its sign-in adapter.
  */
 import type { OpenCode } from "@opencode/sdk";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
@@ -9,9 +9,9 @@ import { join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fetch as undiciFetch, ProxyAgent } from "undici";
 import { z } from "zod";
-import { SessionRequest } from "./models.ts";
-import type { AskedQuestion, SessionEnd, SessionReport, StopCondition } from "./models.ts";
-import { connectSessionAuth, prepareSessionAuth } from "./session-auth.ts";
+import type { AskedQuestion, SessionEnd, SessionReport, StopCondition } from "../models.ts";
+import { connectSessionAuth, prepareSessionAuth } from "./auth.ts";
+import { SessionRequest, clientModel } from "./schema.ts";
 
 type Message = Awaited<ReturnType<OpenCode.Interface["sessions"]["context"]>>[number];
 
@@ -177,7 +177,7 @@ function seedMessages(request: SessionRequest, now: number) {
     const created = now - (request.seed.length - index) * 1000;
     return turn.role === "user"
       ? { id, type: "user", text: turn.text, time: { created } }
-      : { id, type: "assistant", agent: request.agent, model: request.launch.model, content: [{ type: "text", text: turn.text }], time: { created, completed: created }, finish: "stop" };
+      : { id, type: "assistant", agent: request.agent, model: clientModel(request.launch.model), content: [{ type: "text", text: turn.text }], time: { created, completed: created }, finish: "stop" };
   });
 }
 
@@ -202,7 +202,7 @@ async function createSession(opencode: OpenCode.Interface, request: SessionReque
   const created = await opencode.sessions.create({
     location,
     agent: request.agent,
-    model: request.launch.model,
+    model: clientModel(request.launch.model),
     permissions: request.permissions,
   });
   if (request.seed.length === 0) {
