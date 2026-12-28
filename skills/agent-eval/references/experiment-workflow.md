@@ -27,4 +27,4 @@ Obtain the user's approval of the definition, models and budget before a paid ca
 
 ## Record
 
-Record the run ID, exact definition and runner revisions, session and judge models, task and holdout results, cost, and the evidence behind the decision. Include an incomplete run or pilot if it informed the decision. Keep raw files and existing records intact, and review any material for sensitive content before sharing it.
+Record the problem statement, run ID, exact definition and runner revisions, session and judge models, task and holdout results, the unified diff of the best or selected candidate (even when rejected), cost, and the evidence behind the decision. Include an incomplete run or pilot if it informed the decision. Keep raw files and existing records intact, and review any material for sensitive content before sharing it.
