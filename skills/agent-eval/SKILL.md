@@ -16,6 +16,7 @@ Check project history, reviews and notes, or `opencode session list` and `openco
 
 - **Problem statement:** 1–2 plain sentences on what agents do wrong. No file paths, optimizer names or guardrail lists; don't restate that the experiment tests updated context. Example: "Agents write implementation details into user-facing READMEs instead of sticking to how to use the tool."
 - **Tasks:** Reproduce the prompt, relevant earlier turns and starting change. Withhold target files; exclude spoilers.
+- **Outcome:** Capture the files, response or question that matters; use a `stopCondition` when the evidence appears before the session ends.
 - **Rubric:** The judge runs blind without tools, so the outcome and `materials` hold all evidence. Require checks for the problem and regression guardrails (`kind`: `precision` / `recall`).
 - **Candidates and holdout:** Include conflicting context files in `editablePaths`. If guidance should generalize, reserve distinct-trigger tasks for `holdout`.
 - **Target pass rate and trials.**

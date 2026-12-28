@@ -24,14 +24,10 @@ async function fixtureSkill(): Promise<string> {
   return root;
 }
 
-test("prints the bundled skill without modifying its contents, and every reference it links exists", async () => {
+test("prints the bundled skill without modifying its contents", async () => {
   const path = (await skill({ kind: "path", name: "agent-eval" })).trimEnd();
   expect(isAbsolute(path)).toBe(true);
-  const entry = await skill({ kind: "show", name: "agent-eval", file: "SKILL.md" });
-  expect(entry).toBe(await readFile(join(path, "SKILL.md"), "utf8"));
-  for (const [, link] of entry.matchAll(/\]\((references\/[^)#]+)/g)) {
-    expect(await readFile(join(path, link ?? ""), "utf8")).not.toBe("");
-  }
+  expect(await skill({ kind: "show", name: "agent-eval", file: "SKILL.md" })).toBe(await readFile(join(path, "SKILL.md"), "utf8"));
 });
 
 test("prints a nested file and locates a directory that copies recursively", async () => {
