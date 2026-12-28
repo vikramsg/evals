@@ -16,24 +16,26 @@ test("lists the shipped skill", async () => {
   expect(await skill({ kind: "list" })).toBe("agent-eval\n");
 });
 
-test("prints the bundled skill and named reference without modifying their contents", async () => {
-  const path = (await skill({ kind: "path", name: "agent-eval" })).trimEnd();
-  for (const file of ["SKILL.md", "references/experiment-workflow.md"]) {
-    expect(await skill({ kind: "show", name: "agent-eval", file })).toBe(await readFile(join(path, file), "utf8"));
-  }
-});
+async function fixtureSkill(): Promise<string> {
+  const root = join(directory, "root");
+  await mkdir(join(root, "example", "references"), { recursive: true });
+  await writeFile(join(root, "example", "SKILL.md"), "entry");
+  await writeFile(join(root, "example", "references", "nested.md"), "nested");
+  return root;
+}
 
-test("locates a directory that can be copied with all its references", async () => {
+test("prints the bundled skill without modifying its contents", async () => {
   const path = (await skill({ kind: "path", name: "agent-eval" })).trimEnd();
   expect(isAbsolute(path)).toBe(true);
-  const copy = join(directory, "agent-eval");
-  await cp(path, copy, { recursive: true });
-  const entry = await readFile(join(copy, "SKILL.md"), "utf8");
-  const links = [...entry.matchAll(/\]\((references\/[^)#]+)/g)].map((match) => match[1]);
-  expect(new Set(links).size).toBe(2);
-  for (const link of links) {
-    expect(await readFile(join(copy, link ?? ""), "utf8")).not.toBe("");
-  }
+  expect(await skill({ kind: "show", name: "agent-eval", file: "SKILL.md" })).toBe(await readFile(join(path, "SKILL.md"), "utf8"));
+});
+
+test("prints a nested file and locates a directory that copies recursively", async () => {
+  const root = await fixtureSkill();
+  expect(await skill({ kind: "show", name: "example", file: "references/nested.md" }, root)).toBe("nested");
+  const copy = join(directory, "copy");
+  await cp((await skill({ kind: "path", name: "example" }, root)).trimEnd(), copy, { recursive: true });
+  expect(await readFile(join(copy, "references", "nested.md"), "utf8")).toBe("nested");
 });
 
 test("rejects an unknown skill name or an absent file", async () => {
@@ -51,13 +53,17 @@ test("rejects file paths and links that resolve outside the skill", async () => 
   }
 });
 
-test("installs the bundled entry and references into a missing target directory", async () => {
+test("installs the bundled skill into a missing target directory", async () => {
   const target = join(directory, "skills");
   const installed = (await skill({ kind: "install", name: "agent-eval", directory: target, force: false })).trimEnd();
   expect(installed).toBe(join(await realpath(target), "agent-eval"));
-  for (const file of ["SKILL.md", "references/experiment-workflow.md"]) {
-    expect(await readFile(join(installed, file), "utf8")).toBe(await skill({ kind: "show", name: "agent-eval", file }));
-  }
+  expect(await readFile(join(installed, "SKILL.md"), "utf8")).toBe(await skill({ kind: "show", name: "agent-eval", file: "SKILL.md" }));
+});
+
+test("installs nested files recursively", async () => {
+  const root = await fixtureSkill();
+  const installed = (await skill({ kind: "install", name: "example", directory: join(directory, "skills"), force: false }, root)).trimEnd();
+  expect(await readFile(join(installed, "references", "nested.md"), "utf8")).toBe("nested");
 });
 
 test("refuses an existing install unless forced, then replaces its contents", async () => {
