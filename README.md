@@ -1,6 +1,6 @@
 # Evals
 
-Tests whether changing only an agent's context, such as one `AGENTS.md` paragraph, makes fresh OpenCode sessions pass a task more often. Each experiment runs the starting context and one or more candidate contexts in isolated sandboxes, has a blind judge score every outcome and compares each candidate's pass rate with the starting context's. A sandbox can reach only its fixture and the session model's API host. The [evaluation contract](docs/EVALS_CONTRACT.md) defines the method and the [glossary](GLOSSARY.md) its terms.
+Tests whether changing only an agent's context, such as one `AGENTS.md` paragraph, makes fresh OpenCode sessions pass a task more often. Each experiment runs the starting context and one or more candidate contexts in isolated sandboxes, has a blind judge score every outcome and compares each candidate's pass rate with the starting context's. A sandbox's network reaches only the session model's API host, and tools inside it can read that provider's credential. The [evaluation contract](docs/EVALS_CONTRACT.md) defines the method and the [glossary](GLOSSARY.md) its terms.
 
 ## Install
 
@@ -27,8 +27,8 @@ evals run ./experiment.ts --budget-usd 15
 
 | Flag | Effect | Default |
 | --- | --- | --- |
-| `--repo <path>` | Fixture worktree | Git root of the current directory |
-| `--out <dir>` | Runs directory | `.evals/runs/` in the worktree |
+| `--repo <path>` | Fixture worktree | Config `repo`, else Git root of the current directory |
+| `--out <dir>` | Runs directory | Config `runsDir`, else `.evals/runs/` in the worktree |
 | `--only <task>` | Run one task | All tasks |
 | `--trials <n>` | Trials per variant, for a pilot | From the definition |
 | `--candidate <name>` | Compare only this candidate; repeatable | All candidates |
