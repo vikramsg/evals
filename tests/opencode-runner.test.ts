@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { AskedQuestion, StopCondition } from "../src/models.ts";
 import { prepareSessionAuth } from "../src/opencode/auth.ts";
-import { reportedRead, runSessionFile, runToStop, workspacePath } from "../src/opencode/runner.ts";
+import { reportedRead, runSessionFile, runToStop, sessionError, workspacePath } from "../src/opencode/runner.ts";
 import type { DrivenSession } from "../src/opencode/runner.ts";
 
 let dir: string;
@@ -121,6 +121,25 @@ describe("runToStop", () => {
     const { session, calls } = fakeSession({ writes: false, endsAlone: false, interruptFinds: true, asks: true });
     expect(await runToStop({ kind: "question" }, dir, session)).toEqual({ kind: "asked", questions: [question] });
     expect(calls).toEqual(["prompt", "interrupt"]);
+  });
+});
+
+describe("sessionError", () => {
+  const limited = { type: "rate_limit", message: "Too many requests", status: 429, response: { body: ' {"error":"slow down"} ' }, retryAfterMs: 2000 };
+
+  test("quotes the error's type, status, message, a response body the message lacks, capped, and its retry delay", () => {
+    expect(sessionError([{ type: "idle", error: limited }])).toBe('rate_limit (429): Too many requests; {"error":"slow down"}; retry after 2000ms');
+    expect(sessionError([{ type: "idle", error: { type: "api", message: "bad gateway", response: { body: "bad gateway" } } }])).toBe("api: bad gateway");
+    expect(sessionError([{ type: "idle", error: { type: "api", message: "m", response: { body: "x".repeat(600) } } }])).toBe(`api: m; ${"x".repeat(500)}`);
+  });
+
+  test("prefers the idle message's error, falls back to the last message that carries one, and is undefined without one", () => {
+    const failedTurn = { type: "assistant", error: { type: "api", message: "turn failed" } };
+    const compaction = { type: "compaction", error: { type: "context", message: "compaction failed" } };
+    expect(sessionError([failedTurn, { type: "idle", error: limited }])).toMatch(/^rate_limit/);
+    expect(sessionError([failedTurn, compaction, { type: "idle" }])).toBe("context: compaction failed");
+    expect(sessionError([failedTurn, { type: "idle" }])).toBe("api: turn failed");
+    expect(sessionError([{ type: "assistant" }, { type: "idle" }])).toBeUndefined();
   });
 });
 

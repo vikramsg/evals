@@ -27,10 +27,16 @@ async function captureOutcome(
   return containsCredential(outcome) || containsCredential(JSON.stringify(outcome)) ? credentialError : outcome;
 }
 
+/** Whether a failed session may run again, and what to do when it does; `error` is already free of the credential. */
+export type TrialRetry = { admit(): boolean; onRetry(error: string): void };
+
+const alwaysRetry: TrialRetry = { admit: () => true, onRetry: () => {} };
+
 /**
  * Runs one trial of a task and returns its outcome. A harness or session failure becomes an `error` outcome, and so
  * does a session after which a simulation error file exists, because its stand-ins met a command they do not
  * simulate, or whose outcome holds the session's credential, which must reach neither the judge nor the run's files.
+ * A failed session runs once more in a fresh workspace unless `signal` aborted or `retry` does not admit it.
  */
 export async function runTrial(
   host: SessionHost,
@@ -44,6 +50,7 @@ export async function runTrial(
     timeoutMs: number;
   },
   signal: AbortSignal,
+  retry: TrialRetry = alwaysRetry,
 ): Promise<Outcome> {
   const job: SessionJob = {
     agent: task.harness.agent,
@@ -58,13 +65,23 @@ export async function runTrial(
     timeoutMs: task.timeoutMs,
     signal,
   };
-  try {
-    return await runSession(host, job, (workspace, session) =>
-      captureOutcome(trial, task, workspace, session, (value) => host.launch.containsCredential(value)),
-    );
-  } catch (error) {
-    // The runner's stderr and the start of a report that is not JSON reach the message, and either can hold the credential.
+  const session = () => runSession(host, job, (workspace, report) =>
+    captureOutcome(trial, task, workspace, report, (value) => host.launch.containsCredential(value)),
+  );
+  const failure = (error: unknown): Extract<Outcome, { kind: "error" }> => {
+    // The runner's stderr, OpenCode's error and the start of a report that is not JSON reach the message, and any can hold the credential.
     const message = error instanceof Error ? error.message : String(error);
     return { kind: "error", trialId: trial.id, error: host.launch.containsCredential(message) ? "the session's error holds the session's credential" : message };
+  };
+  try {
+    return await session();
+  } catch (error) {
+    const first = failure(error);
+    // Long runs meet transient upstream API and rate-limit failures that fail fresh sessions and clear seconds later.
+    if (signal.aborted || !retry.admit()) {
+      return first;
+    }
+    retry.onRetry(first.error);
+    return await session().catch(failure);
   }
 }

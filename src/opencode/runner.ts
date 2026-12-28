@@ -18,6 +18,7 @@ type Message = Awaited<ReturnType<OpenCode.Interface["sessions"]["context"]>>[nu
 type Assistant = Extract<Message, { type: "assistant" }>;
 type Stats = Awaited<ReturnType<OpenCode.Interface["experimental"]["session"]["stats"]>>;
 type Form = Awaited<ReturnType<OpenCode.Interface["sessions"]["form"]["list"]>>[number];
+type StructuredError = NonNullable<Extract<Message, { type: "idle" }>["error"]>;
 
 /** How the runner's interrupt ended a session: for its stop file, or at the agent's first question. */
 type Stop = Extract<SessionEnd, { kind: "stopped" | "asked" }>;
@@ -137,6 +138,23 @@ function questionsOf(form: Form): Array<AskedQuestion> | null {
 }
 
 /**
+ * OpenCode's reason a session failed: the error on its last idle message, else the last error any message carries,
+ * such as a failed assistant turn or compaction. Undefined when no message carries one.
+ */
+export function sessionError(messages: ReadonlyArray<{ type: string; error?: StructuredError }>): string | undefined {
+  const error = messages.findLast((message) => message.type === "idle")?.error ?? messages.findLast((message) => message.error !== undefined)?.error;
+  if (error === undefined) {
+    return undefined;
+  }
+  const body = error.response?.body.trim() ?? "";
+  return [
+    `${error.type}${error.status === undefined ? "" : ` (${error.status})`}: ${error.message}`,
+    ...(body !== "" && !error.message.includes(body) ? [body.slice(0, 500)] : []),
+    ...(error.retryAfterMs === undefined ? [] : [`retry after ${error.retryAfterMs}ms`]),
+  ].join("; ");
+}
+
+/**
  * Reports the session's last answer and how it ended; cost and tokens cover every session in this fresh database.
  * `stop` is why the runner interrupted the session, if it did. The session counts as stopped only when that interrupt
  * is what ended it, so a run that failed on its own is reported as failed.
@@ -146,6 +164,7 @@ function report(messages: ReadonlyArray<Message>, workspace: string, stats: Stat
   const last = assistant.at(-1);
   const idle = messages.findLast((message) => message.type === "idle");
   const outcome = idle?.type === "idle" ? idle.outcome : "unknown";
+  const error = outcome === "succeeded" ? undefined : sessionError(messages);
   const filesRead = new Set<string>();
   for (const part of assistant.flatMap(({ content }) => content)) {
     if (part.type === "tool") {
@@ -157,7 +176,7 @@ function report(messages: ReadonlyArray<Message>, workspace: string, stats: Stat
   }
   return {
     response: (last?.content ?? []).flatMap((part) => (part.type === "text" && part.text ? [part.text] : [])).join("\n"),
-    end: stop !== null && outcome === "interrupted" ? stop : { kind: "finished", outcome },
+    end: stop !== null && outcome === "interrupted" ? stop : { kind: "finished", outcome, ...(error !== undefined && { error }) },
     models: [...new Map(assistant.map((message) => [JSON.stringify(message.model), message.model])).values()].map(
       (model) => ({ providerID: model.providerID, id: model.id, variant: model.variant ?? "default" }),
     ),

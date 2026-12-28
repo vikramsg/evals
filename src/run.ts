@@ -234,6 +234,7 @@ function trialAttempt(run: RunContext, task: SearchTask, planOf: (trial: Trial) 
         timeoutMs: run.harness.sessionTimeoutMinutes * 60_000,
       },
       run.signal,
+      { admit: run.budget.admit, onRetry: (error) => run.log.info({ trialId: trial.id, error }, "trial retrying") },
     );
   };
 }

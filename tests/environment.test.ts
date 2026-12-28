@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { captureFiles, runSession } from "../src/environment.ts";
 import type { SessionHost, SessionJob, SessionLaunch } from "../src/environment.ts";
 import { runTrial } from "../src/execution.ts";
-import type { SandboxPolicy, SessionReport } from "../src/models.ts";
+import type { OutcomeSpec, SandboxPolicy, SessionReport } from "../src/models.ts";
 import type { Sandbox, SandboxRun } from "../src/sandbox.ts";
 import { SessionRequest } from "../src/opencode/schema.ts";
 import { fakeSessionLaunch, storedKey } from "./opencode-fakes.ts";
@@ -77,6 +77,12 @@ const succeeds = async (request: SessionRequest) => {
   return { exitCode: 0, stderr: "" };
 };
 
+/** A session that ends failed with OpenCode's `error`. */
+const fails = (error: string) => async (request: SessionRequest) => {
+  await writeFile(join(request.state, "report.json"), JSON.stringify({ ...report, end: { kind: "finished", outcome: "failed", error } }));
+  return { exitCode: 0, stderr: "" };
+};
+
 const job = (prepare: SessionJob["prepare"] = async () => {}): SessionJob => ({
   agent: "build",
   permissions: [],
@@ -117,6 +123,11 @@ describe("runSession", () => {
       await expect(runSession(host, job(), async () => "captured")).rejects.toThrow();
       expect(await readdir(dir)).toEqual([]);
     }
+  });
+
+  test("a failed session's error names OpenCode's reason", async () => {
+    const { host } = fakeHost(fails("rate_limit (429): Too many requests"));
+    await expect(runSession(host, job(), async () => null)).rejects.toThrow("session ended failed: rate_limit (429): Too many requests");
   });
 
   test("captures a session the runner stopped for its stop file", async () => {
@@ -260,15 +271,48 @@ describe("runTrial", () => {
   test("a failed session whose error holds the session's credential is an error that does not quote it", async () => {
     for (const behave of [
       async () => ({ exitCode: 1, stderr: "request failed with api-key azure-key" }),
+      fails("api (401): invalid api-key azure-key"),
       async (request: SessionRequest) => {
         // JSON.parse quotes the start of text that is not JSON in its error.
         await writeFile(join(request.state, "report.json"), "azure-key");
         return { exitCode: 0, stderr: "" };
       },
     ]) {
-      const outcome = await runTrial(fakeHost(behave).host, git, trial, { ...task, outcome: { kind: "response" } }, new AbortController().signal);
+      const retried: Array<string> = [];
+      const outcome = await runTrial(fakeHost(behave).host, git, trial, { ...task, outcome: { kind: "response" } }, new AbortController().signal, {
+        admit: () => true, onRetry: (error) => retried.push(error),
+      });
       expect(outcome).toMatchObject({ kind: "error", error: "the session's error holds the session's credential" });
-      expect(JSON.stringify(outcome)).not.toContain("azure-key");
+      expect(JSON.stringify([outcome, retried])).not.toContain("azure-key");
+      expect(retried).toHaveLength(1);
+    }
+  });
+
+  test("runs a failed session once more in a fresh workspace, and gives up with the last error when that fails too", async () => {
+    for (const [secondSucceeds, expected] of [[true, { kind: "captured" }], [false, { kind: "error", error: "session ended failed: attempt 2" }]] as const) {
+      const workspaces: Array<string> = [];
+      const { host, runs } = fakeHost(async (request) => {
+        workspaces.push(request.workspace);
+        return workspaces.length === 2 && secondSucceeds ? succeeds(request) : fails(`attempt ${workspaces.length}`)(request);
+      });
+      expect(await runTrial(host, git, trial, { ...task, outcome: { kind: "response" } }, new AbortController().signal)).toMatchObject(expected);
+      expect(runs).toHaveLength(2);
+      expect(new Set(workspaces).size).toBe(2);
+    }
+  });
+
+  test("does not run a session again once the run is stopped, or when the session succeeded but its outcome is an error", async () => {
+    const stopped = new AbortController();
+    stopped.abort();
+    const cases: Array<[(request: SessionRequest) => Promise<SandboxRun>, OutcomeSpec, AbortSignal]> = [
+      [fails("rate_limit"), { kind: "response" }, stopped.signal],
+      [async (request) => (await writeFile(join(request.workspace, "unsimulated.log"), "kubectl\n"), succeeds(request)), { kind: "response" }, new AbortController().signal],
+      [async (request) => (await writeFile(join(request.workspace, "env.txt"), "azure-key"), succeeds(request)), { kind: "files", paths: ["env.txt"] }, new AbortController().signal],
+    ];
+    for (const [behave, outcome, signal] of cases) {
+      const { host, runs } = fakeHost(behave);
+      expect(await runTrial(host, git, trial, { ...task, outcome, simulationErrorPaths: ["unsimulated.log"] }, signal)).toMatchObject({ kind: "error" });
+      expect(runs).toHaveLength(1);
     }
   });
 

@@ -149,7 +149,7 @@ async function readSessionReport(state: string): Promise<SessionReport> {
   }
   const report = SessionReport.parse(JSON.parse(reportText));
   if (report.end.kind === "finished" && report.end.outcome !== "succeeded") {
-    throw new Error(`session ended ${report.end.outcome}`);
+    throw new Error(report.end.error ? `session ended ${report.end.outcome}: ${report.end.error}` : `session ended ${report.end.outcome}`);
   }
   return report;
 }

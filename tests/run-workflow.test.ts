@@ -1,7 +1,9 @@
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { z } from "zod";
 import { ExperimentResult, RunRecord } from "../src/models.ts";
 import type { ContextChange, ContextOptimization, ContextScore, DefinitionInput, OptimizationResult, Task, TrialFeedback } from "../src/models.ts";
 import { SessionRequest } from "../src/opencode/schema.ts";
@@ -54,12 +56,12 @@ async function fakeRun(
   await writeFile(file, `export default async () => (${JSON.stringify(authored)});`);
   const runsDir = join(root, label);
   const out = join(runsDir, id);
-  const seen = { signals: [] as Array<AbortSignal>, removed: false, disposed: false, interrupt: () => {}, credentialsRead: [] as Array<string> };
+  const seen = { signals: [] as Array<AbortSignal>, removed: false, disposed: false, interrupt: () => {}, credentialsRead: [] as Array<string>, logged: [] as Array<string> };
   const effects: RunEffects = {
     now: () => new Date(date),
     random: () => 0.99,
     optimize,
-    progress: { write: () => {} },
+    progress: { write: (line) => void seen.logged.push(z.object({ msg: z.string() }).parse(JSON.parse(line)).msg) },
     onInterrupt: (interrupt) => {
       seen.interrupt = interrupt;
       return () => { seen.removed = true; };
@@ -170,7 +172,35 @@ test("spending the budget stops new work without aborting sessions already start
   expect((await work.record()).totals).toMatchObject({ spentUSD: 4, overBudget: true, stopped: false });
 });
 
-test("SIGINT cancels active work, cleans up the session and records a stopped run", async () => {
+test("a session that fails runs once more and its trial is judged when the second session succeeds", async () => {
+  const work = await fakeRun("retry", definition({ study: task }), noChange, (_request, _signal, count) => {
+    if (count === 1) {
+      throw new Error("upstream overloaded");
+    }
+    return 0;
+  });
+  await work.start({ concurrency: 1, candidates: { kind: "baseline-only" } });
+  expect(work.seen.signals).toHaveLength(2);
+  expect(work.seen.logged).toContain("trial retrying");
+  expect((await work.result("study")).baseline).toMatchObject({ trials: 1, scored: 1 });
+});
+
+test("a failed session does not run again once the budget is spent", async () => {
+  const work = await fakeRun("retry-budget", definition({ study: task }), noChange, async (_request, _signal, count) => {
+    if (count === 1) {
+      return 2;
+    }
+    while (!work.seen.logged.includes("trial finished")) {
+      await sleep(5);
+    }
+    throw new Error("upstream overloaded");
+  });
+  await work.start({ concurrency: 2, trials: 2, candidates: { kind: "baseline-only" } });
+  expect(work.seen.signals).toHaveLength(2);
+  expect(work.seen.logged).not.toContain("trial retrying");
+});
+
+test("SIGINT cancels active work without running it again, cleans up the session and records a stopped run", async () => {
   let sessionRoot = "";
   const work = await fakeRun("interrupt", definition({ study: task }), async () => optimized(null), (request, signal) => {
     sessionRoot = dirname(dirname(request.state));
