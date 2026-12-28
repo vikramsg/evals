@@ -10,7 +10,7 @@ Records: [manifest.json](manifest.json), [results.json](results.json).
 
 **`not-accepted`.** To be accepted, a candidate had to pass strictly more pooled holdout trials than the baseline and reach the 0.8 target. Both pass 0/10 on the holdout. On the search tasks, `manual` passes 2/5 on `readme-opencode-auth` and 0/5 on the other two, against 0/5 for the baseline on all three.
 
-The user still chose to adopt `manual` into `AGENTS.md`, based on its per-check precision gains. Every trial counted here passed or failed one check, out of 5:
+The user still chose to adopt `manual` into `AGENTS.md`, based on its per-check precision gains. Trials passing each check, baseline → `manual`, out of 5:
 
 - `readme-opencode-auth` `no-internals`: 0 → 4.
 - `pr-skills-title-ci` `no-raw-dump`: 0 → 5.
@@ -97,8 +97,8 @@ Both candidates pass 0/10 pooled on the holdout. `manual` does better than `p1` 
 
 Two GEPA searches over `AGENTS.md`, both from `db6672f` with `maxProposals: 10`, stopped before a comparison, so neither produced a candidate. Neither is recorded. A score is the mean fraction of required checks a trial passed, over 6 trials (2 per search task).
 
-- **`2026-12-28T185748Z`** ($1.69). The starting context scored 0.714. `p1`–`p7` scored 0.714–0.762, and only `p4` passed a trial (1/6, on `readme-opencode-auth`). On `readme-calibrate`, every proposal scored 0.71 except `p5` at 0.79. The search stopped at `p8` when both `pr-skills-title-ci` sessions ended `failed`: the Claude Code access token, read once at run start, expired at the moment those sessions ran.
-- **`2026-12-28T193028Z`**, a rerun with a fresh token, was stopped by hand during `p7` after the user chose to record this `manual`-only run instead. The starting context scored 0.690 and `p1`–`p6` scored 0.714–0.762 (`p3` and `p4` each passed 1/6). It recorded $1.15 in judged trials; optimizer calls are not in its log, and no total was written.
+- **`2026-12-28T185748Z`** ($1.69). The starting context scored 0.714. `p1`–`p7` scored 0.714–0.762, and only `p4` passed a trial (1/6, on `readme-opencode-auth`). On `readme-calibrate`, every proposal scored 0.71 except `p5` at 0.79. The search stopped at `p8` when both `pr-skills-title-ci` sessions ended `failed`.
+- **`2026-12-28T193028Z`**, a rerun from the same commit, was stopped by hand during `p7` after the user chose to record this `manual`-only run instead. The starting context scored 0.690 and `p1`–`p6` scored 0.714–0.762 (`p3` and `p4` each passed 1/6). It recorded $1.15 in judged trials; optimizer calls are not in its log, and no total was written.
 
 ## Observations
 

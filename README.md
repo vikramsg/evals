@@ -66,4 +66,5 @@ pnpm typecheck
 pnpm lint
 pnpm test        # fast, in-process fakes
 pnpm test:real   # real sandbox and OpenCode against a fake model; no paid calls
+pnpm evals <command>  # run the CLI from source
 ```
