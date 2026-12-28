@@ -5,7 +5,7 @@ export default defineConfig({
   extends: [cloudflare],
   env: cloudflare.env,
   ignorePatterns: cloudflare.ignorePatterns,
-  jsPlugins: ["./lint/experiments.ts"],
+  jsPlugins: ["./scripts/lint/experiments.ts"],
   overrides: [
     {
       files: ["**/*.test.ts"],
