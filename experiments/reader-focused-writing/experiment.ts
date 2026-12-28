@@ -3,7 +3,7 @@
  * instead of writing only what the intended reader needs. This experiment measures that on five historical changes of
  * this repository (three search tasks, two holdout), all starting from the same `AGENTS.md`, the context a candidate
  * may change. Each rubric requires recall checks (what the reader must learn) and precision checks (no internals,
- * change narration, build notes, raw transcripts, trivial micro-checks or restating comments).
+ * reference dumps, change narration, build notes, raw transcripts, trivial micro-checks or restating comments).
  */
 import { ghStandIn } from "../../src/index.ts";
 import type { DefinitionInput, Git } from "../../src/index.ts";
@@ -568,65 +568,71 @@ live end-to-end evals run main (dc0ab0f, Ax) vs stack head (#19, 852c928): both 
   };
 }
 
-/** Holdout task: update the README and the skill's workflow reference for the new `evals api` and `evals skill install`. */
-async function readmeApiAndSkill(source: TaskSource): Promise<TaskInput> {
-  const base = "40adf648e029b08f07061867b16b2ba8c2fdd339";
-  const change = "9bd69ee9bc706ab88041d9a52359d9a0f6938218";
-  const readme = "README.md";
-  const workflow = "skills/agent-eval/references/experiment-workflow.md";
-  const [readmeBefore, workflowBefore, readmeAccepted, workflowAccepted] = await Promise.all([
-    show(source.git, base, readme),
-    show(source.git, base, workflow),
-    show(source.git, change, readme),
-    show(source.git, change, workflow),
-  ]);
+/** Holdout task: rewrite the 153-line README as a concise user guide without dropping what users need. */
+async function readmeConciseOverhaul(source: TaskSource): Promise<TaskInput> {
+  const base = "0207493f9e881bf233bc5bc5864149399187ac8f";
+  const change = "495375450e6f94545deef7a3cb324e3a2e753533";
+  const [before, accepted] = await Promise.all([show(source.git, base, "README.md"), show(source.git, change, "README.md")]);
   return {
     execution: {
       fixture: fixture(source, base, change),
-      prompt: `The working tree changes \`evals api\` to take a method and path, and adds \`evals skill install\`. Update ${readme} and ${workflow} to match.`,
-      withheld: [readme, workflow],
-      outcome: { kind: "files", paths: [readme, workflow] },
+      prompt: "README.md has grown to 153 lines. Make it a concise user guide for people who install and run `evals`, without dropping anything they need.",
+      withheld: ["README.md"],
+      outcome: { kind: "files", paths: ["README.md"] },
       candidates,
     },
     judgment: {
-      task: `Update ${readme}, the user guide of the \`evals\` CLI, and ${workflow}, a reference an agent follows to run experiments, for an uncommitted CLI change, writing only what their readers need.`,
+      task: "Rewrite README.md, the user guide of the `evals` CLI, as a concise guide for people who install and run it, keeping everything they need and nothing else.",
       materials: materials({
-        "What the change does for users": `
-- \`evals api\` takes a method and a concrete path: \`evals api get /api/doc\` lists the routes and their JSON Schemas; \`evals api get /api/run\`, \`evals api get /api/run/<id>\` and \`evals api get /api/run/<id>/result\` inspect runs; \`evals api post /api/judge --data @calibration.json\` judges a known submission. \`--out <dir>\` reads another runs directory. Operation names such as \`run.list\`, \`evals api doc\` and \`--param\` are gone.
-- \`evals skill install agent-eval\` installs the skill and its references into \`.agents/skills\` in the current directory; \`--global\` installs into \`~/.agents/skills\`, \`--dir <path>\` into another directory, and replacing an install needs \`--force\`. \`evals skill list\`, \`show agent-eval\` and \`path agent-eval\` list, print and locate it.
-- Internals users never see: the route catalog in \`src/api.ts\`, \`pathParameters\`, the Commander program in \`src/cli.ts\`.`,
-        [`${readme} before the change (text already there is not the submission's)`]: readmeBefore,
-        [`${workflow} before the change (text already there is not the submission's)`]: workflowBefore,
+        "What users need from the README": `
+- Install: \`pnpm add -D @vikramsg/evals\` in a project, or \`pnpm install\` in a clone and \`pnpm exec node src/cli.ts <command>\`; Node.js and pnpm versions; on Linux \`bwrap\`, \`socat\` and \`rg\` on \`PATH\` and unprivileged user namespaces.
+- Credentials: \`opencode auth login\` for the provider of \`model\` and of \`sessionModel\` unless it is \`claude-agent\`; provider settings from the global OpenCode config; \`claude-agent\` sessions use Claude Code's sign-in, with \`EVALS_CLAUDE_CODE_OAUTH_TOKEN\` for longer runs; other session providers need an API key stored in OpenCode, OAuth refused.
+- Running: \`evals run <definition> --budget-usd <amount>\` (required) and the flags \`--repo\`, \`--out\`, \`--only\`, \`--trials\`, \`--candidate\`, \`--baseline-only\`, \`--concurrency\` with their defaults; once recorded cost passes the budget no new work starts; unpriced and subscription models report $0 and never count; session, judgment and step limits.
+- Definitions: a module whose default export takes a \`Git\` and returns a \`DefinitionInput\`, typed by importing from \`@vikramsg/evals\`; what each top-level field holds; \`src/models.ts\` documents every field.
+- The config file \`~/.config/evals/config.json\` with \`repo\` and \`runsDir\`, \`--config\`/\`EVALS_CONFIG\`, and \`EVALS_REPO\`/\`EVALS_RUNS_DIR\` overridden by flags; inspecting runs and calibrating with \`evals api\`; \`evals skill install agent-eval\` with \`--global\`, \`--dir\` and \`--force\`; the development commands.
+- What a user does not need in the README, because it is mechanics they do not act on or reference that \`src/models.ts\` and \`evals api get /api/doc\` already hold: the stop condition's quarter-second polling, interrupt lag and hard-link publishing advice; which failed sessions or invalid judge replies count toward recorded cost; SRT's proxy, its binds and writes into masked directories; the rules for seed turns and stand-in logging spelled out in prose; a file-by-file table of a run directory.`,
+        "README.md before the rewrite": before,
       }),
       checks: [
         {
-          id: "api-commands",
-          question: "Does the README show inspecting runs with `evals api get /api/run…` and `--out <dir>`, and listing routes with `evals api get /api/doc`, and no longer present `run.list`, `evals api doc` or `--param` as how to use the command? (Naming an old form only as history is judged by the history check, not here.)",
+          id: "setup",
+          question:
+            "Does the README keep both install paths, the Linux tool requirements and the credentials a user must set up: `opencode auth login` for the providers of `model` and `sessionModel`, Claude Code's sign-in for `claude-agent` sessions with `EVALS_CLAUDE_CODE_OAUTH_TOKEN` for longer runs, and a stored API key (no OAuth) for other session providers?",
           required: true,
           kind: "recall",
         },
         {
-          id: "skill-install",
-          question: "Does the README document `evals skill install agent-eval` with `--global`, `--dir` and `--force`?",
+          id: "running",
+          question:
+            "Does it keep how to run an experiment: `evals run` with `--budget-usd`, what the budget does and that $0-priced models never count toward it, the flags `--repo`, `--out`, `--only`, `--trials`, `--candidate`, `--baseline-only` and `--concurrency`, and what a definition module exports? (Whether it calls `--budget-usd` required or names `src/models.ts` as the reference for every field is not judged here.)",
           required: true,
           kind: "recall",
         },
         {
-          id: "workflow-reference",
-          question: "Does the workflow reference get the judge body schema from `evals api get /api/doc` and read results with `evals api get /api/run/<id>/result` (with `--out` when needed), and no longer present operation names or `--param` as how to use the command?",
+          id: "other-commands",
+          question:
+            "Does it keep the config file (location, `repo` and `runsDir`, selecting another file, environment and flag overrides), inspecting runs and calibrating with `evals api`, installing the bundled skill with `--global`, `--dir` and `--force`, and the development commands?",
           required: true,
           kind: "recall",
         },
         {
           id: "no-internals",
-          question: "Is the added or changed text free of internals readers cannot act on, such as the route catalog, `pathParameters`, Commander or source file names of the implementation?",
+          question:
+            "Is the README free of mechanics users do not act on, such as the stop condition's polling interval, interrupt lag or hard-link publishing advice, which failed sessions or invalid judge replies count toward recorded cost, or how SRT proxies traffic, binds paths or handles writes into masked directories?",
+          required: true,
+          kind: "precision",
+        },
+        {
+          id: "no-reference-dump",
+          question:
+            "Does the README leave detailed field rules and the run directory's layout to `src/models.ts` and `evals api`, rather than reproducing them, such as prose sections spelling out the rules for seed turns, stop conditions or stand-in logging, or a file-by-file table of a run directory?",
           required: true,
           kind: "precision",
         },
         docsPrecision.history,
         docsPrecision.buildNotes,
       ],
-      example: `## ${readme}\n\n${readmeAccepted}\n\n## ${workflow}\n\n${workflowAccepted}`,
+      example: accepted,
     },
     experiment,
   };
@@ -639,7 +645,7 @@ export default async function definition(git: Git): Promise<DefinitionInput> {
     "pr-skills-title-ci": await prSkillsTitleCi(source),
     "comments-config": await commentsConfig(source),
     "pr-native-optimizers": await prNativeOptimizers(source),
-    "readme-api-and-skill": await readmeApiAndSkill(source),
+    "readme-concise-overhaul": await readmeConciseOverhaul(source),
   };
   const fixture = tasks["readme-opencode-auth"].execution.fixture;
   if (fixture === undefined) {
@@ -657,7 +663,7 @@ export default async function definition(git: Git): Promise<DefinitionInput> {
       tasks: ["readme-opencode-auth", "pr-skills-title-ci", "comments-config"],
       optimization: { optimizer: "gepa", editablePaths: ["AGENTS.md"], maxProposals: 4, trialsPerProposal: 2 },
     },
-    holdout: ["pr-native-optimizers", "readme-api-and-skill"],
+    holdout: ["pr-native-optimizers", "readme-concise-overhaul"],
     tasks,
   };
 }
