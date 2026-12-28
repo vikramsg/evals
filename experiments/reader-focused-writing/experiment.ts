@@ -1,9 +1,6 @@
 /**
- * Reader-focused writing. Agents dump implementation details and build notes into docs, comments and PR descriptions
- * instead of writing only what the intended reader needs. This experiment measures that on five historical changes of
- * this repository (three search tasks, two holdout), all starting from the same `AGENTS.md`, the context a candidate
- * may change. Each rubric requires recall checks (what the reader must learn) and precision checks (no internals,
- * reference dumps, change narration, build notes, raw transcripts, trivial micro-checks or restating comments).
+ * Agents dump implementation details and build notes into docs, comments, and PR descriptions instead of writing only
+ * what the intended reader needs.
  */
 import { ghStandIn } from "../../src/index.ts";
 import type { DefinitionInput, Git } from "../../src/index.ts";
