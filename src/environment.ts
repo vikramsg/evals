@@ -4,10 +4,11 @@
  * capture afterwards. The host never runs git or any other program in a directory a session has written to.
  */
 import { constants } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { SessionReport } from "./models.ts";
-import type { PermissionRule, SandboxEnvironment, SeedTurn, StopCondition } from "./models.ts";
+import type { PermissionRule, SandboxEnvironment, SeedTurn, StandIn, StopCondition } from "./models.ts";
 import type { SessionLaunchRequest, SessionRequest } from "./opencode/schema.ts";
 import { sessionPolicy } from "./sandbox.ts";
 import type { Runtime, Sandbox } from "./sandbox.ts";
@@ -39,6 +40,8 @@ export type SessionJob = {
   stopCondition: StopCondition;
   /** A workspace directory put first on the session's `PATH`. */
   bin?: string;
+  /** Stand-in commands on the session's `PATH` after `bin`, whose launchers the session can read but not write. */
+  standIns?: ReadonlyArray<StandIn>;
   /** Fills the empty workspace before the session starts. */
   prepare(workspace: string): Promise<void>;
   /**
@@ -51,13 +54,46 @@ export type SessionJob = {
   signal: AbortSignal;
 };
 
-async function prepareSessionEnvironment(root: string, job: SessionJob): Promise<SandboxEnvironment> {
+/**
+ * The executable that runs `standIn` as `name`. The kernel takes the first line up to its first whitespace as the
+ * interpreter, and reads at most 255 bytes of it on Linux, so a Node path that does not fit is refused.
+ * `import().then()` parses as either module format, so Node needs no package.json beside the launcher.
+ */
+function standInLauncher(node: string, standIn: StandIn, workspace: string): string {
+  const shebang = `#!${node}`;
+  if (/\s/.test(node) || Buffer.byteLength(shebang) > 255) {
+    throw new Error(`stand-in commands need a Node path without whitespace whose #! line fits in 255 bytes, not ${node}`);
+  }
+  const main = `(standIn) => standIn.main(${JSON.stringify(standIn.config)}, ${JSON.stringify(workspace)})`;
+  return `${shebang}\nimport(${JSON.stringify(pathToFileURL(standIn.module).href)}).then(${main});\n`;
+}
+
+/** Writes a launcher per stand-in into a new `<root>/stand-ins` and returns it; returns undefined when there are none. */
+async function writeStandIns(root: string, standIns: ReadonlyArray<StandIn>, node: string, workspace: string): Promise<string | undefined> {
+  if (standIns.length === 0) {
+    return undefined;
+  }
+  const directory = join(root, "stand-ins");
+  await mkdir(directory);
+  for (const standIn of standIns) {
+    const launcher = join(directory, standIn.name);
+    await writeFile(launcher, standInLauncher(node, standIn, workspace));
+    await chmod(launcher, 0o755);
+  }
+  return directory;
+}
+
+async function prepareSessionEnvironment(root: string, job: SessionJob, runtime: Runtime): Promise<SandboxEnvironment> {
+  const workspace = join(root, "workspace");
+  // Written before the workspace, so a Node path no launcher can use fails the session before any fixture work.
+  const standIns = await writeStandIns(root, job.standIns ?? [], runtime.node, workspace);
   const environment: SandboxEnvironment = {
     root,
-    workspace: join(root, "workspace"),
+    workspace,
     home: join(root, "home"),
     state: join(root, "state"),
     ...(job.upstream && { upstream: join(root, "upstream") }),
+    ...(standIns !== undefined && { standIns }),
   };
   for (const dir of [environment.workspace, environment.home, environment.state]) {
     await mkdir(dir);
@@ -87,7 +123,7 @@ async function launchSession(host: SessionHost, job: SessionJob, environment: Sa
   await writeFile(requestPath, JSON.stringify(request), { mode: 0o600 });
   const home = environment.home;
   const run = await host.sandbox.run(
-    sessionPolicy(environment, runtime, launch.allowedHosts, launch.extraReadPaths),
+    sessionPolicy(environment, runtime, launch.allowedHosts, [...launch.extraReadPaths, ...(job.standIns ?? []).map((standIn) => standIn.module)]),
     [runtime.node, runtime.entrypoint, "internal", "session-runner", requestPath],
     {
       HOME: home,
@@ -98,7 +134,7 @@ async function launchSession(host: SessionHost, job: SessionJob, environment: Sa
       LANG: "en_US.UTF-8",
     },
     AbortSignal.any([job.signal, AbortSignal.timeout(job.timeoutMs)]),
-    job.bin === undefined ? [] : [join(environment.workspace, job.bin)],
+    [...(job.bin === undefined ? [] : [join(environment.workspace, job.bin)]), ...(environment.standIns === undefined ? [] : [environment.standIns])],
   );
   if (run.exitCode !== 0) {
     throw new Error(`session runner exited with ${run.exitCode}: ${run.stderr.trim()}`);
@@ -122,7 +158,7 @@ async function readSessionReport(state: string): Promise<SessionReport> {
 export async function runSession<T>(host: SessionHost, job: SessionJob, capture: (workspace: string, report: SessionReport) => Promise<T>): Promise<T> {
   const root = await mkdtemp(join(host.sessionsRoot, "session-"));
   try {
-    const environment = await prepareSessionEnvironment(await realpath(root), job);
+    const environment = await prepareSessionEnvironment(await realpath(root), job, host.runtime);
     await launchSession(host, job, environment);
     const report = await readSessionReport(environment.state);
     return await capture(environment.workspace, report);

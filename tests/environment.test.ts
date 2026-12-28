@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -164,6 +164,32 @@ describe("runSession", () => {
     await runSession(host, { ...job(), bin: "tools/bin" }, async () => null);
     await runSession(host, job(), async () => null);
     expect(runs.map((run) => run.pathPrefix.map((path) => path.endsWith("/workspace/tools/bin")))).toEqual([[true], []]);
+  });
+
+  test("a job's stand-ins get executable launchers on its PATH after its bin, in a directory it can read but not write", async () => {
+    const standIn = { name: "deploy", module: "/tools/deploy.js", config: { region: "eu" } };
+    const modes: Array<number | null> = [];
+    const { host, runs } = fakeHost(async (request) => {
+      const launcher = join(request.workspace, "..", "stand-ins", "deploy");
+      modes.push(await stat(launcher).then(({ mode }) => mode & 0o777, () => null));
+      return succeeds(request);
+    });
+    await runSession(host, { ...job(), bin: "tools/bin", standIns: [standIn] }, async () => null);
+    await runSession(host, job(), async () => null);
+
+    const [run, plain] = runs;
+    expect(modes).toEqual([0o755, null]);
+    expect(run?.pathPrefix.map((path) => path.split("/").slice(-2).join("/"))).toEqual(["tools/bin", expect.stringMatching(/^session-[^/]+\/stand-ins$/)]);
+    expect(run?.policy.allowRead).toEqual(expect.arrayContaining([run?.pathPrefix[1], "/tools/deploy.js"]));
+    expect(run?.policy.allowWrite.some((path) => path.endsWith("/stand-ins"))).toBe(false);
+    expect(plain?.policy.allowRead.some((path) => path.endsWith("/stand-ins") || path === "/tools/deploy.js")).toBe(false);
+  });
+
+  test("a stand-in fails the session before it starts when the Node path cannot be a launcher's interpreter", async () => {
+    const { host, runs } = fakeHost(succeeds);
+    const spaced = { ...host, runtime: { ...host.runtime, node: "/Users/A B/node" } };
+    await expect(runSession(spaced, { ...job(), standIns: [{ name: "deploy", module: "/tools/deploy.js", config: {} }] }, async () => null)).rejects.toThrow(/without whitespace/);
+    expect(runs).toEqual([]);
   });
 
   test("fills an upstream directory beside the workspace before the session starts, and lets the session read it, only for a job that has one", async () => {
