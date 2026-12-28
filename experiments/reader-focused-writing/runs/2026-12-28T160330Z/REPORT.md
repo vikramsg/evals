@@ -1,5 +1,13 @@
 # Run 2026-12-28T160330Z
 
+## Problem statement
+
+Agents dump implementation details and build notes into docs, comments, and PR descriptions instead of writing only what the intended reader needs.
+
+Records: [manifest.json](manifest.json), [results.json](results.json).
+
+## Run
+
 Baseline only. Definition from https://github.com/vikramsg/evals/pull/28 with content hashes `definition.ts` `757c9bf08096`, `tasks/` `ab6e497f83ff`, `cases/` `219e2ca346a3`, `src/` `d039dd66dc7a`. Session model `claude-agent/opus`; judge `azure/gpt-6.2-sol#high`. Reported cost $0.36.
 
 `experiments/reader-focused-writing/experiment.ts` consolidates a later revision of these tasks, with the PR prompts and `credentials` check changed as the observations below describe.

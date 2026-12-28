@@ -1,5 +1,13 @@
 # Run 2026-12-28T161547Z
 
+## Problem statement
+
+Agents dump implementation details and build notes into docs, comments, and PR descriptions instead of writing only what the intended reader needs.
+
+Records: [manifest.json](manifest.json), [results.json](results.json).
+
+## Run
+
 Baseline only. Definition from https://github.com/vikramsg/evals/pull/28 with content hashes `definition.ts` `757c9bf08096`, `tasks/` `72e72dfd37d9`, `cases/` `219e2ca346a3`, `src/` `fa72629e0da6`. Session model `claude-agent/opus`; judge `azure/gpt-6.2-sol#high`. Reported cost $0.40.
 
 The tasks, judge examples and definition these hashes name are consolidated, unchanged, in `experiments/reader-focused-writing/experiment.ts`.
