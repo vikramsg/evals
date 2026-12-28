@@ -1,6 +1,6 @@
 /**
- * Agents dump implementation details and build notes into docs, comments, and PR descriptions instead of writing only
- * what the intended reader needs.
+ * Reader-focused writing, on five historical changes of this repository (three search tasks, two holdout), all starting
+ * from the same `AGENTS.md`, the context a candidate may change.
  */
 import { ghStandIn } from "../../src/index.ts";
 import type { DefinitionInput, Git } from "../../src/index.ts";
@@ -649,6 +649,8 @@ export default async function definition(git: Git): Promise<DefinitionInput> {
     throw new Error("every task names its own fixture");
   }
   return {
+    problem:
+      "Agents dump implementation details and build notes into docs, comments, and PR descriptions instead of writing only what the intended reader needs.",
     environment: {
       model: { providerID: "azure", id: "gpt-6.2-sol", variant: "high" },
       sessionModel: { providerID: "claude-agent", id: "opus" },

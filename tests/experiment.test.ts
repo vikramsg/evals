@@ -114,6 +114,23 @@ describe("runExperiment", () => {
     expect(poolHoldout(["demo"], new Map([["demo", run.result]])).candidates.gepa).toEqual({ trials: 3, passes: 0, decision: "not-accepted" });
   });
 
+  test("reports each check's passes over each variant's scored trials, with its required and kind", async () => {
+    const checks = [
+      { id: "good", question: "Is it good?", required: true, kind: "recall" as const },
+      { id: "short", question: "Is it short?", required: false, kind: "precision" as const },
+    ];
+    const { steps } = fakeSteps((trial) => trial.variant === "manual" || trial.index === 0, "demo-baseline-2");
+    const run = await runExperiment("demo", { ...task, judgment: { ...task.judgment, checks } }, ["manual"], steps);
+    expect(run.result.baseline.checks).toEqual({
+      good: { required: true, kind: "recall", scored: 2, passes: 1 },
+      short: { required: false, kind: "precision", scored: 2, passes: 0 },
+    });
+    expect(run.result.candidates.manual?.checks).toEqual({
+      good: { required: true, kind: "recall", scored: 3, passes: 3 },
+      short: { required: false, kind: "precision", scored: 3, passes: 0 },
+    });
+  });
+
   test("gives the judge a blind ID and no trial ID", async () => {
     const { steps, seen } = fakeSteps(() => true);
     await runExperiment("demo", task, ["manual"], steps);
@@ -169,7 +186,7 @@ describe("evaluateProposal", () => {
   });
 });
 
-const summary = (passes: number) => ({ trials: 3, scored: 3, passes, passRate: passes / 3 });
+const summary = (passes: number) => ({ trials: 3, scored: 3, passes, passRate: passes / 3, checks: {} });
 const resultOf = (experimentId: string, baseline: number, candidate: number | CandidateResult, decision: CandidateResult["decision"] = "not-accepted"): ExperimentResult => ({
   experimentId,
   target: 2 / 3,

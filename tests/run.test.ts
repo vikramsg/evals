@@ -27,6 +27,7 @@ const task = (id: string): Task => ({
 });
 const model = { providerID: "azure", id: "m", variant: "high" };
 const definition: Definition = {
+  problem: "Agents write for themselves instead of their readers.",
   environment: { model },
   execution: {
     harness: { agent: "build", permissions: [] },
@@ -50,6 +51,10 @@ describe("resolveRun", () => {
     expect(configuration.tasks.review?.experiment.trialsPerVariant).toBe(1);
     expect(configuration.tasks.review?.judgment.checks).toEqual({ required: ["good"], reported: ["short", "kind"], precision: ["short"], recall: ["good"] });
     expect(JSON.stringify(configuration)).not.toMatch(/materials of|example of/);
+  });
+
+  test("records the definition's problem statement", () => {
+    expect(resolveRun(definition, options, context).configuration.problem).toBe(definition.problem);
   });
 
   test("runs every task with its own trials when none is selected, and refuses an unknown task", () => {

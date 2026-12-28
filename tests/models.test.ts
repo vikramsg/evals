@@ -102,6 +102,7 @@ describe("Definition with a search and a holdout", () => {
     experiment: { trialsPerVariant: 3, target: 2 / 3 },
   });
   const base = {
+    problem: "Agents review without naming what to cut.",
     environment: { model: { providerID: "azure", id: "m", variant: "high" } },
     execution: { harness: { agent: "build", permissions: [] }, fixture: { baseCommit: "a".repeat(40), changeCommit: "b".repeat(40), exclude: [], baseEdits: [] } },
     judgment: {},

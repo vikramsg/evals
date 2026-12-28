@@ -6,7 +6,7 @@
  */
 import { judgmentCostUSD, passes, requiredCheckScore } from "./judgment.ts";
 import { mapConcurrently } from "./orchestration.ts";
-import type { CandidateResult, ContextScore, ExperimentResult, HoldoutResult, Judgment, Outcome, Rubric, Task, Trial, TrialFeedback, Variant, VariantSummary } from "./models.ts";
+import type { CandidateResult, CheckSummary, ContextScore, ExperimentResult, HoldoutResult, Judgment, Outcome, Rubric, Task, Trial, TrialFeedback, Variant, VariantSummary } from "./models.ts";
 
 /** A captured outcome without its trial ID, as the judge gets it. */
 export type BlindOutcome = Omit<Extract<Outcome, { kind: "captured" }>, "trialId">;
@@ -69,7 +69,12 @@ function summarize(
     );
     const passed = scored.filter((judgment) => passes(rubric, judgment)).length;
     const count = trials.filter((trial) => trial.variant === variant).length;
-    return { trials: count, scored: scored.length, passes: passed, passRate: scored.length === count ? passed / count : null };
+    const checks = Object.fromEntries(rubric.checks.map((check): [string, CheckSummary] => {
+      const verdicts = scored.flatMap((judgment) => judgment.checks[check.id] ?? []);
+      const checkPasses = verdicts.filter((verdict) => verdict.passed).length;
+      return [check.id, { required: check.required, ...(check.kind && { kind: check.kind }), scored: verdicts.length, passes: checkPasses }];
+    }));
+    return { trials: count, scored: scored.length, passes: passed, passRate: scored.length === count ? passed / count : null, checks };
   };
   const baseline = summary("baseline");
   const names = [...new Set(trials.flatMap((trial) => (trial.variant === "baseline" ? [] : [trial.variant])))];
@@ -95,7 +100,7 @@ const pool = (summaries: ReadonlyArray<VariantSummary | undefined>) =>
   summaries.reduce((sum, summary) => ({ trials: sum.trials + (summary?.trials ?? 0), passes: sum.passes + (summary?.passes ?? 0) }), { trials: 0, passes: 0 });
 
 /** The result of a candidate whose search selected no change: nothing ran for it, and it is not accepted. */
-export const notCompared: CandidateResult = { trials: 0, scored: 0, passes: 0, passRate: null, decision: "not-accepted" };
+export const notCompared: CandidateResult = { trials: 0, scored: 0, passes: 0, passRate: null, checks: {}, decision: "not-accepted" };
 
 /**
  * Pools the holdout tasks' results per candidate: a candidate is accepted when it passes strictly more holdout trials

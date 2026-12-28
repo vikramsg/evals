@@ -1,6 +1,6 @@
 # Evaluation contract
 
-When an agent session fails at a task, can changing only its context make fresh sessions succeed reliably? This contract says what an experiment holds fixed, what it varies, and when a context change counts as an improvement. Terms are defined in the [glossary](../GLOSSARY.md).
+When an agent session fails at a task, can changing only its context make fresh sessions succeed reliably? An experiment states that failure as its problem, and every run records it. This contract says what an experiment holds fixed, what it varies, and when a context change counts as an improvement. Terms are defined in the [glossary](../GLOSSARY.md).
 
 ## What is held fixed and what varies
 
@@ -25,7 +25,7 @@ An experiment estimates each p as the observed pass rate of its N trials. With s
 3. Extract the outcome O from T, R and the question: the files, the response or the question the task is about. A session that changed nothing useful still has an outcome to score.
 4. Give each outcome a blind ID. A fresh judge model call scores O against the desired outcome D, stated as rubric checks. It sees no session, variant or context.
 5. Store every judgment before any is matched to its variant.
-6. Compare: a trial passes when every required check passes, so its loss L(O, D), the number of failed required checks, is below δ = 1. Each candidate is accepted when its pass rate is strictly higher than the baseline's and at least p_target.
+6. Compare: a trial passes when every required check passes, so its loss L(O, D), the number of failed required checks, is below δ = 1. Each candidate is accepted when its pass rate is strictly higher than the baseline's and at least p_target. The result also counts, per variant, how many scored trials passed each check, required or not.
 
 A trial with no outcome, or an outcome with no judgment, is not a failure of the agent. It makes the comparison incomplete, and an incomplete comparison is never accepted. A trial whose simulated commands met a call they do not simulate has no outcome: the agent worked in a world other than the task's.
 

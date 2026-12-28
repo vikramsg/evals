@@ -4,6 +4,7 @@ Terms used across `evals/`. Each names one thing; the code's data models use the
 
 | Term | Meaning |
 | --- | --- |
+| Problem | What agents do wrong, the failure an experiment tests context changes against. |
 | Task | One prompt, context change, rubric and target in an experiment definition, keyed by its ID. Each task has its own experiment. |
 | Environment | What every session and model call of a run shares: the runtime, the judge model, the session model and the sandbox. |
 | Execution | Running one trial: building its fixture, running the session and capturing the outcome. |
@@ -23,7 +24,7 @@ Terms used across `evals/`. Each names one thing; the code's data models use the
 | Sandbox environment | What exists for one session: a fresh workspace, home and state directory, and the runtime that starts OpenCode. |
 | Sandbox policy | What a session may do: which paths it may read and write, and which hosts it may reach. |
 | Judge model | The model that scores one case blind, in a fresh model call that never sees the variant. |
-| Metric | A number computed from judgments, such as a variant's pass rate. |
+| Metric | A number computed from judgments, such as a variant's pass rate or a check's passes. |
 | Trial | One fresh session of one variant, from fixture to outcome. |
 | Optimization | A search for a context change. Fractional search scores select a proposal; a fresh experiment compares its pass rate with the baseline's. |
 | Proposal | One context change an optimization generated and ran on search trials. The starting context is the reference, never a proposal. |
