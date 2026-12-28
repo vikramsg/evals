@@ -4,7 +4,7 @@ import { z } from "zod";
 import { getRun, listRuns, runResults } from "./artifacts.ts";
 import { calibrateSuite } from "./calibration.ts";
 import { judgeCase, newBlindId } from "./judgment.ts";
-import { CalibrationResult, CalibrationSelection, CalibrationSuite, Case, ExperimentResult, HoldoutResult, Judgment, Model, RunId, RunRecord } from "./models.ts";
+import { CalibrationResult, CalibrationSelection, CalibrationSuite, Case, Definition, ExperimentResult, HoldoutResult, Judgment, Model, RunId, RunRecord } from "./models.ts";
 import type { SingleModelAccess } from "./opencode/host.ts";
 import type { ApiMethod, ApiRequest, DataSource } from "./models.ts";
 
@@ -21,9 +21,10 @@ export type ApiContext = {
   progress: DestinationStream;
 };
 
+const JsonSchema = z.looseObject({});
 const RouteCatalog = z.array(z.object({
   method: z.string(), path: z.string(),
-  parameters: z.looseObject({}), body: z.looseObject({}).optional(), output: z.looseObject({}),
+  parameters: JsonSchema, body: JsonSchema.optional(), output: JsonSchema,
 }));
 const RunResults = z.object({ tasks: z.record(z.string(), ExperimentResult), holdout: HoldoutResult.nullable() });
 const JudgeBody = z.strictObject({
@@ -35,7 +36,7 @@ const JudgeBody = z.strictObject({
 });
 /** A calibration suite and which of its cases to judge, as `evals calibrate` takes them from a file and flags. */
 const CalibrateBody = CalibrationSelection.omit({ file: true }).extend({ suite: CalibrationSuite }).strict();
-type ApiOutput = z.infer<typeof RouteCatalog> | Array<RunRecord["run"]> | RunRecord | z.infer<typeof RunResults> | Judgment | CalibrationResult;
+type ApiOutput = z.infer<typeof RouteCatalog> | z.infer<typeof JsonSchema> | Array<RunRecord["run"]> | RunRecord | z.infer<typeof RunResults> | Judgment | CalibrationResult;
 
 type Route = {
   method: ApiMethod;
@@ -110,6 +111,13 @@ function routes() {
         method, path, parameters: z.toJSONSchema(parameters), output: z.toJSONSchema(output),
         ...(body && { body: z.toJSONSchema(body, { io: "input" }) }),
       })),
+    }),
+    route({
+      method: "GET", path: "/api/schema/definition",
+      parameters: z.strictObject({}),
+      output: JsonSchema,
+      // What a definition module's default export resolves to, before defaults apply.
+      run: () => z.toJSONSchema(Definition, { io: "input" }),
     }),
     route({
       method: "GET", path: "/api/run", readsRuns: true,

@@ -325,9 +325,16 @@ export const Environment = z.object({ model: Model, sessionModel: Model.optional
 /** Whether a task's candidate runs the definition's search. */
 const runsDefinitionSearch = (task: Task) => Object.values(task.execution.candidates).some((candidate) => "search" in candidate);
 
-/** What an experiment definition's default export resolves to: the parts every task shares, and the tasks by ID. */
+/** What agents do wrong, the failure an experiment tests context changes against, in one or two plain sentences. */
+const Problem = z.string().trim().min(1);
+
+/**
+ * What an experiment definition's default export resolves to: the problem it tests, the parts every task shares, and
+ * the tasks by ID.
+ */
 export const Definition = z
   .object({
+    problem: Problem,
     environment: Environment,
     execution: z.object({ harness: ExecutionHarness, fixture: FixtureSource }),
     judgment: z.object({ reference: Reference.optional() }),
@@ -371,13 +378,14 @@ export const RunId = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{6}Z$/).brand<"RunId
 export type RunId = z.infer<typeof RunId>;
 
 /**
- * The resolved configuration of one run, written to the run's `run.json`: the definition's shared parts with the
- * limits the run applied, and the selected tasks, with the candidates the run compares, their checks but without the
+ * The resolved configuration of one run, written to the run's `run.json`: the definition's problem, its shared parts
+ * with the limits the run applied, and the selected tasks, with the candidates the run compares, their checks but without the
  * judge's materials or example, which the definition rebuilds from its commits. A task with no candidates runs its
  * baseline only. Credentials are never part of it.
  */
 export const RunConfiguration = z.object({
   run: z.object({ id: RunId, started: z.iso.datetime(), definition: z.object({ path: z.string() }) }),
+  problem: Problem,
   environment: z.object({
     runtime: z.object({ platform: z.string(), node: z.string() }),
     model: Model,
@@ -696,7 +704,18 @@ export const CalibrationResult = z.object({
 });
 export type CalibrationResult = z.infer<typeof CalibrationResult>;
 
-export const VariantSummary = z.object({ trials: z.int(), scored: z.int(), passes: z.int(), passRate: z.number().nullable() });
+/** How often one rubric check passed in a variant's scored trials, with the check's `required` and `kind`. */
+export const CheckSummary = RubricCheck.pick({ required: true, kind: true }).extend({ scored: z.int(), passes: z.int() });
+export type CheckSummary = z.infer<typeof CheckSummary>;
+
+/** A variant's trials, scored trials and passes, and the passes of each rubric check by its ID; none when no trial ran. */
+export const VariantSummary = z.object({
+  trials: z.int(),
+  scored: z.int(),
+  passes: z.int(),
+  passRate: z.number().nullable(),
+  checks: z.record(z.string(), CheckSummary),
+});
 export type VariantSummary = z.infer<typeof VariantSummary>;
 
 const Decision = z.enum(["accepted", "not-accepted", "incomplete"]);

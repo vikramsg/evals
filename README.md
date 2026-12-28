@@ -40,26 +40,11 @@ evals run ./experiment.ts --budget-usd 15
 
 - Cost is what OpenCode reports. Unpriced and subscription models report $0 and never count toward the budget.
 - Each session stops after 30 minutes, each judgment after 15, and the agent takes at most 200 model steps per prompt.
-- A run writes `run.json`, `run.log` and per-task results under `<runs dir>/<run id>`; read them with `evals api`.
+- A run writes `run.json`, `run.log` and per-task results under `<runs dir>/<run id>`; read them with `evals api`. A task's result counts each variant's passes and each rubric check's passes.
 
 ### Definitions
 
-A definition is a module whose `default` export is `(git: Git) => Promise<DefinitionInput>`, where `git` runs Git in the fixture repository. Import `DefinitionInput` and `Git` from `@vikramsg/evals` to typecheck it. [`src/models.ts`](src/models.ts) documents every field.
-
-| Field | Holds |
-| --- | --- |
-| `environment` | `model` for judge and optimizer calls, as `{ "providerID", "id", "variant"? }`; optional `sessionModel` for task sessions, such as `{ "providerID": "claude-agent", "id": "opus" }` |
-| `execution` | Session agent and permissions, and the fixture: base and change commits, excluded paths, base edits, optional `upstreamRepositories` |
-| `judgment` | Optional judge-only reference, such as the accepted commit |
-| `tasks.<id>.execution` | Prompt, withheld paths, outcome to capture and `candidates` |
-| `tasks.<id>.execution.stopCondition` | Stop the session when a file is created or the agent asks a question |
-| `tasks.<id>.execution.seed` | Earlier conversation turns the session starts from |
-| `tasks.<id>.execution.bin`, `simulationErrorPaths` | A workspace directory of command scripts put first on `PATH`, and files whose existence voids a trial |
-| `tasks.<id>.execution.standIns` | Host-provided stand-in commands, on `PATH` after `bin`, that run a Node module's `main(config, workspace)`. `ghStandIn({ repository, pullRequest })` is a `gh` with no network access whose `gh pr create` writes the pull request to the `pullRequest` file |
-| `tasks.<id>.execution.candidates` | Named candidates: a `contextChange`, an `optimization` (GEPA by default, or `optimizer: "ace"`), or `{ "search": "definition" }` |
-| `tasks.<id>.judgment` | Rubric: the task as the judge sees it, materials, checks and an example |
-| `tasks.<id>.experiment` | Trials per variant and target pass rate |
-| `search`, `holdout` | One search across several tasks, and the tasks whose pooled result decides acceptance |
+A definition is a module whose `default` export is `(git: Git) => Promise<DefinitionInput>`, where `git` runs Git in the fixture repository. Import `DefinitionInput` and `Git` from `@vikramsg/evals` to typecheck it. Run `evals api get /api/schema/definition` for the JSON Schema of every field, and see [`GLOSSARY.md`](GLOSSARY.md) for terms.
 
 ## Calibrate a judge
 
@@ -91,6 +76,7 @@ Prints a JSON result to stdout and exits 1 unless every case matched within budg
 
 ```sh
 evals api get /api/doc                     # routes and JSON Schemas
+evals api get /api/schema/definition       # the definition's JSON Schema
 evals api get /api/run                     # list runs
 evals api get /api/run/<id>                # one run
 evals api get /api/run/<id>/result         # its results; --out <dir> reads another runs directory

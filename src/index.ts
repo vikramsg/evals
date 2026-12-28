@@ -16,6 +16,7 @@ export {
   CandidateResult,
   Case,
   CaseId,
+  CheckSummary,
   Context,
   ContextChange,
   ContextOptimization,

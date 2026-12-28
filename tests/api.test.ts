@@ -16,6 +16,7 @@ const task = {
 const model = { providerID: "azure", id: "model", variant: "high" } as const;
 const record = RunRecord.parse({
   run: { id, started: "2026-12-26T12:00:00.000Z", finished: "2026-12-26T12:00:30.000Z", definition: { path: "experiment.ts" } },
+  problem: "Agents write notes nobody reads.",
   environment: { runtime: { platform: "linux", node: "26.8.1" }, model, session: { model, maxStepsPerSession: 200 } },
   execution: {
     harness: { agent: "build", permissions: [], sessionTimeoutMinutes: 30 },
@@ -65,6 +66,7 @@ test("documents all registered methods, paths, and their generated schemas witho
   const document = await api({ method: "GET", path: "/api/doc" }, new AbortController().signal, context({ runsDir: unexpected }));
   expect(document).toMatchObject([
     { method: "GET", path: "/api/doc", output: { type: "array" } },
+    { method: "GET", path: "/api/schema/definition", output: { type: "object" } },
     { method: "GET", path: "/api/run", output: { type: "array" } },
     { method: "GET", path: "/api/run/:id", parameters: { required: ["id"] }, output: { type: "object", properties: { environment: {} } } },
     { method: "GET", path: "/api/run/:id/result", output: { type: "object", properties: { tasks: {}, holdout: {} } } },
@@ -79,6 +81,14 @@ test("documents all registered methods, paths, and their generated schemas witho
       output: { required: expect.arrayContaining(["calibrated", "totals", "results"]) },
     },
   ]);
+});
+
+test("returns the JSON Schema of a definition's input", async () => {
+  expect(await request("/api/schema/definition")).toMatchObject({
+    type: "object",
+    required: expect.arrayContaining(["problem", "tasks"]),
+    properties: { problem: { type: "string", minLength: 1 }, tasks: { type: "object" } },
+  });
 });
 
 test("lists finalized runs newest first in the default runs directory and omits an unfinished run", async () => {
@@ -103,7 +113,7 @@ test("a concrete path selects the recorded environment and totals in an explicit
 
 test("returns only recorded tasks and the holdout if present", async () => {
   await artifact(`custom/${id}/run.json`, record);
-  const result = { experimentId: "first", target: 1, baseline: { trials: 1, scored: 1, passes: 1, passRate: 1 }, candidates: {} };
+  const result = { experimentId: "first", target: 1, baseline: { trials: 1, scored: 1, passes: 1, passRate: 1, checks: { done: { required: true, kind: "recall", scored: 1, passes: 1 } } }, candidates: {} };
   await artifact(`custom/${id}/first/result.json`, result);
   const get = () => request(`/api/run/${id}/result`, "custom");
   expect(await get()).toEqual({ tasks: { first: result }, holdout: null });

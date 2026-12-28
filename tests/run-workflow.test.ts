@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 function definition(tasks: DefinitionInput["tasks"]): DefinitionInput {
-  return { tasks, environment: { model }, execution: { fixture, harness: { agent: "build", permissions: [] } }, judgment: {} };
+  return { tasks, problem: "Agents leave tasks undone.", environment: { model }, execution: { fixture, harness: { agent: "build", permissions: [] } }, judgment: {} };
 }
 
 function optimized(selectedChange: ContextChange | null): OptimizationResult {

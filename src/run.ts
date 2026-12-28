@@ -135,6 +135,7 @@ function describeRun(
   return {
     // The run ID is the UTC start time to the second, such as 2026-12-12T170544Z.
     run: { id: RunId.parse(`${started.slice(0, 19).replaceAll(":", "")}Z`), started, definition: { path: options.definitionPath } },
+    problem: definition.problem,
     environment: {
       runtime: context.runtime,
       model,
@@ -356,7 +357,7 @@ async function compareTask(run: RunContext, task: ResolvedTask, comparison: Comp
   const skipped = comparison.kind === "baseline-only" ? [] : comparison.skipped;
   const notRun = Object.fromEntries(skipped.map((name) => [name, notCompared]));
   if (comparison.kind === "skip") {
-    return { experimentId: task.id, target: task.experiment.target, baseline: { trials: 0, scored: 0, passes: 0, passRate: null }, candidates: notRun };
+    return { experimentId: task.id, target: task.experiment.target, baseline: { trials: 0, scored: 0, passes: 0, passRate: null, checks: {} }, candidates: notRun };
   }
   const { names, planOf } = await comparisonFixtures(task, comparison, plan);
   const ran = await runExperiment(task.id, task, names, trialSteps(run, task, dir, planOf));
