@@ -1,6 +1,6 @@
 {
   "name": "@vikramsg/evals",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Blind-judged context evaluations for coding agents in isolated sandboxes",
   "license": "MIT",
   "repository": {

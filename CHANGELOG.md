@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.0](https://github.com/vikramsg/evals/compare/v0.2.0...v0.3.0) (2026-12-28)
+
+
+### Features
+
+* **calibrate:** add Case model and evals calibrate command ([#32](https://github.com/vikramsg/evals/issues/32)) ([391af4f](https://github.com/vikramsg/evals/commit/391af4fd29ee62ac52f36ce9cfc32b2b04a09274))
+* require problem statement, report per-check pass counts and pilot guardrail check ([#34](https://github.com/vikramsg/evals/issues/34)) ([248f76e](https://github.com/vikramsg/evals/commit/248f76eebd8a77c3c0dcf0a83f6e2a54296b30b9))
+* **sandbox:** add stand-in commands and a stand-in gh for task sessions ([#27](https://github.com/vikramsg/evals/issues/27)) ([f647ca6](https://github.com/vikramsg/evals/commit/f647ca6eb70fc9475d3cb8ab1f8b5b8a19b2e387))
+
+
+### Bug Fixes
+
+* tighten README install and agent-eval skill ([#35](https://github.com/vikramsg/evals/issues/35)) ([1b6adee](https://github.com/vikramsg/evals/commit/1b6adee9dc5dedb9dbbf609494928ebf3d583170))
+
 ## [0.2.0](https://github.com/vikramsg/evals/compare/v0.1.3...v0.2.0) (2026-12-28)
 
 
