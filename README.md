@@ -2,22 +2,21 @@
 
 [![npm version](https://img.shields.io/npm/v/%40vikramsg%2Fevals?color=brightgreen)](https://www.npmjs.com/package/@vikramsg/evals) [![CI](https://img.shields.io/github/actions/workflow/status/vikramsg/evals/ci.yml?branch=main&label=CI)](https://github.com/vikramsg/evals/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/vikramsg/evals?color=brightgreen)](LICENSE)
 
-Evaluate agent context files like AGENTS.md and SKILL.md.
-The evaluations are targeted to optimize precision over recall.
+Evaluate agent context files like AGENTS.md and SKILL.md. The evaluations are targeted to optimize precision over recall.
 
 The [evaluation contract](docs/EVALS_CONTRACT.md) defines the method and the [glossary](GLOSSARY.md) its terms.
 
 ## Install
 
-Requires Node.js >= 26.8.1 and pnpm >= 12.29.0 (see [`package.json`](package.json)).
-
-On Linux, `bwrap`, `socat` and `rg` must be in a system tool directory on `PATH`, such as `/usr/bin`, and unprivileged user namespaces must be allowed.
+```sh
+npm install -g @vikramsg/evals
+```
 
 ## Credentials
 
 - The harness used is `opencode` so `opencode auth login` is required before running experiments.
 - `claude-agent` sessions sign in with Claude Code (`claude auth login`), not OpenCode; for longer runs, set `EVALS_CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.
-- Other session providers need an API key stored in OpenCode (OAuth sign-ins are refused), and a `baseURL` or Azure `resourceName` in the global OpenCode config, `~/.config/opencode/opencode.json` or `.jsonc` (under `$XDG_CONFIG_HOME` when set to an absolute path).
+- Other session providers need an API key stored in OpenCode (OAuth sign-ins are refused), and a `baseURL` or Azure `resourceName` in the global OpenCode config, `~/.config/opencode/opencode.json` or `.jsonc`.
 
 ## Run an experiment
 
@@ -30,7 +29,7 @@ See `evals <command> --help` for flags, and `evals api get /api/schema/definitio
 
 ## Config
 
-`run` and `evals api` read `~/.config/evals/config.json` (under `$XDG_CONFIG_HOME` when set to an absolute path). Paths in it are relative to the file.
+`evals run` and `evals api` read `~/.config/evals/config.json` or `$XDG_CONFIG_HOME/evals/config.json`. Paths in it are relative to the file.
 
 ```json
 { "repo": "/path/to/worktree", "runsDir": "artifacts" }
@@ -41,21 +40,21 @@ See `evals <command> --help` for flags, and `evals api get /api/schema/definitio
 
 ## Bundled skill
 
-`evals skill install agent-eval` installs the skill into `.agents/skills`; use `--global` for `~/.agents/skills`, `--dir <path>` for another directory and `--force` to replace an install. `evals skill list`, `show agent-eval` and `path agent-eval` list, print and locate it.
+```sh
+evals skill install agent-eval   # install into .agents/skills
+```
+
+See `evals skill --help` for flags and subcommands.
 
 ## API
 
 ```sh
-evals api get /api/doc                     # routes and JSON Schemas
-evals api get /api/schema/definition       # the definition's JSON Schema
-evals api get /api/run                     # list runs
-evals api get /api/run/<id>                # one run
-evals api get /api/run/<id>/result         # its results; --out <dir> reads another runs directory
-evals api post /api/judge --data @case.json            # judge one case (paid)
-evals api post /api/calibrate --data @calibrate.json   # calibrate a judge (paid)
+evals api get /api/doc               # routes and JSON Schemas
+evals api get /api/run               # list runs
+evals api get /api/run/<id>/result   # one run's results
 ```
 
-`--data` takes inline JSON, `@file` or `-` for stdin.
+See `evals api --help` for `--out` and `--data`.
 
 ## Develop
 
