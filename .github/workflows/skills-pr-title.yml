@@ -1,0 +1,31 @@
+name: Skills PR title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, ready_for_review, synchronize]
+    paths: ['skills/**']
+
+permissions:
+  pull-requests: read
+
+jobs:
+  validate-skills-pr-title:
+    name: Validate skills PR title
+    runs-on: ubuntu-latest
+    steps:
+      # `evals skill install` copies skills from the installed package, so users only get skills/ changes after a release.
+      # Release Please v17 only releases for these types by default.
+      - uses: amannn/action-semantic-pull-request@b0fd9c20aede61f407aa35cbbc880859a51ceac5 # v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            revert
+
+      - name: Explain releasing title requirement
+        if: failure()
+        run: |
+          echo "::error::This PR changes skills/. \`evals skill install\` copies skills from the installed package, so users only get skills/ changes after a release. Use a fix (patch), feat (minor), perf or revert PR title so Release Please bumps the version."
