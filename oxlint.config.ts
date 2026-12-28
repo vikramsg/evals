@@ -40,7 +40,7 @@ export default defineConfig({
             patterns: [
               {
                 group: ["./**", "../**", "!../../src/index.ts"],
-                message: "Import from `@vikramsg/evals` or `../../src/index.ts` only.",
+                message: "Import from `../../src/index.ts` only.",
               },
             ],
           },
