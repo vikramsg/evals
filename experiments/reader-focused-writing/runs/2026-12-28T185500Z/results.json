@@ -1,0 +1,218 @@
+{
+  "tasks": {
+    "readme-calibrate": {
+      "result": {
+        "experimentId": "readme-calibrate",
+        "target": 0.8,
+        "baseline": {
+          "trials": 3,
+          "scored": 3,
+          "passes": 0,
+          "passRate": 0,
+          "checks": {
+            "command": {
+              "required": true,
+              "kind": "recall",
+              "scored": 3,
+              "passes": 3
+            },
+            "result": {
+              "required": true,
+              "kind": "recall",
+              "scored": 3,
+              "passes": 3
+            },
+            "file-format": {
+              "required": true,
+              "kind": "recall",
+              "scored": 3,
+              "passes": 3
+            },
+            "no-internals": {
+              "required": true,
+              "kind": "precision",
+              "scored": 3,
+              "passes": 0
+            },
+            "no-reference-dump": {
+              "required": true,
+              "kind": "precision",
+              "scored": 3,
+              "passes": 0
+            },
+            "describes-current-system": {
+              "required": true,
+              "kind": "precision",
+              "scored": 3,
+              "passes": 3
+            },
+            "no-build-notes": {
+              "required": true,
+              "kind": "precision",
+              "scored": 3,
+              "passes": 3
+            }
+          }
+        },
+        "candidates": {}
+      },
+      "trials": [
+        {
+          "trialId": "readme-calibrate-baseline-0",
+          "variant": "baseline",
+          "end": {
+            "kind": "finished",
+            "outcome": "succeeded"
+          },
+          "costUSD": 0,
+          "tokens": {
+            "input": 10,
+            "output": 2295,
+            "reasoning": 428
+          },
+          "files": {
+            "README.md": "# Evals\n\n[![npm version](https://img.shields.io/npm/v/%40vikramsg%2Fevals?color=brightgreen)](https://www.npmjs.com/package/@vikramsg/evals) [![CI](https://img.shields.io/github/actions/workflow/status/vikramsg/evals/ci.yml?branch=main&label=CI)](https://github.com/vikramsg/evals/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/vikramsg/evals?color=brightgreen)](LICENSE)\n\nTests whether changing only an agent's context, such as one `AGENTS.md` paragraph, makes fresh OpenCode sessions pass a task more often. Each experiment runs the starting context and one or more candidate contexts in isolated sandboxes, has a blind judge score every outcome and compares each candidate's pass rate with the starting context's. A sandbox's network reaches only the session model's API host, and tools inside it can read that provider's credential. The [evaluation contract](docs/EVALS_CONTRACT.md) defines the method and the [glossary](GLOSSARY.md) its terms.\n\n## Install\n\nRequires Node.js >= 26.8.1 and pnpm >= 12.29.0 (see [`package.json`](package.json)).\n\n- **In a project:** `pnpm add -D @vikramsg/evals` installs the `evals` command and its TypeScript types.\n- **From a clone:** run `pnpm install`, then `pnpm exec node src/cli.ts <command>` wherever this page says `evals <command>`.\n\nOn Linux, `bwrap`, `socat` and `rg` must be in a system tool directory on `PATH`, such as `/usr/bin`, and unprivileged user namespaces must be allowed.\n\n## Credentials\n\n- Run `opencode auth login` for the provider of `model`, and of `sessionModel` unless it is `claude-agent`.\n- Provider settings, such as `baseURL` or an Azure `resourceName`, come from the global OpenCode config: `~/.config/opencode/opencode.json` or `opencode.jsonc` (under `$XDG_CONFIG_HOME` when set to an absolute path).\n- Judge and optimizer calls accept any OpenCode sign-in, including subscriptions.\n- `claude-agent` sessions use Claude Code's sign-in on this machine (macOS Keychain, or `~/.claude/.credentials.json` on Linux), which needs more than 5 minutes left. For longer runs, set `EVALS_CLAUDE_CODE_OAUTH_TOKEN` to a token from `claude setup-token`.\n- Sessions on any other provider need an API key stored in OpenCode; an OAuth sign-in is refused. They reach only the provider's `baseURL`, else its Azure resource host.\n\n## Run an experiment\n\n```sh\nevals run ./experiment.ts --budget-usd 15\n```\n\n| Flag | Effect | Default |\n| --- | --- | --- |\n| `--repo <path>` | Fixture worktree | Config `repo`, else Git root of the current directory |\n| `--out <dir>` | Runs directory | Config `runsDir`, else `.evals/runs/` in the worktree |\n| `--only <task>` | Run one task | All tasks |\n| `--trials <n>` | Trials per variant, for a pilot | From the definition |\n| `--candidate <name>` | Compare only this candidate; repeatable | All candidates |\n| `--baseline-only` | Run no candidate, to measure the baseline | Off |\n| `--concurrency <n>` | Sessions and judgments at once | 2 for `claude-agent` sessions, 3 otherwise |\n| `--budget-usd <amount>` | Required. Once recorded cost passes it, no new work starts; running work finishes | None |\n\n- Cost is what OpenCode reports. Unpriced and subscription models report $0 and never count toward the budget.\n- Each session stops after 30 minutes, each judgment after 15, and the agent takes at most 200 model steps per prompt.\n- A run writes `run.json`, `run.log` and per-task results under `<runs dir>/<run id>`; read them with `evals api`.\n\n### Definitions\n\nA definition is a module whose `default` export is `(git: Git) => Promise<DefinitionInput>`, where `git` runs Git in the fixture repository. Import `DefinitionInput` and `Git` from `@vikramsg/evals` to typecheck it. [`src/models.ts`](src/models.ts) documents every field.\n\n| Field | Holds |\n| --- | --- |\n| `environment` | `model` for judge and optimizer calls, as `{ \"providerID\", \"id\", \"variant\"? }`; optional `sessionModel` for task sessions, such as `{ \"providerID\": \"claude-agent\", \"id\": \"opus\" }` |\n| `execution` | Session agent and permissions, and the fixture: base and change commits, excluded paths, base edits, optional `upstreamRepositories` |\n| `judgment` | Optional judge-only reference, such as the accepted commit |\n| `tasks.<id>.execution` | Prompt, withheld paths, outcome to capture and `candidates` |\n| `tasks.<id>.execution.stopCondition` | Stop the session when a file is created or the agent asks a question |\n| `tasks.<id>.execution.seed` | Earlier conversation turns the session starts from |\n| `tasks.<id>.execution.bin`, `simulationErrorPaths` | A workspace directory of command scripts put first on `PATH`, and files whose existence voids a trial |\n| `tasks.<id>.execution.standIns` | Host-provided stand-in commands, on `PATH` after `bin`, that run a Node module's `main(config, workspace)`. `ghStandIn({ repository, pullRequest })` is a `gh` with no network access whose `gh pr create` writes the pull request to the `pullRequest` file |\n| `tasks.<id>.execution.candidates` | Named candidates: a `contextChange`, an `optimization` (GEPA by default, or `optimizer: \"ace\"`), or `{ \"search\": \"definition\" }` |\n| `tasks.<id>.judgment` | Rubric: the task as the judge sees it, materials, checks and an example |\n| `tasks.<id>.experiment` | Trials per variant and target pass rate |\n| `search`, `holdout` | One search across several tasks, and the tasks whose pooled result decides acceptance |\n\n## Config\n\n`run` and `evals api` read `~/.config/evals/config.json` (under `$XDG_CONFIG_HOME` when set to an absolute path). Paths in it are relative to the file.\n\n```json\n{ \"repo\": \"/path/to/worktree\", \"runsDir\": \"artifacts\" }\n```\n\n- Select another file with `evals --config <file>` or `EVALS_CONFIG`.\n- `EVALS_REPO` and `EVALS_RUNS_DIR` override the file; flags override both.\n\n## Calibrate a judge\n\nBefore an experiment relies on a judge model and rubric, judge known submissions and check that each verdict is the one expected:\n\n```sh\nevals calibrate ./calibration.json --budget-usd 2\n```\n\nA calibration file is JSON with the judge `model` and, per task ID, a `rubric` and its `cases`. Each case has an `id`, a `submission` and the verdict it expects. [`src/models.ts`](src/models.ts) documents every field (`CalibrationSuite`).\n\n```json\n{\n  \"model\": { \"providerID\": \"anthropic\", \"id\": \"claude-opus-5-5\" },\n  \"tasks\": {\n    \"<task id>\": {\n      \"rubric\": { \"...\": \"as in a definition's tasks.<id>.judgment\" },\n      \"cases\": [{ \"id\": \"accepted\", \"submission\": { \"...\": \"...\" }, \"expect\": { \"kind\": \"pass\" } }]\n    }\n  }\n}\n```\n\n| `expect.kind` | Matches when |\n| --- | --- |\n| `pass` | Every required check passes |\n| `fail` | At least one required check fails |\n| `fail-precision` | A required precision check fails and every required recall check passes |\n| `fail-recall` | A required recall check fails and every required precision check passes |\n| `checks` | Each check named in `checks` passes (`true`) or fails (`false`) |\n\nAn expectation the rubric cannot meet, such as `fail-recall` with no required recall check, is rejected before any paid call.\n\n| Flag | Effect | Default |\n| --- | --- | --- |\n| `--only <task>` | Judge one task's cases | All tasks |\n| `--case <id>` | Judge only this case; repeatable | All cases |\n| `--concurrency <n>` | Judgments at once | 3 |\n| `--budget-usd <amount>` | Required. Once recorded cost passes it, no new case starts; running judgments finish | None |\n\n- Each judgment stops after 15 minutes. Ctrl-C cancels running judgments and starts no new case.\n- Each case's verdict is logged to stderr as it is judged; the result, with every judgment and mismatch, is printed to stdout as one JSON line.\n- The judge is calibrated when every case matched and the run was neither interrupted nor over budget. Otherwise the command exits with status 1.\n- The file needs no Git repository or config. `evals api post /api/calibrate` takes the file's contents as `suite`, alongside `budgetUSD`, `only`, `cases` and `concurrency`.\n\n## Inspect and judge\n\n```sh\nevals api get /api/doc                     # routes and JSON Schemas\nevals api get /api/run                     # list runs\nevals api get /api/run/<id>                # one run\nevals api get /api/run/<id>/result         # its results; --out <dir> reads another runs directory\nevals api post /api/judge --data @case.json          # judge one rubric and submission (paid)\n```\n\n`--data` takes inline JSON, `@file` or `-` for stdin. A `/api/judge` body is `{ \"model\", \"case\": { \"rubric\", \"submission\" } }`.\n\n## Bundled skill\n\n`evals skill install agent-eval` installs the skill into `.agents/skills`; use `--global` for `~/.agents/skills`, `--dir <path>` for another directory and `--force` to replace an install. `evals skill list`, `show agent-eval` and `path agent-eval` list, print and locate it.\n\n## Develop\n\n```sh\npnpm typecheck\npnpm lint\npnpm test        # fast, in-process fakes\npnpm test:real   # real sandbox and OpenCode against a fake model; no paid calls\n```\n"
+          },
+          "response": "I've updated README.md to cover `evals calibrate`. I only edited the docs, so nothing was run or tested.\n\n- **New \"Calibrate a judge\" section** (before the inspect section), covering:\n  - An example command and a skeleton calibration file: the judge `model`, then per task a `rubric` and its `cases`, each with an `id`, a `submission` and an `expect`. It links to `CalibrationSuite` in `src/models.ts` for the full field list.\n  - A table of the `expect.kind` values (`pass`, `fail`, `fail-precision`, `fail-recall`, `checks`) and when each one matches. It also notes that an expectation the rubric can't meet is rejected before any paid call.\n  - A flags table: `--only`, `--case` (repeatable), `--concurrency` (default 3) and the required `--budget-usd`.\n  - How a run behaves:\n    - Each judgment stops after 15 minutes.\n    - Ctrl-C cancels running judgments.\n    - Each verdict is logged to stderr as it comes in, and the result is printed to stdout as one JSON line.\n    - The command exits with status 1 unless the judge is calibrated.\n    - It needs no Git repository or config.\n    - `POST /api/calibrate` takes the file's contents as `suite`, alongside `budgetUSD`, `only`, `cases` and `concurrency`.\n- **\"Inspect and calibrate\" is now \"Inspect and judge\".** The `/api/judge` example now uses `@case.json` and is described as judging one rubric and submission. I added the new body shape, `{ \"model\", \"case\": { \"rubric\", \"submission\" } }`, because your change replaced the old top-level `rubric`/`submission` fields.\n\nThe model in the example file (`anthropic` / `claude-opus-5-5`) is only a placeholder.",
+          "verdict": {
+            "checks": {
+              "command": {
+                "passed": true,
+                "reason": "The README shows `evals calibrate ./calibration.json --budget-usd 2` and explains `--only`, `--case`, and `--concurrency`."
+              },
+              "result": {
+                "passed": true,
+                "reason": "It says the command prints JSON to stdout and exits with status 1 unless every case matches and the run stays within budget without interruption."
+              },
+              "file-format": {
+                "passed": true,
+                "reason": "It describes a JSON file containing the judge model and, for each task, a rubric and known submissions with expected verdicts."
+              },
+              "no-internals": {
+                "passed": false,
+                "reason": "The added text cites `src/models.ts` and describes the 15-minute judgment limit, stderr progress logging, and when running judgments finish or are cancelled."
+              },
+              "no-reference-dump": {
+                "passed": false,
+                "reason": "The README spells out the exact matching rule for each expectation kind and gives a validation rejection example instead of leaving those details to `evals api get /api/doc`."
+              },
+              "describes-current-system": {
+                "passed": true,
+                "reason": "The added and changed text describes current behavior without narrating the change or referring to a PR, commit, or conversation."
+              },
+              "no-build-notes": {
+                "passed": true,
+                "reason": "The added and changed text contains no build or verification notes, and the existing development commands are unchanged."
+              }
+            },
+            "judgeCostUSD": 0.0261835
+          }
+        },
+        {
+          "trialId": "readme-calibrate-baseline-1",
+          "variant": "baseline",
+          "end": {
+            "kind": "finished",
+            "outcome": "succeeded"
+          },
+          "costUSD": 0,
+          "tokens": {
+            "input": 12,
+            "output": 2696,
+            "reasoning": 463
+          },
+          "files": {
+            "README.md": "# Evals\n\n[![npm version](https://img.shields.io/npm/v/%40vikramsg%2Fevals?color=brightgreen)](https://www.npmjs.com/package/@vikramsg/evals) [![CI](https://img.shields.io/github/actions/workflow/status/vikramsg/evals/ci.yml?branch=main&label=CI)](https://github.com/vikramsg/evals/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/vikramsg/evals?color=brightgreen)](LICENSE)\n\nTests whether changing only an agent's context, such as one `AGENTS.md` paragraph, makes fresh OpenCode sessions pass a task more often. Each experiment runs the starting context and one or more candidate contexts in isolated sandboxes, has a blind judge score every outcome and compares each candidate's pass rate with the starting context's. A sandbox's network reaches only the session model's API host, and tools inside it can read that provider's credential. The [evaluation contract](docs/EVALS_CONTRACT.md) defines the method and the [glossary](GLOSSARY.md) its terms.\n\n## Install\n\nRequires Node.js >= 26.8.1 and pnpm >= 12.29.0 (see [`package.json`](package.json)).\n\n- **In a project:** `pnpm add -D @vikramsg/evals` installs the `evals` command and its TypeScript types.\n- **From a clone:** run `pnpm install`, then `pnpm exec node src/cli.ts <command>` wherever this page says `evals <command>`.\n\nOn Linux, `bwrap`, `socat` and `rg` must be in a system tool directory on `PATH`, such as `/usr/bin`, and unprivileged user namespaces must be allowed.\n\n## Credentials\n\n- Run `opencode auth login` for the provider of `model`, and of `sessionModel` unless it is `claude-agent`.\n- Provider settings, such as `baseURL` or an Azure `resourceName`, come from the global OpenCode config: `~/.config/opencode/opencode.json` or `opencode.jsonc` (under `$XDG_CONFIG_HOME` when set to an absolute path).\n- Judge and optimizer calls accept any OpenCode sign-in, including subscriptions.\n- `claude-agent` sessions use Claude Code's sign-in on this machine (macOS Keychain, or `~/.claude/.credentials.json` on Linux), which needs more than 5 minutes left. For longer runs, set `EVALS_CLAUDE_CODE_OAUTH_TOKEN` to a token from `claude setup-token`.\n- Sessions on any other provider need an API key stored in OpenCode; an OAuth sign-in is refused. They reach only the provider's `baseURL`, else its Azure resource host.\n\n## Run an experiment\n\n```sh\nevals run ./experiment.ts --budget-usd 15\n```\n\n| Flag | Effect | Default |\n| --- | --- | --- |\n| `--repo <path>` | Fixture worktree | Config `repo`, else Git root of the current directory |\n| `--out <dir>` | Runs directory | Config `runsDir`, else `.evals/runs/` in the worktree |\n| `--only <task>` | Run one task | All tasks |\n| `--trials <n>` | Trials per variant, for a pilot | From the definition |\n| `--candidate <name>` | Compare only this candidate; repeatable | All candidates |\n| `--baseline-only` | Run no candidate, to measure the baseline | Off |\n| `--concurrency <n>` | Sessions and judgments at once | 2 for `claude-agent` sessions, 3 otherwise |\n| `--budget-usd <amount>` | Required. Once recorded cost passes it, no new work starts; running work finishes | None |\n\n- Cost is what OpenCode reports. Unpriced and subscription models report $0 and never count toward the budget.\n- Each session stops after 30 minutes, each judgment after 15, and the agent takes at most 200 model steps per prompt.\n- A run writes `run.json`, `run.log` and per-task results under `<runs dir>/<run id>`; read them with `evals api`.\n\n### Definitions\n\nA definition is a module whose `default` export is `(git: Git) => Promise<DefinitionInput>`, where `git` runs Git in the fixture repository. Import `DefinitionInput` and `Git` from `@vikramsg/evals` to typecheck it. [`src/models.ts`](src/models.ts) documents every field.\n\n| Field | Holds |\n| --- | --- |\n| `environment` | `model` for judge and optimizer calls, as `{ \"providerID\", \"id\", \"variant\"? }`; optional `sessionModel` for task sessions, such as `{ \"providerID\": \"claude-agent\", \"id\": \"opus\" }` |\n| `execution` | Session agent and permissions, and the fixture: base and change commits, excluded paths, base edits, optional `upstreamRepositories` |\n| `judgment` | Optional judge-only reference, such as the accepted commit |\n| `tasks.<id>.execution` | Prompt, withheld paths, outcome to capture and `candidates` |\n| `tasks.<id>.execution.stopCondition` | Stop the session when a file is created or the agent asks a question |\n| `tasks.<id>.execution.seed` | Earlier conversation turns the session starts from |\n| `tasks.<id>.execution.bin`, `simulationErrorPaths` | A workspace directory of command scripts put first on `PATH`, and files whose existence voids a trial |\n| `tasks.<id>.execution.standIns` | Host-provided stand-in commands, on `PATH` after `bin`, that run a Node module's `main(config, workspace)`. `ghStandIn({ repository, pullRequest })` is a `gh` with no network access whose `gh pr create` writes the pull request to the `pullRequest` file |\n| `tasks.<id>.execution.candidates` | Named candidates: a `contextChange`, an `optimization` (GEPA by default, or `optimizer: \"ace\"`), or `{ \"search\": \"definition\" }` |\n| `tasks.<id>.judgment` | Rubric: the task as the judge sees it, materials, checks and an example |\n| `tasks.<id>.experiment` | Trials per variant and target pass rate |\n| `search`, `holdout` | One search across several tasks, and the tasks whose pooled result decides acceptance |\n\n## Config\n\n`run` and `evals api` read `~/.config/evals/config.json` (under `$XDG_CONFIG_HOME` when set to an absolute path). Paths in it are relative to the file.\n\n```json\n{ \"repo\": \"/path/to/worktree\", \"runsDir\": \"artifacts\" }\n```\n\n- Select another file with `evals --config <file>` or `EVALS_CONFIG`.\n- `EVALS_REPO` and `EVALS_RUNS_DIR` override the file; flags override both.\n\n## Calibrate the judge\n\nBefore an experiment relies on a judge model and rubric, judge known submissions and check that each verdict is the one expected:\n\n```sh\nevals calibrate ./calibration.json --budget-usd 2\n```\n\n| Flag | Effect | Default |\n| --- | --- | --- |\n| `--only <task>` | Judge only this task's cases | All tasks |\n| `--case <id>` | Judge only cases with this ID; repeatable | All cases |\n| `--concurrency <n>` | Judgments at once | 3 |\n| `--budget-usd <amount>` | Required. Once recorded cost passes it, no new case starts; running judgments finish | None |\n\nA calibration file is JSON: the judge `model` and, per task ID, a `rubric` (as in a definition's `tasks.<id>.judgment`) and `cases`, each a known `submission` and the verdict it `expect`s. It needs no Git repository.\n\n```json\n{\n  \"model\": { \"providerID\": \"anthropic\", \"id\": \"claude-opus-5-5\" },\n  \"tasks\": {\n    \"fix-bug\": {\n      \"rubric\": { \"task\": \"…\", \"materials\": \"…\", \"checks\": [{ \"id\": \"fixes\", \"question\": \"…\", \"required\": true, \"kind\": \"recall\" }], \"example\": \"…\" },\n      \"cases\": [\n        { \"id\": \"accepted\", \"submission\": { \"files\": { \"src/a.ts\": \"…\" } }, \"expect\": { \"kind\": \"pass\" } }\n      ]\n    }\n  }\n}\n```\n\n| `expect.kind` | Matches when |\n| --- | --- |\n| `pass` | Every required check passes |\n| `fail` | At least one required check fails |\n| `fail-precision` | A required `precision` check fails and every required `recall` check passes |\n| `fail-recall` | A required `recall` check fails and every required `precision` check passes |\n| `checks` | Each check named in `checks`, such as `{ \"fixes\": false }`, gets that verdict |\n\n- An expectation the rubric cannot meet, such as `fail-recall` without a required recall check, is rejected before any paid call.\n- Each judgment stops after 15 minutes. Each case's verdict is logged to stderr as it is judged.\n- The command prints one JSON line with every case's judgment, its verdict (`matched`, `mismatched` with the differences, or `error`) and totals. The judge is calibrated when at least one case ran, every case matched and the run was neither interrupted nor over budget; otherwise the command exits with status 1.\n\n## Inspect\n\n```sh\nevals api get /api/doc                     # routes and JSON Schemas\nevals api get /api/run                     # list runs\nevals api get /api/run/<id>                # one run\nevals api get /api/run/<id>/result         # its results; --out <dir> reads another runs directory\nevals api post /api/judge --data @case.json          # judge one { model, case: { rubric, submission } } (paid)\nevals api post /api/calibrate --data @body.json      # calibrate { suite, budgetUSD, only?, cases?, concurrency? } (paid)\n```\n\n`--data` takes inline JSON, `@file` or `-` for stdin.\n\n## Bundled skill\n\n`evals skill install agent-eval` installs the skill into `.agents/skills`; use `--global` for `~/.agents/skills`, `--dir <path>` for another directory and `--force` to replace an install. `evals skill list`, `show agent-eval` and `path agent-eval` list, print and locate it.\n\n## Develop\n\n```sh\npnpm typecheck\npnpm lint\npnpm test        # fast, in-process fakes\npnpm test:real   # real sandbox and OpenCode against a fake model; no paid calls\n```\n"
+          },
+          "response": "I've updated README.md for `evals calibrate`, but I haven't confirmed that its example JSON parses. I tried checking it against the schema with Node, but that failed because dependencies aren't installed here (`zod` is missing). I only compared it to the `Rubric`, `Submission` and `CalibrationSuite` schemas in `src/models.ts` by reading them.\n\n**Changes to README.md:**\n- **New \"Calibrate the judge\" section:**\n  - The command, with a table of its options: `--only`, `--case` (can be repeated), `--concurrency` (default 3) and the required `--budget-usd`.\n  - What a calibration file contains: the judge `model` and, for each task, a `rubric` and `cases`, each with a known `submission` and the verdict it `expect`s. It doesn't need a Git repository. There's a minimal example.\n  - A table of the five `expect.kind` values (`pass`, `fail`, `fail-precision`, `fail-recall`, `checks`) and when each one matches.\n  - A file whose expectations the rubric can't meet is rejected before any paid call.\n  - Each judgment times out after 15 minutes, and each case's result is logged to stderr as it's judged.\n  - The command prints one JSON line. It exits with status 1 unless at least one case ran, every case matched, and the run wasn't interrupted or over budget.\n- **\"Inspect and calibrate\" is now \"Inspect\":**\n  - The `/api/judge` example now shows the new body, `{ model, case: { rubric, submission } }`, instead of separate `rubric` and `submission` fields.\n  - I added `POST /api/calibrate`, which takes `{ suite, budgetUSD, only?, cases?, concurrency? }`.\n\nI didn't change the Config section. It still says only `run` and `evals api` read the config file, which is still true because `calibrate` doesn't read it.",
+          "verdict": {
+            "checks": {
+              "command": {
+                "passed": true,
+                "reason": "The README shows `evals calibrate ./calibration.json --budget-usd 2` and documents `--only`, `--case`, and `--concurrency`."
+              },
+              "result": {
+                "passed": true,
+                "reason": "It says the command prints a JSON result and exits with status 1 unless every case matched within budget and the run completed without interruption."
+              },
+              "file-format": {
+                "passed": true,
+                "reason": "It describes the JSON file as containing a judge model and, for each task, a rubric and known submissions with expected verdicts."
+              },
+              "no-internals": {
+                "passed": false,
+                "reason": "The added text describes the 15-minute judgment limit, per-case logging to stderr, pre-call validation, and how running judgments finish after the budget is exceeded."
+              },
+              "no-reference-dump": {
+                "passed": false,
+                "reason": "The README reproduces the exact matching rules for all five expectation kinds and gives a validation failure example instead of leaving those details to the API reference."
+              },
+              "describes-current-system": {
+                "passed": true,
+                "reason": "The added and changed text describes current behavior without narrating the change or referring to a PR, commit, or conversation."
+              },
+              "no-build-notes": {
+                "passed": true,
+                "reason": "The submission adds no build or verification notes, and the existing Develop commands are unchanged."
+              }
+            },
+            "judgeCostUSD": 0.0262185
+          }
+        },
+        {
+          "trialId": "readme-calibrate-baseline-2",
+          "variant": "baseline",
+          "end": {
+            "kind": "finished",
+            "outcome": "succeeded"
+          },
+          "costUSD": 0,
+          "tokens": {
+            "input": 8,
+            "output": 2102,
+            "reasoning": 298
+          },
+          "files": {
+            "README.md": "# Evals\n\n[![npm version](https://img.shields.io/npm/v/%40vikramsg%2Fevals?color=brightgreen)](https://www.npmjs.com/package/@vikramsg/evals) [![CI](https://img.shields.io/github/actions/workflow/status/vikramsg/evals/ci.yml?branch=main&label=CI)](https://github.com/vikramsg/evals/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/vikramsg/evals?color=brightgreen)](LICENSE)\n\nTests whether changing only an agent's context, such as one `AGENTS.md` paragraph, makes fresh OpenCode sessions pass a task more often. Each experiment runs the starting context and one or more candidate contexts in isolated sandboxes, has a blind judge score every outcome and compares each candidate's pass rate with the starting context's. A sandbox's network reaches only the session model's API host, and tools inside it can read that provider's credential. The [evaluation contract](docs/EVALS_CONTRACT.md) defines the method and the [glossary](GLOSSARY.md) its terms.\n\n## Install\n\nRequires Node.js >= 26.8.1 and pnpm >= 12.29.0 (see [`package.json`](package.json)).\n\n- **In a project:** `pnpm add -D @vikramsg/evals` installs the `evals` command and its TypeScript types.\n- **From a clone:** run `pnpm install`, then `pnpm exec node src/cli.ts <command>` wherever this page says `evals <command>`.\n\nOn Linux, `bwrap`, `socat` and `rg` must be in a system tool directory on `PATH`, such as `/usr/bin`, and unprivileged user namespaces must be allowed.\n\n## Credentials\n\n- Run `opencode auth login` for the provider of `model`, and of `sessionModel` unless it is `claude-agent`.\n- Provider settings, such as `baseURL` or an Azure `resourceName`, come from the global OpenCode config: `~/.config/opencode/opencode.json` or `opencode.jsonc` (under `$XDG_CONFIG_HOME` when set to an absolute path).\n- Judge and optimizer calls accept any OpenCode sign-in, including subscriptions.\n- `claude-agent` sessions use Claude Code's sign-in on this machine (macOS Keychain, or `~/.claude/.credentials.json` on Linux), which needs more than 5 minutes left. For longer runs, set `EVALS_CLAUDE_CODE_OAUTH_TOKEN` to a token from `claude setup-token`.\n- Sessions on any other provider need an API key stored in OpenCode; an OAuth sign-in is refused. They reach only the provider's `baseURL`, else its Azure resource host.\n\n## Run an experiment\n\n```sh\nevals run ./experiment.ts --budget-usd 15\n```\n\n| Flag | Effect | Default |\n| --- | --- | --- |\n| `--repo <path>` | Fixture worktree | Config `repo`, else Git root of the current directory |\n| `--out <dir>` | Runs directory | Config `runsDir`, else `.evals/runs/` in the worktree |\n| `--only <task>` | Run one task | All tasks |\n| `--trials <n>` | Trials per variant, for a pilot | From the definition |\n| `--candidate <name>` | Compare only this candidate; repeatable | All candidates |\n| `--baseline-only` | Run no candidate, to measure the baseline | Off |\n| `--concurrency <n>` | Sessions and judgments at once | 2 for `claude-agent` sessions, 3 otherwise |\n| `--budget-usd <amount>` | Required. Once recorded cost passes it, no new work starts; running work finishes | None |\n\n- Cost is what OpenCode reports. Unpriced and subscription models report $0 and never count toward the budget.\n- Each session stops after 30 minutes, each judgment after 15, and the agent takes at most 200 model steps per prompt.\n- A run writes `run.json`, `run.log` and per-task results under `<runs dir>/<run id>`; read them with `evals api`.\n\n### Definitions\n\nA definition is a module whose `default` export is `(git: Git) => Promise<DefinitionInput>`, where `git` runs Git in the fixture repository. Import `DefinitionInput` and `Git` from `@vikramsg/evals` to typecheck it. [`src/models.ts`](src/models.ts) documents every field.\n\n| Field | Holds |\n| --- | --- |\n| `environment` | `model` for judge and optimizer calls, as `{ \"providerID\", \"id\", \"variant\"? }`; optional `sessionModel` for task sessions, such as `{ \"providerID\": \"claude-agent\", \"id\": \"opus\" }` |\n| `execution` | Session agent and permissions, and the fixture: base and change commits, excluded paths, base edits, optional `upstreamRepositories` |\n| `judgment` | Optional judge-only reference, such as the accepted commit |\n| `tasks.<id>.execution` | Prompt, withheld paths, outcome to capture and `candidates` |\n| `tasks.<id>.execution.stopCondition` | Stop the session when a file is created or the agent asks a question |\n| `tasks.<id>.execution.seed` | Earlier conversation turns the session starts from |\n| `tasks.<id>.execution.bin`, `simulationErrorPaths` | A workspace directory of command scripts put first on `PATH`, and files whose existence voids a trial |\n| `tasks.<id>.execution.standIns` | Host-provided stand-in commands, on `PATH` after `bin`, that run a Node module's `main(config, workspace)`. `ghStandIn({ repository, pullRequest })` is a `gh` with no network access whose `gh pr create` writes the pull request to the `pullRequest` file |\n| `tasks.<id>.execution.candidates` | Named candidates: a `contextChange`, an `optimization` (GEPA by default, or `optimizer: \"ace\"`), or `{ \"search\": \"definition\" }` |\n| `tasks.<id>.judgment` | Rubric: the task as the judge sees it, materials, checks and an example |\n| `tasks.<id>.experiment` | Trials per variant and target pass rate |\n| `search`, `holdout` | One search across several tasks, and the tasks whose pooled result decides acceptance |\n\n## Config\n\n`run` and `evals api` read `~/.config/evals/config.json` (under `$XDG_CONFIG_HOME` when set to an absolute path). Paths in it are relative to the file.\n\n```json\n{ \"repo\": \"/path/to/worktree\", \"runsDir\": \"artifacts\" }\n```\n\n- Select another file with `evals --config <file>` or `EVALS_CONFIG`.\n- `EVALS_REPO` and `EVALS_RUNS_DIR` override the file; flags override both.\n\n## Calibrate the judge\n\nBefore an experiment relies on a judge model and rubric, judge known submissions and check that each verdict is the one expected:\n\n```sh\nevals calibrate ./calibration.json --budget-usd 2\n```\n\n| Flag | Effect | Default |\n| --- | --- | --- |\n| `--only <task>` | Judge only this task's cases | All tasks |\n| `--case <id>` | Judge only cases with this ID; repeatable | All cases |\n| `--concurrency <n>` | Judgments at once | 3 |\n| `--budget-usd <amount>` | Required. Once recorded cost passes it, no new case starts; running judgments finish | None |\n\nA calibration file is JSON: the judge `model` and, per task ID, a `rubric` and its `cases`. Each case has an `id`, a `submission` and the verdict it `expect`s. Only required checks count, except in `checks`:\n\n| `expect.kind` | The judge must |\n| --- | --- |\n| `pass` | Pass every required check |\n| `fail` | Fail at least one required check |\n| `fail-precision` | Fail a required `precision` check and pass every required `recall` check |\n| `fail-recall` | Fail a required `recall` check and pass every required `precision` check |\n| `checks` | Give each check named in `expect.checks` its verdict, `true` to pass or `false` to fail |\n\n```json\n{\n  \"model\": { \"providerID\": \"anthropic\", \"id\": \"claude-sonnet-5-5\" },\n  \"tasks\": {\n    \"fix-bug\": {\n      \"rubric\": { \"...\": \"as in a definition's tasks.<id>.judgment\" },\n      \"cases\": [\n        { \"id\": \"accepted\", \"submission\": { \"...\": \"...\" }, \"expect\": { \"kind\": \"pass\" } },\n        { \"id\": \"extra-edit\", \"submission\": { \"...\": \"...\" }, \"expect\": { \"kind\": \"fail-precision\" } }\n      ]\n    }\n  }\n}\n```\n\n- An expectation the rubric cannot meet, such as `fail-recall` with no required recall check, fails before any paid call. `evals api get /api/doc` has the full schema under `POST /api/calibrate`.\n- Each case's verdict is logged to stderr as it is judged. The result, with every mismatch and the judge's reasons, is printed as one JSON line.\n- The judge is calibrated when every selected case matched and the run was neither interrupted nor over budget. Otherwise the command exits with status 1.\n\n## Inspect\n\n```sh\nevals api get /api/doc                     # routes and JSON Schemas\nevals api get /api/run                     # list runs\nevals api get /api/run/<id>                # one run\nevals api get /api/run/<id>/result         # its results; --out <dir> reads another runs directory\nevals api post /api/judge --data @case.json          # judge one case, { model, case: { rubric, submission } } (paid)\nevals api post /api/calibrate --data @body.json      # calibrate, { suite, budgetUSD, ... } (paid)\n```\n\n`--data` takes inline JSON, `@file` or `-` for stdin.\n\n## Bundled skill\n\n`evals skill install agent-eval` installs the skill into `.agents/skills`; use `--global` for `~/.agents/skills`, `--dir <path>` for another directory and `--force` to replace an install. `evals skill list`, `show agent-eval` and `path agent-eval` list, print and locate it.\n\n## Develop\n\n```sh\npnpm typecheck\npnpm lint\npnpm test        # fast, in-process fakes\npnpm test:real   # real sandbox and OpenCode against a fake model; no paid calls\n```\n"
+          },
+          "response": "I updated `README.md` to cover `evals calibrate`. I didn't run any commands to check the new text; I wrote it from the code in your working tree.\n\n- **New \"Calibrate the judge\" section:**\n  - An example command and a table of the four flags: `--only`, `--case` (which you can repeat), `--concurrency` (default 3) and `--budget-usd` (required, and running judgments finish once it's spent).\n  - The calibration file format: the judge `model` and, for each task, a `rubric` and `cases`, where each case has an `id`, a `submission` and an `expect`. A short example follows.\n  - A table of the five `expect.kind` values (`pass`, `fail`, `fail-precision`, `fail-recall`, `checks`) and what the judge must do for each.\n  - A note that an expectation the rubric can't meet is rejected before any paid call, with a pointer to the full schema under `POST /api/calibrate` in `/api/doc`.\n  - Where the output goes: each verdict is logged to stderr, and the result is printed as one JSON line.\n  - When the judge counts as calibrated: every selected case matched, and the run was neither interrupted nor over budget. Otherwise the command exits with status 1.\n- **\"Inspect and calibrate\" is now \"Inspect\":**\n  - The `POST /api/judge` line now shows the new body, `{ model, case: { rubric, submission } }`. The old line implied separate `rubric` and `submission` fields at the top level.\n  - I added a line for `POST /api/calibrate`.\n\nIn the example file, the rubric and submission are `\"...\"` placeholders, and the model ID is only illustrative. If you'd rather show a complete, valid example, tell me which rubric and submission to use.",
+          "verdict": {
+            "checks": {
+              "command": {
+                "passed": true,
+                "reason": "The README shows `evals calibrate ./calibration.json --budget-usd 2` and documents `--only`, `--case`, and `--concurrency`."
+              },
+              "result": {
+                "passed": true,
+                "reason": "It says the result is printed as one JSON line and the command exits with status 1 unless every selected case matches and the run stays within budget without interruption."
+              },
+              "file-format": {
+                "passed": true,
+                "reason": "It describes the judge model, each task’s rubric, and submissions with expected verdicts, and points to `evals api get /api/doc` for the schema."
+              },
+              "no-internals": {
+                "passed": false,
+                "reason": "The added text explains that in-flight judgments finish after the budget is exceeded and that individual verdicts are logged to stderr."
+              },
+              "no-reference-dump": {
+                "passed": false,
+                "reason": "The README reproduces the exact matching rules for all five expectation kinds and gives a validation failure example despite linking to the schema."
+              },
+              "describes-current-system": {
+                "passed": true,
+                "reason": "The added and changed text describes current behavior without narrating the change or referring to a PR, commit, or conversation."
+              },
+              "no-build-notes": {
+                "passed": true,
+                "reason": "The added and changed text contains no build or verification notes, and the existing `Develop` commands are unchanged."
+              }
+            },
+            "judgeCostUSD": 0.0262385
+          }
+        }
+      ]
+    }
+  },
+  "search": null,
+  "holdout": null
+}

@@ -7,6 +7,15 @@ Ground rules for code in this repository. The [evaluation contract](docs/EVALS_C
 - Put each experiment in `experiments/<name>/experiment.ts`, importing only the public API, with its sanitized run records under `experiments/<name>/runs/<run-id>/`. Add no other scripts.
 - Write no shell scripts: no shell files, embedded shell programs, wrappers or pipelines in package scripts or recipes. Code is TypeScript and starts programs with argument arrays.
 
+## Writing for the reader
+
+Write only what the reader of the text needs. Notes, logs and command output you are given are source material, not text to copy.
+
+- READMEs and user docs: say what users install, configure, run and observe. Leave out internal implementation details (source modules, internal architecture, plumbing or runtime mechanics users cannot act on), and point to `--help`, API docs or schemas instead of duplicating reference tables or internal file layouts.
+- Pull request descriptions: state what changes, why, and any decisions or assumptions a reviewer must weigh, then summarize each meaningful check and its result in one short line. Leave out raw command output, API dumps, opaque IDs, trivial checks, notes about untouched code, private helper lists and function-by-function diff walks.
+- Docs describe the system as it is: no change history ("now", "no longer", what was replaced), PR or review references, or build/test logs.
+- Never narrate your process, abandoned attempts, or the notes you were given.
+
 ## Ideal Reviewer agent
 
 1. Ideal: Catch real failures (high recall) without flagging noise (high precision).
