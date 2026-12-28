@@ -187,6 +187,20 @@ test("a session OpenCode reports as failed runs once more, both sessions' costs 
   expect((await work.record()).totals.spentUSD).toBe(0.75);
 });
 
+/** Scores the starting context on one study trial and reports that score's cost as the search's, as the optimizer does. */
+const scoreStarting: RunEffects["optimize"] = async (_optimization, _search, _contexts, deps) => {
+  const score = await deps.evaluate(null, [{ task: "study", slot: 0 }]);
+  return { ...optimized(null), cost: { searchUSD: score.costUSD, optimizerUSD: 0, trials: 1, optimizerCalls: 0 } };
+};
+
+test("a retried search trial's search cost includes its failed session, as the run's spending does", async () => {
+  const searcher = { ...task, execution: { ...task.execution, candidates: { local: { optimization } } } };
+  const work = await fakeRun("retry-search", definition({ study: searcher }), scoreStarting, (_request, _signal, count) => (count === 1 ? overloaded(0.25) : 0.5));
+  await work.start();
+  expect(work.seen.signals).toHaveLength(2);
+  expect((await work.record()).totals).toMatchObject({ spentUSD: 0.75, searches: { "study/local": { searchUSD: 0.75 } } });
+});
+
 test("a failed session whose own cost spends the budget does not run again, and its cost is spent once", async () => {
   const work = await fakeRun("retry-budget", definition({ study: task }), noChange, () => overloaded(2));
   await work.start({ concurrency: 1, candidates: { kind: "baseline-only" } });

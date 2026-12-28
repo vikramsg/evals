@@ -4,6 +4,7 @@
  * decision. Also runs one context's search trials for an optimization, judged the same way. Judgments are handed to
  * `freeze` before any judgment is matched to its trial.
  */
+import { outcomeCostUSD } from "./execution.ts";
 import { judgmentCostUSD, passes, requiredCheckScore } from "./judgment.ts";
 import { mapConcurrently } from "./orchestration.ts";
 import type { CandidateResult, CheckSummary, ContextScore, ExperimentResult, HoldoutResult, Judgment, Outcome, Rubric, Task, Trial, TrialFeedback, Variant, VariantSummary } from "./models.ts";
@@ -180,7 +181,7 @@ export async function runExperiment(
 function scoreProposal(rubric: Rubric, outcomes: ReadonlyArray<Outcome>, judged: Judged): ContextScore {
   const byTrial = new Map(judged.judgments.map((judgment) => [judged.assignment[judgment.blindId], judgment]));
   const costUSD =
-    outcomes.reduce((sum, outcome) => sum + (outcome.kind === "captured" ? outcome.session.costUSD : (outcome.costUSD ?? 0)), 0) +
+    outcomes.reduce((sum, outcome) => sum + outcomeCostUSD(outcome), 0) +
     judged.judgments.reduce((sum, judgment) => sum + judgmentCostUSD(judgment), 0);
   const errors: Array<string> = [];
   const feedback: Array<TrialFeedback> = [];

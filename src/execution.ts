@@ -27,6 +27,9 @@ async function captureOutcome(
   return containsCredential(outcome) || containsCredential(JSON.stringify(outcome)) ? credentialError : outcome;
 }
 
+/** What a trial's sessions cost: a captured session's cost, or an error's cost, if it has one. */
+export const outcomeCostUSD = (outcome: Outcome) => (outcome.kind === "captured" ? outcome.session.costUSD : (outcome.costUSD ?? 0));
+
 /**
  * One trial's outcome, and whether it is a session OpenCode reported as failed, which a fresh session may not repeat.
  * A harness failure or an outcome that cannot be judged is not.

@@ -7,7 +7,7 @@ import { pino } from "pino";
 import type { DestinationStream, Logger } from "pino";
 import { z } from "zod";
 import { writeRun } from "./artifacts.ts";
-import { runTrial } from "./execution.ts";
+import { outcomeCostUSD, runTrial } from "./execution.ts";
 import { optimizeContext } from "./optimize/index.ts";
 import { notCompared, poolHoldout, runExperiment } from "./experiment.ts";
 import type { BlindOutcome, ExperimentSteps } from "./experiment.ts";
@@ -229,7 +229,8 @@ function trialAttempt(run: RunContext, task: SearchTask, planOf: (trial: Trial) 
       ...(upstream && { upstream }),
       timeoutMs: run.harness.sessionTimeoutMinutes * 60_000,
     };
-    const attempt = await retry(async () => {
+    let retriedCostUSD = 0;
+    const { outcome } = await retry(async () => {
       const ended = await runTrial(run.host, run.git, trial, job, run.signal);
       // Spent as each attempt ends, so a failed session's cost counts before the budget admits another.
       run.budget.spend(outcomeCostUSD(ended.outcome));
@@ -238,13 +239,20 @@ function trialAttempt(run: RunContext, task: SearchTask, planOf: (trial: Trial) 
       // Long runs meet transient upstream API and rate-limit failures that fail fresh sessions and clear seconds later.
       attempts: 2,
       shouldRetry: ({ retryable }) => retryable && run.budget.admit(),
-      onRetry: ({ outcome }) => run.log.info({ trialId: trial.id, ...(outcome.kind === "error" && { error: outcome.error }), costUSD: outcomeCostUSD(outcome) }, "trial retrying"),
+      onRetry: ({ outcome }) => {
+        retriedCostUSD += outcomeCostUSD(outcome);
+        run.log.info({ trialId: trial.id, ...(outcome.kind === "error" && { error: outcome.error }), costUSD: outcomeCostUSD(outcome) }, "trial retrying");
+      },
     });
-    return attempt.outcome;
+    // The trial's outcome costs all its sessions, as a search's cost sums its trials' outcomes; each was already spent.
+    if (retriedCostUSD === 0) {
+      return outcome;
+    }
+    return outcome.kind === "captured"
+      ? { ...outcome, session: { ...outcome.session, costUSD: outcome.session.costUSD + retriedCostUSD } }
+      : { ...outcome, costUSD: (outcome.costUSD ?? 0) + retriedCostUSD };
   };
 }
-
-const outcomeCostUSD = (outcome: Outcome) => (outcome.kind === "captured" ? outcome.session.costUSD : (outcome.costUSD ?? 0));
 
 /** Logs how a trial ended; its sessions' costs were spent as they ended. */
 function recordTrial(run: RunContext, outcome: Outcome): void {

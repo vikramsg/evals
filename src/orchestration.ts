@@ -59,17 +59,17 @@ export async function mapConcurrently<T, R>(items: ReadonlyArray<T>, concurrency
 
 /**
  * Runs `work` up to `attempts` times, running it again while `shouldRetry` holds for its result, and returns the last
- * result. `onRetry` sees each result that is retried, with its 1-based attempt number.
+ * result. `onRetry` sees each result that is retried.
  */
 export async function retry<T>(
   work: () => Promise<T>,
-  options: { attempts: number; shouldRetry: (result: T) => boolean; onRetry?: (result: T, attempt: number) => void },
+  options: { attempts: number; shouldRetry: (result: T) => boolean; onRetry?: (result: T) => void },
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     const result = await work();
     if (attempt >= options.attempts || !options.shouldRetry(result)) {
       return result;
     }
-    options.onRetry?.(result, attempt);
+    options.onRetry?.(result);
   }
 }
