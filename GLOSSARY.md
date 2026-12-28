@@ -7,7 +7,7 @@ Terms used across `evals/`. Each names one thing; the code's data models use the
 | Task | One prompt, context change, rubric and target in an experiment definition, keyed by its ID. Each task has its own experiment. |
 | Environment | What every session and model call of a run shares: the runtime, the judge model, the session model and the sandbox. |
 | Execution | Running one trial: building its fixture, running the session and capturing the outcome. |
-| Case | What a judge scores: a rubric and a submission, the part of an outcome the judge sees. A trial's captured outcome, a calibration entry and a `POST /api/judge` request each become one case. |
+| Case | What a judge scores: a rubric and a submission, the part of an outcome the judge sees. |
 | Judgment | Scoring one case blind. A judgment passes when every required check passes. |
 | Calibration | Judging known submissions, each with the verdict it expects, to check that a judge model and rubric decide as intended before an experiment relies on them. The judge is calibrated when every judgment matches its expected verdict. |
 | Experiment | Scheduling a task's trials and judgments, comparing each candidate's pass rate with the baseline's and deciding whether each candidate is accepted. |
@@ -21,7 +21,7 @@ Terms used across `evals/`. Each names one thing; the code's data models use the
 | Session model | The OpenCode model and variant every task session runs on: the judge model unless the definition names a `sessionModel`, such as a Claude model on a Claude subscription. |
 | Sandbox environment | What exists for one session: a fresh workspace, home and state directory, and the runtime that starts OpenCode. |
 | Sandbox policy | What a session may do: which paths it may read and write, and which hosts it may reach. |
-| Judge model | The model that scores one outcome against the rubric, in a fresh model call that never sees the variant. |
+| Judge model | The model that scores one case blind, in a fresh model call that never sees the variant. |
 | Metric | A number computed from judgments, such as a variant's pass rate. |
 | Trial | One fresh session of one variant, from fixture to outcome. |
 | Optimization | A search for a context change. Fractional search scores select a proposal; a fresh experiment compares its pass rate with the baseline's. |

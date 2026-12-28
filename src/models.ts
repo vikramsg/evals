@@ -129,7 +129,8 @@ export type OutcomeSpec = z.infer<typeof OutcomeSpec>;
 /**
  * One check the judge answers yes or no. Only `required` checks decide a pass; the others are reported. `kind` says
  * whether the check guards precision (the outcome says nothing wrong or unneeded) or recall (it covers what it must).
- * It is recorded in `run.json` for reading results and decides nothing; the judge never sees it.
+ * The judge never sees it. In an experiment it is recorded in `run.json` for reading results and decides nothing; in
+ * calibration it decides the `fail-precision` and `fail-recall` expectations.
  */
 export const RubricCheck = z.object({ id: z.string(), question: z.string(), required: z.boolean(), kind: z.enum(["precision", "recall"]).optional() });
 
@@ -587,8 +588,9 @@ function unmeetableExpectation(rubric: Rubric, expect: CalibrationExpectation): 
   const requires = (kind: "precision" | "recall") => rubric.checks.some((check) => check.required && check.kind === kind);
   switch (expect.kind) {
     case "pass":
-    case "fail":
       return undefined;
+    case "fail":
+      return rubric.checks.some((check) => check.required) ? undefined : "`fail` needs a required check in the rubric";
     case "fail-precision":
       return requires("precision") ? undefined : "`fail-precision` needs a required precision check in the rubric";
     case "fail-recall":

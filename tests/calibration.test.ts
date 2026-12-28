@@ -80,6 +80,7 @@ describe("CalibrationSuite", () => {
 
   test.each([
     { name: "a repeated case ID", input: withCases([{ id: "a", submission: note("x"), expect: { kind: "pass" } }, { id: "a", submission: note("y"), expect: { kind: "fail" } }]), message: /case ID a is used more than once/ },
+    { name: "fail on a rubric with only reported checks", input: withCases([{ id: "a", submission: note("x"), expect: { kind: "fail" } }], rubric.checks.map((check) => ({ ...check, required: false }))), message: /`fail` needs a required check/ },
     { name: "fail-precision without a required precision check", input: withCases([{ id: "a", submission: note("x"), expect: { kind: "fail-precision" } }], requiredOf("precision")), message: /needs a required precision check/ },
     { name: "fail-recall without a required recall check", input: withCases([{ id: "a", submission: note("x"), expect: { kind: "fail-recall" } }], requiredOf("recall")), message: /needs a required recall check/ },
     { name: "an expected check the rubric does not have", input: withCases([{ id: "a", submission: note("x"), expect: { kind: "checks", checks: { accurate: true, tone: false } } }]), message: /no check tone/ },
@@ -181,10 +182,10 @@ describe("loadCalibrationSuite", () => {
 });
 
 describe("runCalibration", () => {
-  test("judges every selected case, compares it with its expectation and logs each verdict", async () => {
+  test("judges every case, compares it with its expectation and logs each verdict", async () => {
     const judge = fakeJudge();
     const log = progress();
-    const result = await runCalibration(suite, limits({ only: "notes" }), judge.caller, { progress: log.stream });
+    const result = await runCalibration(model, expandCases(suite, { only: "notes" }), limits(), judge.caller, { progress: log.stream });
     expect(result).toMatchObject({ model, calibrated: true, totals: { cases: 3, matched: 3, stopped: false, overBudget: false } });
     expect(result.totals.spentUSD).toBeCloseTo(0.003);
     expect(result.results.map(({ caseId, verdict }) => [caseId, verdict.kind])).toEqual([["good", "matched"], ["imprecise", "matched"], ["incomplete", "matched"]]);
@@ -193,14 +194,14 @@ describe("runCalibration", () => {
 
   test("runs at most `concurrency` judgments at once", async () => {
     const judge = fakeJudge(0, () => new Promise<void>((resolve) => { setImmediate(resolve); }));
-    await runCalibration(suite, limits({ concurrency: 2 }), judge.caller, { progress: progress().stream });
+    await runCalibration(model, expandCases(suite, {}), limits({ concurrency: 2 }), judge.caller, { progress: progress().stream });
     expect(judge.prompts).toHaveLength(4);
     expect(judge.maxRunning()).toBe(2);
   });
 
   test("once the recorded cost passes the budget, no new case is judged", async () => {
     const judge = fakeJudge(0.003);
-    const result = await runCalibration(suite, limits({ budgetUSD: 0.004, concurrency: 1 }), judge.caller, { progress: progress().stream });
+    const result = await runCalibration(model, expandCases(suite, {}), limits({ budgetUSD: 0.004, concurrency: 1 }), judge.caller, { progress: progress().stream });
     expect(judge.prompts).toHaveLength(2);
     expect(result.results.map(({ verdict }) => verdict.kind)).toEqual(["matched", "matched", "error", "error"]);
     expect(result).toMatchObject({ calibrated: false, totals: { errors: 2, overBudget: true } });
@@ -210,7 +211,7 @@ describe("runCalibration", () => {
     const judge = fakeJudge();
     const stop = new AbortController();
     stop.abort();
-    const result = await runCalibration(suite, limits({ signal: stop.signal }), judge.caller, { progress: progress().stream });
+    const result = await runCalibration(model, expandCases(suite, {}), limits({ signal: stop.signal }), judge.caller, { progress: progress().stream });
     expect(judge.prompts).toEqual([]);
     expect(result).toMatchObject({ calibrated: false, totals: { errors: 4, stopped: true, spentUSD: 0 } });
   });
@@ -259,15 +260,41 @@ describe("calibrate", () => {
     expect(run.removed).toEqual([true]);
   });
 
-  test("an interrupt stops admitting cases, and the host is still released", async () => {
+  test("an interrupt cancels the running judgment, starts no new case, and the host is still released", async () => {
     const run = calibrationEffects();
+    const answered = fakeJudge();
+    let calls = 0;
+    // The first case is answered; the second is interrupted while it runs and waits for its call to be aborted.
     const host = hosts(async (prompt, signal) => {
+      calls += 1;
+      if (calls === 1) {
+        return answered.caller(prompt, signal);
+      }
+      const aborted = new Promise<never>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new Error("cancelled call")), { once: true });
+      });
       run.interrupts[0]?.();
-      return (await fakeJudge().caller(prompt, signal));
+      return aborted;
     });
     const result = await calibrate({ file: "/calibration.json", budgetUSD: 1, concurrency: 1 }, host.open, () => {}, run.value);
-    expect(result).toMatchObject({ calibrated: false, totals: { matched: 1, errors: 3, stopped: true } });
+    expect(calls).toBe(2);
+    expect(result.results.map(({ verdict }) => verdict)).toEqual([
+      { kind: "matched" },
+      { kind: "error", error: "cancelled call" },
+      { kind: "error", error: expect.stringMatching(/^not started/) },
+      { kind: "error", error: expect.stringMatching(/^not started/) },
+    ]);
+    expect(result.totals.stopped).toBe(true);
     expect(host.released()).toBe(1);
+  });
+
+  test.each([
+    { name: "an unknown task", selection: { only: "missing" }, message: /no task with id missing/ },
+    { name: "an unknown case", selection: { cases: ["missing"] }, message: /no case missing/ },
+  ])("$name fails before opening a host", async ({ selection, message }) => {
+    const host = hosts(fakeJudge().caller);
+    await expect(calibrate({ file: "/calibration.json", budgetUSD: 1, ...selection }, host.open, () => {}, calibrationEffects().value)).rejects.toThrow(message);
+    expect(host.opened).toEqual([]);
   });
 
   test("an invalid calibration file fails before opening a host", async () => {

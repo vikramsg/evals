@@ -135,26 +135,30 @@ export async function loadCalibrationSuite(file: string, read: (path: string) =>
 }
 
 /** What one calibration run is limited by: the selection's budget and concurrency, and a signal that stops it. */
-export type CalibrationLimits = Omit<CalibrationSelection, "file"> & { signal: AbortSignal };
+export type CalibrationLimits = Pick<CalibrationSelection, "budgetUSD" | "concurrency"> & { signal: AbortSignal };
 
 /**
- * Judges the selected cases of `suite` with `judge`, at most `limits.concurrency` at a time (default 3), and compares
- * each judgment with its case's expectation. Each judgment gets 15 minutes. Once the recorded cost passes the budget or
- * `limits.signal` aborts, cases not yet started become `error` results; judgments already running finish. Logs each
- * case's verdict to `effects.progress`.
+ * Judges `cases` with `judge`, the judge model `model`, at most `limits.concurrency` at a time (default 3), and
+ * compares each judgment with its case's expectation. Each judgment gets 15 minutes. Logs each case's verdict to
+ * `effects.progress`.
+ *
+ * - Once the recorded cost passes `limits.budgetUSD`, no new case starts and judgments already running finish.
+ * - When `limits.signal` aborts, no new case starts and judgments already running are cancelled.
+ *
+ * Either way, every case without a scored judgment is an `error` result.
  */
 export async function runCalibration(
-  suite: CalibrationSuite,
+  model: Model,
+  cases: ReadonlyArray<CalibrationCase>,
   limits: CalibrationLimits,
   judge: ModelCaller,
   effects: { progress: DestinationStream },
 ): Promise<CalibrationResult> {
-  const cases = expandCases(suite, limits);
   const log = pino({}, effects.progress);
   const budget = trackBudget(limits.budgetUSD, limits.signal);
   // The same limit a run gives each judgment.
   const timeoutMs = 15 * 60_000;
-  log.info({ model: suite.model, cases: cases.length }, "calibration started");
+  log.info({ model, cases: cases.length }, "calibration started");
   const results = await mapConcurrently(cases, limits.concurrency ?? 3, async (item): Promise<CalibrationCaseResult> => {
     const judgment = await judgeCaseUnderBudget(judge, newBlindId(), item.case, { timeoutMs, signal: limits.signal, budget });
     const verdict = evaluateExpectation(item.case.rubric, item.expect, judgment);
@@ -162,7 +166,7 @@ export async function runCalibration(
     log.info({ taskId: item.taskId, caseId: item.id, verdict, costUSD }, "case judged");
     return { taskId: item.taskId, caseId: item.id, expect: item.expect, verdict, judgment, costUSD };
   });
-  return summarizeCalibration(suite.model, results, limits.budgetUSD, budget.spent(), limits.signal.aborted);
+  return summarizeCalibration(model, results, limits.budgetUSD, budget.spent(), limits.signal.aborted);
 }
 
 export type CalibrationEffects = {
@@ -185,8 +189,9 @@ function processCalibrationEffects(): CalibrationEffects {
 
 /**
  * Loads the calibration file `options.file`, judges its selected cases through one model host opened for the file's
- * model, prints the {@link CalibrationResult} as one JSON line and returns it. An interrupt stops admitting cases. The
- * host is released after every judgment ends, whether the run succeeded, failed or was interrupted.
+ * model, prints the {@link CalibrationResult} as one JSON line and returns it. An invalid file or selection fails
+ * before the host opens. An interrupt cancels running judgments and starts no new case. The host is released after
+ * every judgment ends, whether the run succeeded, failed or was interrupted.
  */
 export async function calibrate(
   options: CalibrationSelection,
@@ -195,11 +200,12 @@ export async function calibrate(
   effects: CalibrationEffects = processCalibrationEffects(),
 ): Promise<CalibrationResult> {
   const suite = await loadCalibrationSuite(options.file, effects.read);
+  const cases = expandCases(suite, options);
   await using resources = new AsyncDisposableStack();
   const access = resources.use(await openModelCaller(suite.model));
   const stop = new AbortController();
   resources.defer(effects.onInterrupt(() => stop.abort()));
-  const result = await runCalibration(suite, { ...options, signal: stop.signal }, access.call, effects);
+  const result = await runCalibration(suite.model, cases, { budgetUSD: options.budgetUSD, concurrency: options.concurrency, signal: stop.signal }, access.call, effects);
   print(JSON.stringify(result));
   return result;
 }

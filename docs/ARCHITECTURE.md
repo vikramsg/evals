@@ -6,20 +6,18 @@ How the commands that call a judge model share one judging path. The data models
 
 A case is a rubric and a submission. Every judge call scores one case and returns one `Judgment`. Each command builds its cases from its own input:
 
-```
- POST /api/judge             evals run                        evals calibrate
- ───────────────             ─────────                        ───────────────
- JudgeBody                   Trial ──▶ Outcome (captured)     calibration.json
- { model, case, ... }        + the task's rubric              CalibrationSuite
-                             caseOf(rubric, spec, outcome)    ──▶ CalibrationCase { taskId, id, case, expect }
-        │                            │                                │
-        │ case                       │                                │ case
-        └────────────────────────────┼────────────────────────────────┘
-                                     ▼
-                        Case { rubric, submission }
-                                     │
-                                     ▼
-                     judgeCase(judge, blindId, case) ──▶ Judgment
+```text
+ POST /api/judge          evals run                       evals calibrate
+ ───────────────          ─────────                       ───────────────
+ JudgeBody                Trial ──▶ Outcome (captured)    calibration.json
+                          + the task's rubric             ──▶ CalibrationCase
+        │                         │                               │
+        └─────────────────────────┼───────────────────────────────┘
+                                  ▼
+                     Case { rubric, submission }
+                                  │
+                                  ▼
+                        judgeCase ──▶ Judgment
 ```
 
 | Command | Builds a case from | Does with the judgment |
@@ -34,10 +32,4 @@ A submission holds only what the judge scores: the captured files, the final res
 
 ## Budget and concurrency
 
-`evals run` and `evals calibrate` schedule paid work the same way:
-
-- A budget stops admitting new work once the recorded cost passes `--budget-usd` or the user interrupts the command. Work already running finishes and its cost is recorded, so the total can pass the budget.
-- Work the budget did not admit gets an `error` result that cost nothing: an `error` outcome for a trial, an `error` judgment for a case.
-- At most `--concurrency` sessions or judgments run at once.
-
-Costs are what OpenCode reports for each call.
+`evals run` and `evals calibrate` schedule paid work with [`src/orchestration.ts`](../src/orchestration.ts): at most `--concurrency` sessions or judgments at once, and no new work once the budget is spent or the user interrupts. When the budget is spent, running work finishes; when the user interrupts, running work is cancelled.

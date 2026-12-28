@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/%40vikramsg%2Fevals?color=brightgreen)](https://www.npmjs.com/package/@vikramsg/evals) [![CI](https://img.shields.io/github/actions/workflow/status/vikramsg/evals/ci.yml?branch=main&label=CI)](https://github.com/vikramsg/evals/actions/workflows/ci.yml) [![License](https://img.shields.io/github/license/vikramsg/evals?color=brightgreen)](LICENSE)
 
-Tests whether changing only an agent's context, such as one `AGENTS.md` paragraph, makes fresh OpenCode sessions pass a task more often. Each experiment runs the starting context and one or more candidate contexts in isolated sandboxes, has a blind judge score every outcome and compares each candidate's pass rate with the starting context's. A sandbox's network reaches only the session model's API host, and tools inside it can read that provider's credential. The [evaluation contract](docs/EVALS_CONTRACT.md) defines the method, the [architecture](docs/ARCHITECTURE.md) shows how the commands share one judging path, and the [glossary](GLOSSARY.md) defines the terms.
+Tests whether changing only an agent's context, such as one `AGENTS.md` paragraph, makes fresh OpenCode sessions pass a task more often. Each experiment runs the starting context and one or more candidate contexts in isolated sandboxes, has a blind judge score every outcome and compares each candidate's pass rate with the starting context's. A sandbox's network reaches only the session model's API host, and tools inside it can read that provider's credential. The [evaluation contract](docs/EVALS_CONTRACT.md) defines the method and the [glossary](GLOSSARY.md) its terms.
 
 ## Install
 
@@ -78,7 +78,7 @@ evals calibrate ./calibration.json --budget-usd 1
 - Prints one JSON line with each case's verdict (`matched`, `mismatched` with each difference and the judge's reason, or `error`), its judgment and cost, and the totals. Progress goes to stderr.
 - Exits 1 unless at least one case ran and every case matched, without passing the budget or an interrupt; the output's `calibrated` is then `false`.
 - Each judgment stops after 15 minutes.
-- Needs no Git repository and reads no config file.
+- Needs no Git repository and reads no evals config file.
 
 The calibration file is JSON. `model` is the judge model, as in a definition's `environment.model`. Each task has a rubric, in the same shape as a definition's `tasks.<id>.judgment`, and the cases judged against it:
 
@@ -146,6 +146,8 @@ evals api post /api/judge --data @case.json   # judge one case (paid)
 `evals skill install agent-eval` installs the skill into `.agents/skills`; use `--global` for `~/.agents/skills`, `--dir <path>` for another directory and `--force` to replace an install. `evals skill list`, `show agent-eval` and `path agent-eval` list, print and locate it.
 
 ## Develop
+
+The [architecture](docs/ARCHITECTURE.md) shows how the commands share one judging path.
 
 ```sh
 pnpm typecheck
