@@ -7,24 +7,27 @@ How the commands that call a judge model share one judging path. The data models
 A case is a rubric and a submission. Every judge call scores one case and returns one `Judgment`. Each command builds its cases from its own input:
 
 ```text
- POST /api/judge          evals run                       evals calibrate
- ───────────────          ─────────                       ───────────────
- JudgeBody                Trial ──▶ Outcome (captured)    calibration.json
-                          + the task's rubric             ──▶ CalibrationCase
-        │                         │                               │
-        └─────────────────────────┼───────────────────────────────┘
-                                  ▼
-                     Case { rubric, submission }
-                                  │
-                                  ▼
-                        judgeCase ──▶ Judgment
+ POST /api/judge      evals run                     evals calibrate       POST /api/calibrate
+ ───────────────      ─────────                     ───────────────       ───────────────────
+ JudgeBody            Trial ──▶ Outcome (captured)  calibration.json      CalibrateBody.suite
+                      + the task's rubric                   └─ CalibrationSuite ───┘
+                                                                       │
+                                                                       ▼
+                                                                CalibrationCase
+     │                              │                                  │
+     └──────────────────────────────┼──────────────────────────────────┘
+                                    ▼
+                       Case { rubric, submission }
+                                    │
+                                    ▼
+                         judgeCase ──▶ Judgment
 ```
 
 | Command | Builds a case from | Does with the judgment |
 | --- | --- | --- |
 | `POST /api/judge` | The request body's `case` | Returns it |
 | `evals run` | Each captured outcome and its task's rubric | Freezes all of a task's judgments, then matches them to variants and counts passes |
-| `evals calibrate` | Each calibration entry and its task's rubric | Compares it with the entry's expected verdict |
+| `evals calibrate`, `POST /api/calibrate` | Each calibration entry and its task's rubric | Compares it with the entry's expected verdict |
 
 ## Blindness
 
@@ -32,4 +35,4 @@ A submission holds only what the judge scores: the captured files, the final res
 
 ## Budget and concurrency
 
-`evals run` and `evals calibrate` schedule paid work with [`src/orchestration.ts`](../src/orchestration.ts): at most `--concurrency` sessions or judgments at once, and no new work once the budget is spent or the user interrupts. When the budget is spent, running work finishes; when the user interrupts, running work is cancelled.
+`evals run` and calibration schedule paid work with [`src/orchestration.ts`](../src/orchestration.ts): at most `--concurrency` sessions or judgments at once, and no new work once the budget is spent or the user interrupts. When the budget is spent, running work finishes; when the user interrupts, running work is cancelled.

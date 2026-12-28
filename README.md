@@ -80,7 +80,7 @@ evals calibrate ./calibration.json --budget-usd 1
 - Each judgment stops after 15 minutes.
 - Needs no Git repository and reads no evals config file.
 
-The calibration file is JSON. `model` is the judge model, as in a definition's `environment.model`. Each task has a rubric, in the same shape as a definition's `tasks.<id>.judgment`, and the cases judged against it:
+The calibration file is JSON, a `CalibrationSuite`. `model` is the judge model, as in a definition's `environment.model`. Each task has a rubric, in the same shape as a definition's `tasks.<id>.judgment`, and the cases judged against it:
 
 ```json
 {
@@ -115,7 +115,14 @@ A submission is what the judge sees of an outcome: `files` (path to content, or 
 | `fail-recall` | A required `recall` check fails and every required `precision` check passes |
 | `checks` | Each check named in `checks`, required or not, passes (`true`) or fails (`false`), such as `{ "kind": "checks", "checks": { "accurate": false } }` |
 
-The file is checked before any judge call. It is refused when a case ID repeats within a task, when `fail-precision` or `fail-recall` has no required check of that kind in its rubric, or when `checks` names a check the rubric does not have.
+The file is checked before any judge call. It is refused when:
+
+- a case ID repeats within a task;
+- `fail` has no required check in its rubric;
+- `fail-precision` or `fail-recall` has no required check of that kind in its rubric;
+- `checks` names a check the rubric does not have.
+
+`evals api get /api/doc` gives the file's JSON Schema as the `suite` of `POST /api/calibrate`.
 
 ## Config
 
@@ -135,11 +142,14 @@ evals api get /api/doc                     # routes and JSON Schemas
 evals api get /api/run                     # list runs
 evals api get /api/run/<id>                # one run
 evals api get /api/run/<id>/result         # its results; --out <dir> reads another runs directory
-evals api post /api/judge --data @case.json   # judge one case (paid)
+evals api post /api/judge --data @case.json            # judge one case (paid)
+evals api post /api/calibrate --data @calibrate.json   # calibrate a judge (paid)
 ```
 
 - `--data` takes inline JSON, `@file` or `-` for stdin.
-- `POST /api/judge` takes `{ "model", "case": { "rubric", "submission" }, "blindId"?, "timeoutMinutes"? }`, with `rubric` and `submission` as in a calibration file, and returns the judgment. To check a judge on several cases against expected verdicts, use `evals calibrate`.
+- `evals api get /api/doc` gives the JSON Schema of every route's body and output.
+- `POST /api/judge` takes `{ "model", "case": { "rubric", "submission" }, "blindId"?, "timeoutMinutes"? }`, with `rubric` and `submission` as in a calibration file, and returns the judgment.
+- `POST /api/calibrate` takes `{ "suite", "budgetUSD", "only"?, "cases"?, "concurrency"? }`, where `suite` is a calibration file's content and the rest match `evals calibrate`'s flags, and returns the same result. It does not set an exit code; read `calibrated`.
 
 ## Bundled skill
 

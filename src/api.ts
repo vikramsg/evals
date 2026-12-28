@@ -1,8 +1,10 @@
 import { resolve } from "node:path";
+import type { DestinationStream } from "pino";
 import { z } from "zod";
 import { getRun, listRuns, runResults } from "./artifacts.ts";
+import { expandCases, runCalibration } from "./calibration.ts";
 import { judgeCase, newBlindId } from "./judgment.ts";
-import { Case, ExperimentResult, HoldoutResult, Judgment, Model, RunId, RunRecord } from "./models.ts";
+import { CalibrationResult, CalibrationSuite, Case, CaseId, ExperimentResult, HoldoutResult, Judgment, Model, RunId, RunRecord, TaskId } from "./models.ts";
 import type { SingleModelAccess } from "./opencode/host.ts";
 import type { ApiMethod, ApiRequest, DataSource } from "./models.ts";
 
@@ -15,6 +17,8 @@ export type ApiContext = {
   readStdin(signal: AbortSignal): Promise<string>;
   /** Opens calls to `model`; dispose it to release them. */
   openModelCaller(model: Model): Promise<SingleModelAccess>;
+  /** Where calibration logs each case's verdict as it is judged. */
+  progress: DestinationStream;
 };
 
 const RouteCatalog = z.array(z.object({
@@ -29,7 +33,15 @@ const JudgeBody = z.strictObject({
   // Node's timers cannot wait beyond a signed 32-bit count of milliseconds.
   timeoutMinutes: z.number().positive().max(2_147_483_647 / 60_000).default(15),
 });
-type ApiOutput = z.infer<typeof RouteCatalog> | Array<RunRecord["run"]> | RunRecord | z.infer<typeof RunResults> | Judgment;
+/** A calibration suite and which of its cases to judge, as `evals calibrate` takes them from a file and flags. */
+const CalibrateBody = z.strictObject({
+  suite: CalibrationSuite,
+  budgetUSD: z.number().positive(),
+  only: TaskId.optional(),
+  cases: z.array(CaseId).min(1).optional(),
+  concurrency: z.int().positive().optional(),
+});
+type ApiOutput = z.infer<typeof RouteCatalog> | Array<RunRecord["run"]> | RunRecord | z.infer<typeof RunResults> | Judgment | CalibrationResult;
 
 type Route = {
   method: ApiMethod;
@@ -131,6 +143,18 @@ function routes() {
         return await judgeCase(access.call, blindId ?? newBlindId(), item, {
           timeoutMs: Math.ceil(timeoutMinutes * 60_000), signal,
         });
+      },
+    }),
+    route({
+      method: "POST", path: "/api/calibrate",
+      parameters: z.strictObject({}), body: CalibrateBody, output: CalibrationResult,
+      run: async ({ suite, budgetUSD, only, cases, concurrency }, context, signal) => {
+        // Before OpenCode starts, so a task or case the suite does not have fails at once.
+        const expanded = expandCases(suite, { only, cases });
+        signal.throwIfAborted();
+        await using access = await context.openModelCaller(suite.model);
+        signal.throwIfAborted();
+        return await runCalibration(suite.model, expanded, { budgetUSD, concurrency, signal }, access.call, { progress: context.progress });
       },
     }),
   ];

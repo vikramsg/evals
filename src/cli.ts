@@ -141,6 +141,12 @@ async function hostEffects() {
   return { host, effects: host.userHostEffects(process.env, await host.userConfigFile(process.env, homedir())) };
 }
 
+/** Opens the user's OpenCode for calls to `model`, reading its config only when called. */
+async function openUserModelCaller(model: Model) {
+  const { host, effects } = await hostEffects();
+  return host.openModelCaller(model, effects);
+}
+
 /**
  * Opens the user's OpenCode for a run. Takes the credential overrides out of the environment first, so no program
  * started afterwards inherits them.
@@ -173,11 +179,9 @@ if (import.meta.main) {
     },
     async calibrate(selection) {
       const [{ calibrate }, { linePrinter }] = await Promise.all([import("./calibration.ts"), import("./print.ts")]);
-      const { host, effects } = await hostEffects();
       const stdout = linePrinter(process.stdout);
-      const result = await calibrate(
-        { ...selection, file: resolve(process.cwd(), selection.file) }, (model) => host.openModelCaller(model, effects), stdout.print,
-      );
+      // OpenCode's config is read only once the file and selection are valid.
+      const result = await calibrate({ ...selection, file: resolve(process.cwd(), selection.file) }, openUserModelCaller, stdout.print);
       await stdout.flushed();
       if (!result.calibrated) {
         process.exitCode = 1;
@@ -188,13 +192,13 @@ if (import.meta.main) {
       await runSessionFile(requestPath);
     },
     async api(options) {
-      const [{ api }, { repositoryRoot }, { linePrinter }] = await Promise.all([
-        import("./api.ts"), import("./fixture.ts"), import("./print.ts"),
+      const [{ api }, { repositoryRoot }, { linePrinter }, { pino }] = await Promise.all([
+        import("./api.ts"), import("./fixture.ts"), import("./print.ts"), import("pino"),
       ]);
       const cwd = process.cwd();
       const context: ApiContext = {
         cwd,
-        // Resolved only for routes that read runs, so documentation and calibration work outside a Git checkout.
+        // Resolved only for routes that read runs, so documentation, judging and calibration work outside a Git checkout.
         async runsDir(out) {
           const { loadConfig, resolveRunsDir } = await import("./config.ts");
           const config = await loadConfig(configOptions(cwd));
@@ -202,10 +206,8 @@ if (import.meta.main) {
         },
         readDataFile: (file, signal) => readFile(file, { encoding: "utf8", signal }),
         readStdin: (signal) => text(addAbortSignal(signal, process.stdin)),
-        async openModelCaller(model) {
-          const { host, effects } = await hostEffects();
-          return host.openModelCaller(model, effects);
-        },
+        openModelCaller: openUserModelCaller,
+        progress: pino.destination(2),
       };
       const stdout = linePrinter(process.stdout);
       const stop = new AbortController();
