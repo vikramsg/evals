@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Logger } from "pino";
-import type { Example, optimizeContext, SearchDeps } from "./ax.ts";
+import type { Example, optimizeContext, SearchDeps } from "./optimize/index.ts";
 import { evaluateProposal } from "./experiment.ts";
 import type { ExperimentSteps } from "./experiment.ts";
 import { readContext, taskPaths } from "./fixture.ts";

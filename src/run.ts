@@ -8,7 +8,7 @@ import type { DestinationStream, Logger } from "pino";
 import { z } from "zod";
 import { writeRun } from "./artifacts.ts";
 import { runTrial } from "./execution.ts";
-import { optimizeContext } from "./ax.ts";
+import { optimizeContext } from "./optimize/index.ts";
 import { notCompared, poolHoldout, runExperiment } from "./experiment.ts";
 import type { BlindOutcome, ExperimentSteps } from "./experiment.ts";
 import { fixturePlanner, prepareUpstreamCopies } from "./fixture.ts";
