@@ -405,7 +405,7 @@ function agySessionRunner(sessions: AgySessions): SessionRunner {
 export function agyHarness(harness: AgyHarness, openModelCaller: (model: Model) => Promise<SingleModelAccess>, effects: AgyEffects): HarnessAdapter {
   return {
     // agy sessions share one Google sign-in and its rate limits.
-    defaultConcurrency: 2,
+    defaultConcurrency: 3,
     supportsSeed: false,
     async open(model, resources) {
       const caller = resources.use(await openModelCaller(model));

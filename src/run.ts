@@ -34,8 +34,8 @@ import type {
   Task,
   Trial,
 } from "./models.ts";
-import { notStarted, retry, trackBudget } from "./orchestration.ts";
-import type { Budget } from "./orchestration.ts";
+import { notStarted, retry, settleAll, trackBudget, workPool } from "./orchestration.ts";
+import type { Budget, WorkPool } from "./orchestration.ts";
 import type { HarnessAdapter, SessionJob, SessionRunner } from "./environment.ts";
 import { harnessAdapter } from "./harness.ts";
 import type { RunAccess, SessionEffects } from "./harness.ts";
@@ -186,7 +186,10 @@ type RunContext = {
   plan: FixturePlanner;
   signal: AbortSignal;
   budget: Budget;
-  concurrency: number;
+  /** The run's sessions, at most its concurrency at once, shared by every task's and search's trials. */
+  sessions: WorkPool;
+  /** The run's judge calls, in their own pool so judging never waits for a session slot. */
+  judges: WorkPool;
   log: Logger;
   random: ExperimentSteps["random"];
 };
@@ -223,10 +226,47 @@ async function candidateChange(
   return (await search(candidate.optimization)).selectedChange;
 }
 
-function trialAttempt(run: RunContext, task: SearchTask, planOf: (trial: Trial) => FixturePlan) {
+/** Why a search trial has no result when another trial of its batch already ended without an outcome. */
+const batchHalted = "not started: another trial of its search batch ended without an outcome";
+
+/** Runs `trial`'s session, once more when it fails transiently and the budget admits it, spending each session's cost. */
+async function runSessions(run: RunContext, trial: Trial, job: Parameters<typeof runTrial>[2]): Promise<Outcome> {
+  let retriedCostUSD = 0;
+  const { outcome } = await retry(async () => {
+    const ended = await runTrial(run, trial, job, run.signal);
+    // Spent as each attempt ends, so a failed session's cost counts before the budget admits another.
+    run.budget.spend(outcomeCostUSD(ended.outcome));
+    return ended;
+  }, {
+    // Long runs meet transient upstream API and rate-limit failures that fail fresh sessions and clear seconds later.
+    attempts: 2,
+    shouldRetry: ({ retryable }) => retryable && run.budget.admit(),
+    onRetry: ({ outcome }) => {
+      retriedCostUSD += outcomeCostUSD(outcome);
+      run.log.info({ trialId: trial.id, ...(outcome.kind === "error" && { error: outcome.error }), costUSD: outcomeCostUSD(outcome) }, "trial retrying");
+    },
+  });
+  // The trial's outcome costs all its sessions, as a search's cost sums its trials' outcomes; each was already spent.
+  if (retriedCostUSD === 0) {
+    return outcome;
+  }
+  return outcome.kind === "captured"
+    ? { ...outcome, session: { ...outcome.session, costUSD: outcome.session.costUSD + retriedCostUSD } }
+    : { ...outcome, costUSD: (outcome.costUSD ?? 0) + retriedCostUSD };
+}
+
+/**
+ * Runs each trial in one of the run's session slots. A trial whose slot comes after the budget is spent, the run is
+ * stopped or, with `halt`, its search batch was halted, does not start; one that ends without an outcome halts its
+ * batch before its slot frees, so the batch's queued trials do not start.
+ */
+function trialAttempt(run: RunContext, task: SearchTask, planOf: (trial: Trial) => FixturePlan, halt?: AbortController) {
   const upstream = run.upstreamOf(task.fixture);
   const stopCondition: StopCondition = task.execution.stopCondition ?? { kind: "completion" };
-  return async (trial: Trial): Promise<Outcome> => {
+  return (trial: Trial): Promise<Outcome> => run.sessions.run(async () => {
+    if (halt?.signal.aborted) {
+      return { kind: "error", trialId: trial.id, error: batchHalted };
+    }
     if (!run.budget.admit()) {
       return { kind: "error", trialId: trial.id, error: notStarted };
     }
@@ -238,29 +278,12 @@ function trialAttempt(run: RunContext, task: SearchTask, planOf: (trial: Trial) 
       ...(upstream && { upstream }),
       timeoutMs: run.sessionTimeoutMs,
     };
-    let retriedCostUSD = 0;
-    const { outcome } = await retry(async () => {
-      const ended = await runTrial(run, trial, job, run.signal);
-      // Spent as each attempt ends, so a failed session's cost counts before the budget admits another.
-      run.budget.spend(outcomeCostUSD(ended.outcome));
-      return ended;
-    }, {
-      // Long runs meet transient upstream API and rate-limit failures that fail fresh sessions and clear seconds later.
-      attempts: 2,
-      shouldRetry: ({ retryable }) => retryable && run.budget.admit(),
-      onRetry: ({ outcome }) => {
-        retriedCostUSD += outcomeCostUSD(outcome);
-        run.log.info({ trialId: trial.id, ...(outcome.kind === "error" && { error: outcome.error }), costUSD: outcomeCostUSD(outcome) }, "trial retrying");
-      },
-    });
-    // The trial's outcome costs all its sessions, as a search's cost sums its trials' outcomes; each was already spent.
-    if (retriedCostUSD === 0) {
-      return outcome;
+    const outcome = await runSessions(run, trial, job);
+    if (outcome.kind === "error") {
+      halt?.abort();
     }
-    return outcome.kind === "captured"
-      ? { ...outcome, session: { ...outcome.session, costUSD: outcome.session.costUSD + retriedCostUSD } }
-      : { ...outcome, costUSD: (outcome.costUSD ?? 0) + retriedCostUSD };
-  };
+    return outcome;
+  });
 }
 
 /** Logs how a trial ended; its sessions' costs were spent as they ended. */
@@ -286,10 +309,12 @@ async function judgeTrial(run: RunContext, task: SearchTask, blindId: string, ou
   return judgment;
 }
 
-function trialSteps(run: RunContext, task: SearchTask, dir: string, planOf: (trial: Trial) => FixturePlan): ExperimentSteps {
-  const attempt = trialAttempt(run, task, planOf);
+/** Where a group of trials writes, the fixture each runs on, and the search batch it belongs to, if any. */
+type TrialGroup = { dir: string; planOf: (trial: Trial) => FixturePlan; halt?: AbortController };
+
+function trialSteps(run: RunContext, task: SearchTask, { dir, planOf, halt }: TrialGroup): ExperimentSteps {
+  const attempt = trialAttempt(run, task, planOf, halt);
   return {
-    concurrency: run.concurrency,
     random: run.random,
     blindId: newBlindId,
     runTrial: async (trial) => {
@@ -298,7 +323,7 @@ function trialSteps(run: RunContext, task: SearchTask, dir: string, planOf: (tri
       await writeFile(join(dir, `outcome-${trial.id}.json`), JSON.stringify(outcome, null, 2));
       return outcome;
     },
-    judge: (blindId, outcome) => judgeTrial(run, task, blindId, outcome),
+    judge: (blindId, outcome) => run.judges.run(() => judgeTrial(run, task, blindId, outcome)),
     freeze: (judgments) => writeFile(join(dir, "judgments.json"), JSON.stringify(judgments, null, 2), { flag: "wx" }),
   };
 }
@@ -323,7 +348,7 @@ function searchForRun(run: RunContext, files: RunFiles, optimize: typeof optimiz
   return async (key, search, label) => {
     const result = await searchContext({ problem, ...search }, join(files.out, key), {
       plan: run.plan, optimize, log: files.log, model: timedModel, admit: run.budget.admit, spend: run.budget.spend,
-      steps: (task, dir, planOf) => trialSteps(run, task, dir, planOf),
+      steps: (task, dir, planOf, halt) => trialSteps(run, task, { dir, planOf, halt }),
     });
     files.searches[key] = { ...result.cost, selected: result.selectedChange !== null };
     const selected = result.proposals.find(({ proposal }) => proposal.contextChange === result.selectedChange);
@@ -388,26 +413,40 @@ async function compareTask(run: RunContext, task: ResolvedTask, comparison: Comp
     return { experimentId: task.id, target: task.experiment.target, baseline: { trials: 0, scored: 0, passes: 0, passRate: null, checks: {} }, candidates: notRun };
   }
   const { names, planOf } = await comparisonFixtures(task, comparison, run.plan);
-  const ran = await runExperiment(task.id, task, names, trialSteps(run, task, dir, planOf));
+  const ran = await runExperiment(task.id, task, names, trialSteps(run, task, { dir, planOf }));
   await writeFile(join(dir, "assignment.json"), JSON.stringify({ order: ran.order, blindIds: ran.assignment }, null, 2));
   return { ...ran.result, candidates: { ...ran.result.candidates, ...notRun } };
 }
 
-/** Compares each of `tasks` as `comparisonOf` resolves it, writing and printing each result. */
+/** Compares `task` as `comparisonOf` resolves it, then writes and prints its result. */
+async function compareAndRecord(run: RunContext, task: ResolvedTask, files: RunFiles, comparisonOf: (task: ResolvedTask) => Promise<Comparison>) {
+  const dir = join(files.out, task.id);
+  await mkdir(dir);
+  const comparison = await comparisonOf(task);
+  const result = await compareTask(run, task, comparison, dir);
+  await writeFile(join(dir, "result.json"), JSON.stringify(result, null, 2));
+  const decisions = Object.fromEntries(Object.entries(result.candidates).map(([name, candidate]) => [name, { decision: candidate.decision, passRate: candidate.passRate }]));
+  files.log.info({ taskId: task.id, baselinePassRate: result.baseline.passRate, candidates: decisions, spentUSD: run.budget.spent() }, "comparison decided");
+  files.print(JSON.stringify(result));
+  return result;
+}
+
+/**
+ * Compares every one of `tasks` at once, their trials sharing the run's session slots, and records each result as soon
+ * as its task ends. A task that fails stops the run's queued sessions and judgments from starting; the others' running
+ * work finishes before this rejects.
+ */
 async function compareTasks(run: RunContext, tasks: ReadonlyArray<ResolvedTask>, files: RunFiles, comparisonOf: (task: ResolvedTask) => Promise<Comparison>) {
-  const results = new Map<string, ExperimentResult>();
-  for (const task of tasks) {
-    const dir = join(files.out, task.id);
-    await mkdir(dir);
-    const comparison = await comparisonOf(task);
-    const result = await compareTask(run, task, comparison, dir);
-    await writeFile(join(dir, "result.json"), JSON.stringify(result, null, 2));
-    const decisions = Object.fromEntries(Object.entries(result.candidates).map(([name, candidate]) => [name, { decision: candidate.decision, passRate: candidate.passRate }]));
-    files.log.info({ taskId: task.id, baselinePassRate: result.baseline.passRate, candidates: decisions, spentUSD: run.budget.spent() }, "comparison decided");
-    results.set(task.id, result);
-    files.print(JSON.stringify(result));
-  }
-  return results;
+  const results = await settleAll(tasks.map(async (task) => {
+    try {
+      return [task.id, await compareAndRecord(run, task, files, comparisonOf)] as const;
+    } catch (error) {
+      run.sessions.close(error);
+      run.judges.close(error);
+      throw error;
+    }
+  }));
+  return new Map<string, ExperimentResult>(results);
 }
 
 async function recordHoldout(holdout: ReadonlyArray<string>, results: ReadonlyMap<string, ExperimentResult>, files: RunFiles, spentUSD: number) {
@@ -499,8 +538,10 @@ export async function run(options: RunOptions, access: RunAccess, entrypoint: st
   try {
     const selected = Object.values(tasks);
     const context: RunContext = {
-      runner, git: options.git, log, concurrency, signal: stop.signal, random: effects.random,
+      runner, git: options.git, log, signal: stop.signal, random: effects.random,
       budget, model: models.model,
+      // Judge calls are short and need no sandbox, so they run wider than sessions without waiting for a slot.
+      sessions: workPool(concurrency), judges: workPool(Math.max(concurrency * 2, 8)),
       sessionTimeoutMs: sessionTimeoutMinutes * 60_000, judgmentTimeoutMs: configuration.judgment.judgmentTimeoutMinutes * 60_000,
       plan: fixturePlanner(options.git),
       upstreamOf: await prepareUpstreamCopies(options.git, selected.map(({ fixture }) => fixture), root),

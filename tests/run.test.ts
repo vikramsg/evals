@@ -63,14 +63,14 @@ async function fakeRun(
   const out = join(runsDir, id);
   const seen = {
     signals: [] as Array<AbortSignal>, removed: false, disposed: false, interrupt: () => {}, credentialsRead: [] as Array<string>, logged: [] as Array<string>,
-    sandboxes: 0, opened: [] as Array<string>,
+    sandboxes: 0, opened: [] as Array<string>, firstPrint: Promise.withResolvers<string>(),
   };
   const effects: RunEffects = {
     agy,
     now: () => new Date(date),
     random: () => 0.99,
     optimize,
-    print: () => {},
+    print: (line) => seen.firstPrint.resolve(line),
     progress: { write: (line) => void seen.logged.push(z.object({ msg: z.string() }).parse(JSON.parse(line)).msg) },
     onInterrupt: (interrupt) => {
       seen.interrupt = interrupt;
@@ -283,6 +283,37 @@ test("an incomplete search batch preserves incurred cost and never starts later 
   expect(scoring.scores).toMatchObject([{ kind: "incomplete", costUSD: 5 }]);
 });
 
+test("search tasks of one batch run their trials at the same time, sharing the run's session slots", async () => {
+  const allStarted = Promise.withResolvers<void>();
+  const scoring = scoringOnce(["c", "a", "b"].map((id) => ({ task: id, slot: 0 })));
+  const work = await searchingThree(scoring.optimize, async (_request, _signal, count) => {
+    if (count === 3) {
+      allStarted.resolve();
+    }
+    await allStarted.promise;
+    return 1;
+  });
+  await work.start({ concurrency: 3, budgetUSD: 10 });
+  const [score] = scoring.scores;
+  expect(score).toMatchObject({ kind: "scored", costUSD: 3 });
+  expect(score?.kind === "scored" && score.feedback.map(({ trialId }) => trialId)).toEqual(["c-search-starting-0", "a-search-starting-0", "b-search-starting-0"]);
+});
+
+test("tasks share the run's session slots, and a task records and prints its result while another task's session still runs", async () => {
+  const seenBySlow: Array<unknown> = [];
+  const work = await fakeRun("pooled", definition({ slow: { ...task, execution: { ...task.execution, prompt: "Do slow." } }, fast: task }), noChange, async (request) => {
+    if (request.prompt === "Do slow.") {
+      // The slow session ends only once the fast task has printed its result.
+      seenBySlow.push(JSON.parse(await work.seen.firstPrint.promise), await work.result("fast"), await readFile(join(work.out, "fast", "assignment.json"), "utf8"));
+    }
+    return 0;
+  });
+  await work.start({ concurrency: 2, candidates: { kind: "baseline-only" } });
+  expect(work.seen.signals).toHaveLength(2);
+  expect(seenBySlow).toMatchObject([{ experimentId: "fast" }, { experimentId: "fast", baseline: { trials: 1, scored: 1 } }, expect.stringContaining("blindIds")]);
+  expect((await work.result("slow")).baseline).toMatchObject({ trials: 1, scored: 1 });
+});
+
 test("an agy run judges on the environment's model alone and runs its sessions in agy, outside the sandbox", async () => {
   const input = definition({ study: task });
   const agy = fakeAgy();
@@ -294,7 +325,7 @@ test("an agy run judges on the environment's model alone and runs its sessions i
   expect((await work.result("study")).baseline).toMatchObject({ trials: 1, scored: 1, passes: 1 });
   const record = await work.record();
   expect(record.execution.harness).toEqual(harness);
-  expect(record.experiment.orchestration.concurrency).toBe(2);
+  expect(record.experiment.orchestration.concurrency).toBe(3);
 });
 
 /** A task with a given and an optimized candidate, three trials, and checks of each kind. */
@@ -363,11 +394,11 @@ describe("run selection and record", () => {
     await expect((await fakeRun("other", twoTasks, noChange)).start({ candidates: { kind: "named", names: ["other"] } })).rejects.toThrow(/none of the candidates other/);
   });
 
-  test("records the harness, and runs sessions two at a time on a Claude subscription or agy by default, else three", async () => {
+  test("records the harness, and runs sessions four at a time on a Claude subscription, three on agy by default, else six", async () => {
     const claude = { kind: "opencode" as const, model: { providerID: "claude-agent", id: "opus", variant: "medium" }, agent: "build", permissions: [] };
-    expect(await recordedConcurrency("azure", twoTasks)).toBe(3);
-    expect(await recordedConcurrency("claude", onHarness(twoTasks, claude))).toBe(2);
-    expect(await recordedConcurrency("agy-default", onHarness(twoTasks, agyHarness))).toBe(2);
+    expect(await recordedConcurrency("azure", twoTasks)).toBe(6);
+    expect(await recordedConcurrency("claude", onHarness(twoTasks, claude))).toBe(4);
+    expect(await recordedConcurrency("agy-default", onHarness(twoTasks, agyHarness))).toBe(3);
     expect(await recordedConcurrency("override", twoTasks, { concurrency: 1 })).toBe(1);
   });
 

@@ -6,6 +6,7 @@ import { evaluateProposal } from "./experiment.ts";
 import type { ExperimentSteps } from "./experiment.ts";
 import { readContext, taskPaths } from "./fixture.ts";
 import type { FixturePlan, FixturePlanner } from "./fixture.ts";
+import { settleAll } from "./orchestration.ts";
 import type { ContextOptimization, ContextScore, FixtureSource, OptimizationResult, Proposal, Rubric, Trial, TrialExecution, TrialFeedback } from "./models.ts";
 
 export type SearchTask = { id: string; execution: TrialExecution; fixture: FixtureSource; judgment: Rubric };
@@ -40,35 +41,48 @@ async function prepareSearch(search: SearchPlan, plan: FixturePlanner) {
   return { starting, contexts, taskPaths: [...new Set(forbidden)].sort() };
 }
 
-/** Evaluates in search task order and returns scored feedback in the order requested by the optimizer. */
+/** Each slot's feedback, the first row for a slot listed twice. */
+function feedbackBySlot(slots: ReadonlyArray<number>, feedback: ReadonlyArray<TrialFeedback>): Map<number, TrialFeedback> {
+  const bySlot = new Map<number, TrialFeedback>();
+  for (const [index, slot] of slots.entries()) {
+    const row = feedback[index];
+    if (row !== undefined && !bySlot.has(slot)) {
+      bySlot.set(slot, row);
+    }
+  }
+  return bySlot;
+}
+
+/** Prepares one task's search trials and returns what runs them, in the batch that `halt` stops. */
+type PrepareSearch<T> = (task: T, slots: ReadonlyArray<number>) => Promise<(halt: AbortController) => Promise<ContextScore>>;
+
+/**
+ * Evaluates every task of the batch at once, their trials started in search task order and sharing session slots, and
+ * returns scored feedback in the order requested by the optimizer. Once any trial ends without an outcome, the batch
+ * starts no more trials or judgments, and its score is incomplete with the cost of everything that ran.
+ */
 async function evaluateSearchBatch<T extends { task: { id: string } }>(
   tasks: ReadonlyArray<T>,
   examples: ReadonlyArray<Example>,
-  evaluate: (task: T, slots: ReadonlyArray<number>) => Promise<ContextScore>,
+  prepare: PrepareSearch<T>,
 ): Promise<ContextScore> {
   const grouped = Map.groupBy(examples, (example) => example.task);
-  const feedback = new Map<string, Map<number, TrialFeedback>>();
-  let costUSD = 0;
-  for (const entry of tasks) {
+  const batches = tasks.flatMap((entry) => {
     const batch = grouped.get(entry.task.id);
-    if (batch === undefined) {
-      continue;
-    }
-    const slots = batch.map(({ slot }) => slot);
-    const score = await evaluate(entry, slots);
-    costUSD += score.costUSD;
-    if (score.kind === "incomplete") {
-      return { ...score, costUSD };
-    }
-    const bySlot = new Map<number, TrialFeedback>();
-    for (const [index, slot] of slots.entries()) {
-      const row = score.feedback[index];
-      if (row !== undefined && !bySlot.has(slot)) {
-        bySlot.set(slot, row);
-      }
-    }
-    feedback.set(entry.task.id, bySlot);
+    return batch === undefined ? [] : [{ id: entry.task.id, entry, slots: batch.map(({ slot }) => slot) }];
+  });
+  const runs = await settleAll(batches.map(({ entry, slots }) => prepare(entry, slots)));
+  const halt = new AbortController();
+  const scores = await settleAll(runs.map((evaluate) => evaluate(halt)));
+  const costUSD = scores.reduce((sum, score) => sum + score.costUSD, 0);
+  const errors = scores.flatMap((score) => (score.kind === "incomplete" ? score.errors : []));
+  if (scores.some((score) => score.kind === "incomplete")) {
+    return { kind: "incomplete", errors, costUSD };
   }
+  const feedback = new Map(batches.map(({ id, slots }, index) => {
+    const score = scores[index];
+    return [id, feedbackBySlot(slots, score?.kind === "scored" ? score.feedback : [])];
+  }));
   return {
     kind: "scored", costUSD,
     feedback: examples.map(({ task, slot }) => {
@@ -83,7 +97,8 @@ async function evaluateSearchBatch<T extends { task: { id: string } }>(
 
 type SearchEffects = Pick<SearchDeps, "model" | "admit" | "spend"> & {
   plan: FixturePlanner;
-  steps: (task: SearchTask, directory: string, plan: () => FixturePlan) => ExperimentSteps;
+  /** Steps for `task`'s trials in one search batch, which `halt` stops starting once it is aborted. */
+  steps: (task: SearchTask, directory: string, plan: () => FixturePlan, halt: AbortController) => ExperimentSteps;
   optimize: typeof optimizeContext;
   log: Logger;
 };
@@ -91,11 +106,12 @@ type SearchEffects = Pick<SearchDeps, "model" | "admit" | "spend"> & {
 /** One batch of search trials: their slots, the proposal they run (null for the starting context) and where they write. */
 type SearchTrials = { slots: ReadonlyArray<number>; proposal: Proposal | null; directory: string };
 
-async function evaluateSearchTask(
+/** Plans one task's search trials, returning what runs, judges, scores and records them in a batch. */
+async function prepareSearchTask(
   { task, starting }: StartingTask,
   { slots, proposal, directory }: SearchTrials,
   { plan, steps, log }: SearchEffects,
-): Promise<ContextScore> {
+): Promise<(halt: AbortController) => Promise<ContextScore>> {
   const name = proposal?.id ?? "starting";
   const dir = join(directory, `${name}-${task.id}-${slots.join("-")}`);
   await mkdir(dir);
@@ -103,12 +119,14 @@ async function evaluateSearchTask(
   const trials = slots.map((slot): Trial => ({
     id: `${task.id}-search-${name}-${slot}`, experimentId: `${task.id}-search`, variant: proposal?.id ?? "baseline", index: slot,
   }));
-  const { score, judged } = await evaluateProposal(task.judgment, trials, steps(task, dir, () => fixture));
-  await writeFile(join(dir, "assignment.json"), JSON.stringify({ blindIds: judged.assignment }, null, 2));
-  const passed = score.kind === "scored" ? score.feedback.filter((feedback) => feedback.passed).length : null;
-  const trialScores = score.kind === "scored" ? score.feedback.map((feedback) => feedback.score) : null;
-  log.info({ taskId: task.id, proposalId: name, contextChange: proposal?.contextChange ?? null, slots, passed, trialScores, costUSD: score.costUSD }, score.kind === "scored" ? "proposal scored" : "proposal incomplete");
-  return score;
+  return async (halt) => {
+    const { score, judged } = await evaluateProposal(task.judgment, trials, steps(task, dir, () => fixture, halt), halt);
+    await writeFile(join(dir, "assignment.json"), JSON.stringify({ blindIds: judged.assignment }, null, 2));
+    const passed = score.kind === "scored" ? score.feedback.filter((feedback) => feedback.passed).length : null;
+    const trialScores = score.kind === "scored" ? score.feedback.map((feedback) => feedback.score) : null;
+    log.info({ taskId: task.id, proposalId: name, contextChange: proposal?.contextChange ?? null, slots, passed, trialScores, costUSD: score.costUSD }, score.kind === "scored" ? "proposal scored" : "proposal incomplete");
+    return score;
+  };
 }
 
 /** Freezes the optimization result before returning a change that a comparison can use. */
@@ -122,7 +140,7 @@ export async function searchContext(search: SearchPlan, dir: string, effects: Se
     admit: effects.admit,
     spend: effects.spend,
     taskPaths: prepared.taskPaths,
-    evaluate: (proposal, examples) => evaluateSearchBatch(prepared.starting, examples, (task, slots) => evaluateSearchTask(task, { slots, proposal, directory: batches }, effects)),
+    evaluate: (proposal, examples) => evaluateSearchBatch(prepared.starting, examples, (task, slots) => prepareSearchTask(task, { slots, proposal, directory: batches }, effects)),
   });
   await writeFile(join(dir, "optimization.json"), JSON.stringify(result, null, 2), { flag: "wx" });
   return result;

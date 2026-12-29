@@ -95,7 +95,7 @@ function openCodeSessionRunner(sessions: OpenCodeSessions): SessionRunner {
 export function openCodeHarness(harness: OpenCodeHarness, openRunAccess: OpenRunAccess, effects: OpenCodeEffects): HarnessAdapter {
   return {
     // `claude-agent` sessions share one Claude subscription and its rate limits.
-    defaultConcurrency: harness.model.providerID === "claude-agent" ? 2 : 3,
+    defaultConcurrency: harness.model.providerID === "claude-agent" ? 4 : 6,
     supportsSeed: true,
     async open(model, resources) {
       const opened = resources.use(await openRunAccess(model, harness.model));
