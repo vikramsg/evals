@@ -27,6 +27,8 @@ evals calibrate ./calibration.json --budget-usd 1  # calibrate a judge
 
 See `evals <command> --help` for flags, and `evals api get /api/schema/definition` and `evals api get /api/doc` for the definition and calibration schemas.
 
+See [experiments](experiments/README.md) for this repository's own context evaluations and recorded runs.
+
 ## Config
 
 `evals run` and `evals api` read `~/.config/evals/config.json` or `$XDG_CONFIG_HOME/evals/config.json`. Paths in it are relative to the file.
