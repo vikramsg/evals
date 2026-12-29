@@ -34,5 +34,5 @@ execution: { harness: { kind: "agy", model: "gemini-4-neon-high", permissions: [
 Calibration, search and comparison take many sessions. Run them on a proxy: another harness and model whose baseline reproduces the same failure as `agy`. Spend `agy` sessions only at the two ends:
 
 1. **Match the baseline.** Run a small baseline on `agy` and on the proxy, for example an OpenCode model. Continue only if both show the same failure mode.
-2. **Optimize on the proxy.** Run calibration, search (GEPA or ACE) and comparison runs on the proxy.
+2. **Optimize on the proxy.** Run calibration, search and comparison runs on the proxy.
 3. **Validate on `agy`.** Run the selected Δ against the baseline on `agy`. A gain on the proxy counts for `agy` only when this run confirms it.

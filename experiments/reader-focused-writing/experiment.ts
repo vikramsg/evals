@@ -583,7 +583,7 @@ export default async function definition(git: Git): Promise<DefinitionInput> {
     judgment: {},
     search: {
       tasks: ["readme-opencode-auth", "pr-skills-title-ci", "readme-calibrate"],
-      optimization: { optimizer: "gepa", editablePaths: ["AGENTS.md"], maxProposals: 10, trialsPerProposal: 2 },
+      optimization: { editablePaths: ["AGENTS.md"], maxProposals: 10, trialsPerProposal: 2 },
     },
     holdout: ["pr-native-optimizers", "readme-concise-overhaul"],
     tasks,

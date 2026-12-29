@@ -77,3 +77,7 @@ pnpm test        # fast, in-process fakes
 pnpm test:real   # real sandbox and OpenCode against a fake model; no paid calls
 pnpm evals <command>  # run the CLI from source
 ```
+
+## Acknowledgements
+
+The GEPA optimizer follows the implementation in [Ax](https://github.com/ax-llm/ax).
