@@ -3,10 +3,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Model, OpenCodeHarness } from "../../src/models.ts";
 import { openRunAccess } from "../../src/opencode/host.ts";
-import type { HostEffects } from "../../src/opencode/host.ts";
-import { openCodeSessionRunner } from "../../src/opencode/session.ts";
-import type { OpenCodeSessions } from "../../src/opencode/session.ts";
+import type { HostEffects, RunModelAccess } from "../../src/opencode/host.ts";
+import { openCodeHarness } from "../../src/opencode/session.ts";
 import { openSandbox, sessionRuntime } from "../../src/sandbox.ts";
+import type { Runtime, Sandbox } from "../../src/sandbox.ts";
 import { startFakeUpstream } from "./fake-upstream.ts";
 
 export const fakeRealKey = "fake-real-key-0123456789";
@@ -39,15 +39,21 @@ export function fakeAzureEffects(baseURL: string, models: ReadonlyArray<string>)
   };
 }
 
-/** What every runner of the real host shares: how sessions sign in, and the sandbox, runtime and sessions root. */
-type SharedSessions = Pick<OpenCodeSessions, "launch" | "sandbox" | "runtime" | "sessionsRoot">;
+/**
+ * What every runner of the real host shares: the host's model access, the sandbox and runtime, the sessions root, and
+ * the stack that owns the runners.
+ */
+type SharedSessions = { access: RunModelAccess; sandbox: Sandbox; runtime: Runtime; sessionsRoot: string; resources: AsyncDisposableStack };
 
-/** A runner on the shared sandbox with `permissions`; the real host closes the sandbox. */
-function sharedRunner(shared: SharedSessions, permissions: OpenCodeHarness["permissions"]) {
-  return {
-    ...openCodeSessionRunner({ ...shared, agent: harness.agent, permissions, maxStepsPerSession: 20 }),
-    [Symbol.asyncDispose]: async () => {},
-  };
+/** A runner with `permissions`, opened through the OpenCode harness on the shared access and sandbox, which the real host closes. */
+async function sharedRunner(shared: SharedSessions, permissions: OpenCodeHarness["permissions"]) {
+  const { access, sandbox, runtime, sessionsRoot, resources } = shared;
+  const adapter = openCodeHarness({ ...harness, permissions }, async () => ({ model: access.model, session: access.session, [Symbol.asyncDispose]: async () => {} }), {
+    sessionRuntime: async () => runtime,
+    openSandbox: async () => ({ run: (policy, command, signal) => sandbox.run(policy, command, signal), [Symbol.asyncDispose]: async () => {} }),
+  });
+  const models = await adapter.open(model, resources);
+  return models.openSessionRunner({ maxStepsPerSession: 20, entrypoint: runtime.entrypoint, repository: runtime.repository, runs: runtime.runs, sessionsRoot, resources });
 }
 
 /** The real sandbox in front of a fake Azure model endpoint on loopback, its only allowed host. Dispose it to stop them and remove its sessions. */
@@ -68,12 +74,12 @@ export async function startRealHost() {
     resolveCredential: () => Promise.reject(new Error("no Claude subscription in real tests")),
     executable: () => Promise.reject(new Error("no Claude Code in real tests")),
   });
-  const launch = opencode.session;
-  const { allowedHosts } = launch;
+  const { allowedHosts } = opencode.session;
   const sandbox = await openSandbox(allowedHosts);
-  const shared: SharedSessions = { launch, sandbox, runtime, sessionsRoot };
+  const runners = new AsyncDisposableStack();
+  const shared: SharedSessions = { access: opencode, sandbox, runtime, sessionsRoot, resources: runners };
   // The task sessions' runner, with the sandbox and runtime it runs in.
-  const host = { ...sharedRunner(shared, harness.permissions), sandbox, runtime, sessionsRoot };
+  const host = Object.assign(await sharedRunner(shared, harness.permissions), { sandbox, runtime, sessionsRoot });
   return {
     host,
     /** A runner on the shared sandbox with `permissions`; the real host closes the sandbox. */
@@ -83,6 +89,7 @@ export async function startRealHost() {
     packageRoot,
     repository,
     async [Symbol.asyncDispose]() {
+      await runners.disposeAsync();
       await sandbox[Symbol.asyncDispose]();
       await opencode[Symbol.asyncDispose]();
       await upstream[Symbol.asyncDispose]();

@@ -1,10 +1,10 @@
 import { PassThrough, Readable, Writable } from "node:stream";
 import { agent, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
 import type { AgentContext, SessionUpdate } from "@agentclientprotocol/sdk";
-import type { AgyEffects, AgyProcess, StartAgy } from "../src/agy/session.ts";
+import type { AgyEffects } from "../src/agy/session.ts";
 
 /** What a fake agy's prompt turn can do while it runs. */
-export type FakeTurn = {
+type FakeTurn = {
   /** The session's working directory. */
   workspace: string;
   /** Sends a `session/update` notification with `update`. */
@@ -27,6 +27,9 @@ export type FakeAgy = {
   /** Whether agy exits once its input closes; a hung agy only stops when killed. */
   exitsOnClose?: boolean;
 };
+
+type StartAgy = AgyEffects["start"];
+type AgyProcess = ReturnType<StartAgy>;
 
 const answered = async (turn: FakeTurn) => {
   await turn.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });

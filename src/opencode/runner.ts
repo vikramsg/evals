@@ -2,7 +2,7 @@
  * Runs one OpenCode session in-process and reports it. The CLI calls this inside SRT with the path of a request
  * file; the host reads `report.json` from the request's state directory afterwards.
  * The sandbox policy allows the runner to read its request schema, the models, JSON decoder and session driver it
- * reuses, its model naming and its sign-in adapter.
+ * reuses, its model naming, its sign-in adapter and its transcript reading.
  */
 import type { OpenCode } from "@opencode/sdk";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -11,35 +11,17 @@ import { fetch as undiciFetch, ProxyAgent } from "undici";
 import { z } from "zod";
 import { safeParseJson } from "../json.ts";
 import type { AskedQuestion, SessionReport } from "../models.ts";
-import { runToStop, workspacePath } from "../session.ts";
+import { runToStop } from "../session.ts";
 import type { Stop } from "../session.ts";
 import { connectSessionAuth, prepareSessionAuth } from "./auth.ts";
 import { clientModel, modelRef } from "./model.ts";
 import { SessionRequest } from "./schema.ts";
-
-type Message = Awaited<ReturnType<OpenCode.Interface["sessions"]["context"]>>[number];
+import { reportedRead, sessionError } from "./transcript.ts";
+import type { Message } from "./transcript.ts";
 
 type Assistant = Extract<Message, { type: "assistant" }>;
 type Stats = Awaited<ReturnType<OpenCode.Interface["experimental"]["session"]["stats"]>>;
 type Form = Awaited<ReturnType<OpenCode.Interface["sessions"]["form"]["list"]>>[number];
-type StructuredError = NonNullable<Extract<Message, { type: "idle" }>["error"]>;
-
-const ReadArgument = z.object({ filePath: z.unknown().optional(), path: z.unknown().optional() }).transform(({ filePath, path }) => filePath ?? path).pipe(z.string());
-const SkillArgument = z.object({ name: z.unknown().optional(), id: z.unknown().optional() }).transform(({ name, id }) => name ?? id).pipe(z.string());
-
-/** A completed read or skill argument, if enough of the call has arrived to report what it read. */
-export function reportedRead(name: string, input: unknown, workspace: string): string | undefined {
-  switch (name) {
-    case "read": {
-      const parsed = ReadArgument.safeParse(input);
-      return parsed.success ? workspacePath(workspace, parsed.data) : undefined;
-    }
-    case "skill": {
-      const parsed = SkillArgument.safeParse(input);
-      return parsed.success ? `skill:${parsed.data}` : undefined;
-    }
-  }
-}
 
 /** The questions of a question form, as the user would see them; null for any other form. */
 function questionsOf(form: Form): Array<AskedQuestion> | null {
@@ -53,24 +35,6 @@ function questionsOf(form: Form): Array<AskedQuestion> | null {
     multiple: field.type === "multiselect",
     custom: "custom" in field && field.custom === true,
   }));
-}
-
-/**
- * OpenCode's reason a session failed: the error on its last idle message, else the last error any message carries,
- * such as a failed assistant turn or compaction. Undefined when no message carries one.
- */
-export function sessionError(messages: ReadonlyArray<{ type: string; error?: StructuredError }>): string | undefined {
-  const error = messages.findLast((message) => message.type === "idle")?.error ?? messages.findLast((message) => message.error !== undefined)?.error;
-  return error === undefined ? undefined : describeError(error);
-}
-
-function describeError(error: StructuredError): string {
-  const body = error.response?.body.trim() ?? "";
-  return [
-    `${error.type}${error.status === undefined ? "" : ` (${error.status})`}: ${error.message}`,
-    ...(body !== "" && !error.message.includes(body) ? [body.slice(0, 500)] : []),
-    ...(error.retryAfterMs === undefined ? [] : [`retry after ${error.retryAfterMs}ms`]),
-  ].join("; ");
 }
 
 /**

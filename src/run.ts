@@ -154,7 +154,7 @@ function describeRun(
 }
 
 /** Resolves selected work for the definition's harness, through `adapter`, before any trials or credential lookups start. */
-export function resolveRun(definition: Definition, options: RunChoices, context: RunStart, adapter: HarnessAdapter) {
+function resolveRun(definition: Definition, options: RunChoices, context: RunStart, adapter: HarnessAdapter) {
   const tasks = selectTasks(definition, options);
   const { harness } = definition.execution;
   const seeded = Object.values(tasks).filter((task) => (task.execution.seed?.length ?? 0) > 0).map(({ id }) => id);
@@ -209,7 +209,7 @@ function verdictLabel(rubric: Rubric, judgment: Judgment): "passed" | "failed" |
  * search takes `shared`, that search's selected change. Null when the search selected no change that beat the starting
  * context, so there is nothing to compare.
  */
-export async function candidateChange(
+async function candidateChange(
   candidate: Candidate,
   search: (optimization: ContextOptimization) => Promise<OptimizationResult>,
   shared: ContextChange | null,

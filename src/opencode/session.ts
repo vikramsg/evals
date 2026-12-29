@@ -20,7 +20,7 @@ export type OpenRunAccess = (model: Model, sessionModel: Model) => Promise<RunMo
 /** The host effects OpenCode sessions use: the sandbox runtime and the runner's runtime paths. */
 export type OpenCodeEffects = { openSandbox: typeof openSandbox; sessionRuntime: typeof sessionRuntime };
 
-export type OpenCodeSessions = {
+type OpenCodeSessions = {
   launch: SessionLaunch;
   agent: string;
   permissions: Array<PermissionRule>;
@@ -79,7 +79,7 @@ async function readSessionReport(state: string): Promise<SessionReport> {
 }
 
 /** Runs each session as the OpenCode agent inside the sandbox. Disposing it closes the sandbox. */
-export function openCodeSessionRunner(sessions: OpenCodeSessions): SessionRunner {
+function openCodeSessionRunner(sessions: OpenCodeSessions): SessionRunner {
   const place = { sessionsRoot: sessions.sessionsRoot, node: sessions.runtime.node };
   return {
     run: (job, capture) => runSession(place, async (sessionJob, environment) => {

@@ -37,7 +37,7 @@ function installDirectory(name: string, manifest: string): string {
 }
 
 /** The install directories holding the runner's packages and their transitive dependencies. */
-export async function dependencyDirectories(names: ReadonlyArray<string>, from: string | URL): Promise<Array<string>> {
+async function dependencyDirectories(names: ReadonlyArray<string>, from: string | URL): Promise<Array<string>> {
   const directories = new Set<string>();
   for (const name of names) {
     const manifest = dependencyManifest(name, from);
@@ -64,10 +64,10 @@ export async function sessionRuntime(entrypoint: string, repository: string, run
 }
 
 /** The denied host directories and tool search path for a sandbox platform. */
-export type HostSandbox = { denyRead: Array<string>; path: Array<string> };
+type HostSandbox = { denyRead: Array<string>; path: Array<string> };
 
 /** The sandbox settings of `platform`. Throws for a platform other than macOS and Linux. */
-export function hostSandbox(platform: NodeJS.Platform): HostSandbox {
+function hostSandbox(platform: NodeJS.Platform): HostSandbox {
   switch (platform) {
     case "darwin":
       return {
@@ -116,7 +116,7 @@ export function sessionPolicy(
       ...extraReadPaths,
       join(directory, "..", "package.json"),
       runtime.entrypoint,
-      ...["runner", "auth", "model", "schema"].map((name) => join(directory, "opencode", `${name}${extension}`)),
+      ...["runner", "auth", "model", "schema", "transcript"].map((name) => join(directory, "opencode", `${name}${extension}`)),
       ...["harness", "json", "models", "session"].map((name) => join(directory, `${name}${extension}`)),
     ],
     allowWrite: [environment.home, environment.state, environment.workspace],
@@ -124,10 +124,10 @@ export function sessionPolicy(
   };
 }
 
-export type SandboxRun = { exitCode: number | null; stderr: string };
+type SandboxRun = { exitCode: number | null; stderr: string };
 
 /** What the sandbox runs: `argv` with exactly `env`, and the directories put first on its `PATH`. */
-export type SandboxCommand = { argv: ReadonlyArray<string>; env: Record<string, string>; pathPrefix?: ReadonlyArray<string> };
+type SandboxCommand = { argv: ReadonlyArray<string>; env: Record<string, string>; pathPrefix?: ReadonlyArray<string> };
 
 export type Sandbox = {
   /**
@@ -170,11 +170,12 @@ async function runProcess(command: string, args: ReadonlyArray<string>, env: Nod
 }
 
 /**
- * Starts SRT's proxies for `allowedHosts`. Every policy passed to `run` must allow the same hosts. Throws on a platform
- * other than macOS and Linux, and, from SRT, when Linux lacks `bwrap`, `socat` or `rg`.
+ * Starts SRT's proxies for `allowedHosts` on `platform`, this process's by default. Every policy passed to `run` must
+ * allow the same hosts. Throws on a platform other than macOS and Linux, and, from SRT, when Linux lacks `bwrap`,
+ * `socat` or `rg`.
  */
-export async function openSandbox(allowedHosts: ReadonlyArray<string>): Promise<Sandbox> {
-  const host = hostSandbox(process.platform);
+export async function openSandbox(allowedHosts: ReadonlyArray<string>, platform: NodeJS.Platform = process.platform): Promise<Sandbox> {
+  const host = hostSandbox(platform);
   await SandboxManager.initialize({
     network: {
       allowedDomains: [...allowedHosts],

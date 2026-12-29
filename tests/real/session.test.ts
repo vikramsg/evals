@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { z } from "zod";
-import { applyEdits, copyUpstreams, fetchUpstreams, hostGit, planFixture, readTree } from "../../src/fixture.ts";
+import { applyEdits, fixturePlanner, hostGit, prepareUpstreamCopies } from "../../src/fixture.ts";
 import { runTrial } from "../../src/execution.ts";
 import type { Git } from "../../src/fixture.ts";
 import type { ContextChange, FixtureSource, Trial } from "../../src/models.ts";
@@ -125,7 +125,7 @@ describe("trial", () => {
     );
     const changeCommit = await commitFiles(git, source, { "src/app.py": "print('two')\n", "docs/README.md": "# App\n\nPrints two.\n" }, "change");
     const fixture: FixtureSource = { baseCommit, changeCommit, exclude: ["private"], baseEdits: [] };
-    const [base, change] = await Promise.all([readTree(git, fixture.baseCommit), readTree(git, fixture.changeCommit)]);
+    const planFixture = fixturePlanner(git);
     for (const variant of ["candidate", "baseline"] as const) {
       upstream.setScript([
         { tool: "shell", arguments: { command: "git status --porcelain", description: "Show changes" } },
@@ -134,7 +134,7 @@ describe("trial", () => {
       ]);
       const before = upstream.requests.length;
       const trial: Trial = { id: `t-${variant}`, experimentId: "real", variant, index: 0 };
-      const plan = planFixture(fixture, { contextChange: variant === "candidate" ? contextChange : null, withheld }, base, change);
+      const plan = await planFixture(fixture, { contextChange: variant === "candidate" ? contextChange : null, withheld });
       const task = { prompt: "Update the documentation for these changes.", stopCondition: { kind: "completion" as const }, outcome: { kind: "files" as const, paths: ["docs/README.md"] }, plan, timeoutMs: 120_000 };
       const { outcome } = await runTrial({ runner: host, git }, trial, task, AbortSignal.timeout(150_000));
       const requests = upstream.requests.slice(before);
@@ -161,8 +161,8 @@ describe("trial", () => {
     const one = await commitFiles(git, source, { "file.txt": "first\n" }, "one");
     const two = await commitFiles(git, source, { "file.txt": "first\nsecond\n" }, "two");
     const three = await commitFiles(git, source, { "file.txt": "first\nsecond\nthird\n" }, "three");
-    const cache = await mkdtemp(join(host.sessionsRoot, "upstream-cache-"));
-    await fetchUpstreams(git, { scratch: { url: pathToFileURL(source).href, refs: { v1: one, v2: two } } }, cache);
+    const fixture: FixtureSource = { baseCommit: one, changeCommit: two, exclude: [], baseEdits: [], upstreamRepositories: { scratch: { url: pathToFileURL(source).href, refs: { v1: one, v2: two } } } };
+    const upstreamOf = await prepareUpstreamCopies(git, [fixture], await mkdtemp(join(host.sessionsRoot, "upstreams-")));
 
     const commands = [
       "git -C ../upstream/scratch log --format=%s",
@@ -184,7 +184,7 @@ describe("trial", () => {
       stopCondition: { kind: "completion" as const },
       outcome: { kind: "response" as const },
       plan,
-      upstream: (directory: string) => copyUpstreams(git, ["scratch"], cache, directory),
+      upstream: upstreamOf(fixture),
       timeoutMs: 120_000,
     };
     const { outcome } = await runTrial({ runner: host, git }, { id: "t-upstream", experimentId: "real", variant: "baseline", index: 0 }, task, AbortSignal.timeout(150_000));

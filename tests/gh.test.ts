@@ -2,8 +2,8 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { runGh } from "../src/gh.ts";
-import type { GhConfig, GhEffects } from "../src/gh.ts";
+import { main } from "../src/gh.ts";
+import type { GhConfig } from "../src/gh.ts";
 
 let workspace: string;
 const config: GhConfig = { repository: "octo/widgets", pullRequest: ".git/evals/pull-request.md" };
@@ -14,18 +14,23 @@ afterEach(async () => {
   await rm(workspace, { recursive: true, force: true });
 });
 
-/** Runs `gh` in the workspace on branch `topic`, with `log` as the output of every `git log`, and collects its streams. */
+/** Runs `gh` in the workspace on branch `topic`, with `log` as the output of every `git log`, and collects its streams and exit code. */
 async function gh(argv: ReadonlyArray<string>, options: { stdin?: string; log?: string } = {}) {
   let out = "";
   let err = "";
-  const effects: GhEffects = {
+  let code: number | undefined;
+  const effects: NonNullable<Parameters<typeof main>[2]> = {
+    argv,
     cwd: workspace,
     readStdin: async () => options.stdin ?? "",
     git: async (args) => (args[0] === "log" ? (options.log ?? "") : "topic\n"),
     out: (text) => (out += text),
     err: (text) => (err += text),
+    setExitCode: (exitCode) => {
+      code = exitCode;
+    },
   };
-  const code = await runGh(config, workspace, argv, effects);
+  await main(config, workspace, effects);
   return { code, out, err };
 }
 

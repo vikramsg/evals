@@ -14,7 +14,7 @@ import { FixturePath } from "./models.ts";
 import type { StandIn } from "./models.ts";
 
 /** What the stand-in `gh` reports and where it publishes: `pullRequest` is relative to the workspace. */
-export const GhConfig = z.strictObject({
+const GhConfig = z.strictObject({
   /** `owner/name`, which `gh repo view` and pull request URLs report. */
   repository: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/),
   pullRequest: FixturePath,
@@ -45,25 +45,42 @@ type PullRequest = {
   milestone?: string;
 };
 
-/** What `gh` reads and writes besides the pull request file. `git` resolves with stdout and rejects on failure. */
-export type GhEffects = {
+/**
+ * What `gh` reads and writes besides the pull request file: its arguments, working directory, streams and exit code.
+ * `git` resolves with stdout and rejects on failure.
+ */
+type GhEffects = {
+  argv: ReadonlyArray<string>;
   cwd: string;
   readStdin(): Promise<string>;
   git(args: ReadonlyArray<string>): Promise<string>;
   out(text: string): void;
   err(text: string): void;
+  setExitCode(code: number): void;
 };
 
-/** The stand-in's entry point: runs `gh` with this process's arguments and streams. */
-export async function main(config: unknown, workspace: string): Promise<void> {
+/** This process's arguments, working directory, streams and exit code, as the launcher runs the stand-in. */
+function processEffects(): GhEffects {
   const cwd = process.cwd();
-  process.exitCode = await runGh(GhConfig.parse(config), workspace, process.argv.slice(2), {
+  return {
+    argv: process.argv.slice(2),
     cwd,
     readStdin: () => text(process.stdin),
     git: (args) => runGit(args, cwd),
     out: (output) => process.stdout.write(output),
     err: (output) => process.stderr.write(output),
-  });
+    setExitCode: (code) => {
+      process.exitCode = code;
+    },
+  };
+}
+
+/**
+ * The stand-in's entry point, which its launcher calls with `config` and `workspace`: runs one `gh` call with
+ * `effects`, this process's by default, and sets the exit code.
+ */
+export async function main(config: unknown, workspace: string, effects: GhEffects = processEffects()): Promise<void> {
+  effects.setExitCode(await runGh(GhConfig.parse(config), workspace, effects));
 }
 
 function runGit(args: ReadonlyArray<string>, cwd: string): Promise<string> {
@@ -102,9 +119,9 @@ COMMANDS
 `;
 
 /** Runs one `gh` call against the workspace and resolves with its exit code. */
-export async function runGh(config: GhConfig, workspace: string, argv: ReadonlyArray<string>, effects: GhEffects): Promise<number> {
+async function runGh(config: GhConfig, workspace: string, effects: GhEffects): Promise<number> {
   try {
-    await dispatch(config, workspace, argv, effects);
+    await dispatch(config, workspace, effects);
     return 0;
   } catch (error) {
     const known = GhFailure.safeParse(error instanceof Error ? error.cause : undefined);
@@ -128,7 +145,8 @@ function builtinOutput(argv: ReadonlyArray<string>): string | undefined {
   return undefined;
 }
 
-async function dispatch(config: GhConfig, workspace: string, argv: ReadonlyArray<string>, effects: GhEffects): Promise<void> {
+async function dispatch(config: GhConfig, workspace: string, effects: GhEffects): Promise<void> {
+  const { argv } = effects;
   const builtin = builtinOutput(argv);
   if (builtin !== undefined) {
     effects.out(builtin);

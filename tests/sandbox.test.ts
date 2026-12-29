@@ -1,42 +1,54 @@
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { expect, test } from "vitest";
-import { dependencyDirectories, hostSandbox } from "../src/sandbox.ts";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { openSandbox, sessionRuntime } from "../src/sandbox.ts";
 
-test("a platform other than macOS and Linux is refused with the supported ones named", () => {
-  expect(() => hostSandbox("win32")).toThrow(/macOS.*Linux.*win32/);
+/** The packages the session runner loads inside the sandbox. */
+const runnerPackages = ["@anthropic-ai/sandbox-runtime", "@opencode/sdk", "commander", "undici", "zod"];
+
+let root: string;
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), "evals-runtime-")));
+});
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+/** Writes a package manifest for `name` in `directory`, its install directory. */
+async function installPackage(directory: string, name: string): Promise<void> {
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, "package.json"), JSON.stringify({ name }));
+}
+
+/** Writes an entrypoint at `source/cli.js` and returns the runtime the sandbox would allow for it. */
+async function runtimeFrom(source: string) {
+  await mkdir(source, { recursive: true });
+  await writeFile(join(source, "cli.js"), "");
+  return sessionRuntime(join(source, "cli.js"), "/repo", "/runs");
+}
+
+test("a platform other than macOS and Linux is refused with the supported ones named", async () => {
+  await expect(openSandbox([], "win32")).rejects.toThrow(/macOS.*Linux.*win32/);
 });
 
 test("the runtime allows the hoisted install directory where Node finds its packages", async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "evals-hoisted-")));
-  try {
-    const modules = join(root, "node_modules");
-    const dependency = join(modules, "@example", "runner");
-    const source = join(root, "packages", "evals", "dist");
-    await mkdir(dependency, { recursive: true });
-    await mkdir(source, { recursive: true });
-    await writeFile(join(dependency, "package.json"), JSON.stringify({ name: "@example/runner" }));
-    expect(await dependencyDirectories(["@example/runner"], join(source, "cli.js"))).toEqual([modules]);
-  } finally {
-    await rm(root, { recursive: true, force: true });
+  const modules = join(root, "node_modules");
+  for (const name of runnerPackages) {
+    await installPackage(join(modules, name), name);
   }
+  expect((await runtimeFrom(join(root, "packages", "evals", "dist"))).dependencies).toEqual([modules]);
 });
 
 test("the runtime allows both pnpm's dependency links and the virtual store with their targets", async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "evals-pnpm-")));
-  try {
-    const store = join(root, "node_modules", ".pnpm");
-    const lookup = join(store, "evals@0.1.0", "node_modules");
-    const source = join(lookup, "evals", "dist");
-    const dependency = join(store, "@example+runner@1.0.0", "node_modules", "@example", "runner");
-    await mkdir(source, { recursive: true });
-    await mkdir(dependency, { recursive: true });
-    await writeFile(join(dependency, "package.json"), JSON.stringify({ name: "@example/runner" }));
-    await mkdir(join(lookup, "@example"));
-    await symlink(relative(join(lookup, "@example"), dependency), join(lookup, "@example", "runner"));
-    expect(await dependencyDirectories(["@example/runner"], join(source, "cli.js"))).toEqual([lookup, store]);
-  } finally {
-    await rm(root, { recursive: true, force: true });
+  const store = join(root, "node_modules", ".pnpm");
+  const lookup = join(store, "evals@0.1.0", "node_modules");
+  for (const name of runnerPackages) {
+    const target = join(store, `${name.replace("/", "+")}@1.0.0`, "node_modules", name);
+    await installPackage(target, name);
+    const link = join(lookup, name);
+    await mkdir(join(link, ".."), { recursive: true });
+    await symlink(relative(join(link, ".."), target), link);
   }
+  expect((await runtimeFrom(join(lookup, "evals", "dist"))).dependencies).toEqual([lookup, store]);
 });

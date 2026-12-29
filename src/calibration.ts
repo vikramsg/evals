@@ -28,7 +28,7 @@ import { mapConcurrently, trackBudget } from "./orchestration.ts";
  * of those only the cases whose ID is in `cases`. Throws when `only` names no task or a listed case ID is in none of
  * the selected tasks.
  */
-export function expandCases(suite: CalibrationSuite, selection: Pick<CalibrationSelection, "only" | "cases">): Array<CalibrationCase> {
+function expandCases(suite: CalibrationSuite, selection: Pick<CalibrationSelection, "only" | "cases">): Array<CalibrationCase> {
   const tasks = Object.entries(suite.tasks).filter(([id]) => selection.only === undefined || id === selection.only);
   if (tasks.length === 0) {
     throw new Error(`no task with id ${selection.only}; the calibration file declares ${Object.keys(suite.tasks).join(", ")}`);
@@ -90,7 +90,7 @@ function mismatchesOf(rubric: Rubric, expect: CalibrationExpectation, judgment: 
 }
 
 /** Whether `judgment` meets `expect` for a case judged on `rubric`; an `error` judgment has no verdict to compare. */
-export function evaluateExpectation(rubric: Rubric, expect: CalibrationExpectation, judgment: Judgment): CalibrationVerdict {
+function evaluateExpectation(rubric: Rubric, expect: CalibrationExpectation, judgment: Judgment): CalibrationVerdict {
   switch (judgment.kind) {
     case "scored": {
       const mismatches = mismatchesOf(rubric, expect, judgment);
@@ -109,13 +109,13 @@ function countVerdicts(results: ReadonlyArray<CalibrationCaseResult>, kind: Cali
 }
 
 /** How a calibration run ended: its budget, what it spent and whether it was stopped. */
-export type CalibrationSpend = { budgetUSD: number; spentUSD: number; stopped: boolean };
+type CalibrationSpend = { budgetUSD: number; spentUSD: number; stopped: boolean };
 
 /**
  * Counts the case results. The judge is calibrated when at least one case ran and every case matched, and the run was
  * neither stopped nor over budget.
  */
-export function summarizeCalibration(
+function summarizeCalibration(
   model: Model,
   results: ReadonlyArray<CalibrationCaseResult>,
   { budgetUSD, spentUSD, stopped }: CalibrationSpend,
@@ -134,7 +134,7 @@ export function summarizeCalibration(
 }
 
 /** Reads `file` as UTF-8 JSON and parses it. Throws when it is not JSON or not a valid calibration suite. */
-export async function loadCalibrationSuite(file: string, read: (path: string) => Promise<string>): Promise<CalibrationSuite> {
+async function loadCalibrationSuite(file: string, read: (path: string) => Promise<string>): Promise<CalibrationSuite> {
   const parsed = safeParseJson(await read(file), CalibrationSuite);
   if (parsed.kind === "json") {
     throw new Error(`${file} is not valid JSON: ${parsed.error.message}`, { cause: parsed.error });
@@ -146,7 +146,7 @@ export async function loadCalibrationSuite(file: string, read: (path: string) =>
 }
 
 /** What one calibration run is limited by: the selection's budget and concurrency, and a signal that stops it. */
-export type CalibrationLimits = Pick<CalibrationSelection, "budgetUSD" | "concurrency"> & { signal: AbortSignal };
+type CalibrationLimits = Pick<CalibrationSelection, "budgetUSD" | "concurrency"> & { signal: AbortSignal };
 
 /**
  * Judges `cases` with `effects.judge`, the judge model `model`, at most `limits.concurrency` at a time (default 3), and
@@ -158,7 +158,7 @@ export type CalibrationLimits = Pick<CalibrationSelection, "budgetUSD" | "concur
  *
  * Either way, every case without a scored judgment is an `error` result.
  */
-export async function runCalibration(
+async function runCalibration(
   model: Model,
   cases: ReadonlyArray<CalibrationCase>,
   limits: CalibrationLimits,

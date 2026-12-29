@@ -33,12 +33,12 @@ import { agentEvent, askedQuestions, callAfter, emptyTranscript, filesRead, reco
 import type { ToolCallPatch, Transcript } from "./transcript.ts";
 
 /** How every session starts agy: sandboxed commands, a worker process per session, stdio JSON-RPC and no telemetry. */
-export const agyArguments = ["acp", "--sandbox", "--process-per-session", "--stdio", "--disable-telemetry"];
+const agyArguments = ["acp", "--sandbox", "--process-per-session", "--stdio", "--disable-telemetry"];
 
 /** A running agy process. `exited` resolves once it and its output have ended. */
-export type AgyProcess = { stdin: Writable; stdout: Readable; exited: Promise<void>; stderr(): string; kill(): void };
+type AgyProcess = { stdin: Writable; stdout: Readable; exited: Promise<void>; stderr(): string; kill(): void };
 
-export type StartAgy = (argv: ReadonlyArray<string>, options: { cwd: string; env: Record<string, string> }) => AgyProcess;
+type StartAgy = (argv: ReadonlyArray<string>, options: { cwd: string; env: Record<string, string> }) => AgyProcess;
 
 /** What agy sessions need from the host. */
 export type AgyEffects = {
@@ -51,7 +51,7 @@ export type AgyEffects = {
   graceMs: number;
 };
 
-export type AgySessions = AgyEffects & {
+type AgySessions = AgyEffects & {
   harness: AgyHarness;
   /** Caps the tool calls of a session, so a looping session cannot run without bound. */
   maxStepsPerSession: number;
@@ -75,7 +75,7 @@ function killAgyGroup(child: ChildProcess): void {
 }
 
 /** Starts `agy` from the `PATH` in `env`, in its own process group so a last-resort kill reaches its workers. */
-export function startAgyProcess(argv: ReadonlyArray<string>, options: { cwd: string; env: Record<string, string> }): AgyProcess {
+function startAgyProcess(argv: ReadonlyArray<string>, options: { cwd: string; env: Record<string, string> }): AgyProcess {
   const child = spawn("agy", argv, { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-4000)));
@@ -393,7 +393,7 @@ async function driveAgy(sessions: AgySessions, job: SessionJob, environment: San
 }
 
 /** Runs each session in its own agy process. agy signs in by itself, and evals holds no credential of it to look for. */
-export function agySessionRunner(sessions: AgySessions): SessionRunner {
+function agySessionRunner(sessions: AgySessions): SessionRunner {
   return {
     run: (job, capture) => runSession(sessions, (sessionJob, environment) => driveAgy(sessions, sessionJob, environment), job, capture),
     containsCredential: () => false,
