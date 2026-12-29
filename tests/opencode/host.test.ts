@@ -1,10 +1,10 @@
 import { access } from "node:fs/promises";
 import { describe, expect, test } from "vitest";
-import type { Model } from "../src/models.ts";
-import { openModelCaller, openRunAccess } from "../src/opencode/host.ts";
-import type { StoredCredential } from "../src/opencode/schema.ts";
-import { fakeEffects, fakeSessionLaunch, storedKey } from "./opencode-fakes.ts";
-import type { FakeOpenCode } from "./opencode-fakes.ts";
+import type { Model } from "../../src/models.ts";
+import { openModelCaller, openRunAccess } from "../../src/opencode/host.ts";
+import type { StoredCredential } from "../../src/opencode/schema.ts";
+import { fakeEffects, fakeSessionLaunch, storedKey } from "./fakes.ts";
+import type { FakeOpenCode } from "./fakes.ts";
 
 const azure: Model = { providerID: "azure", id: "gpt", variant: "low" };
 const anthropic: Model = { providerID: "anthropic", id: "sonnet" };

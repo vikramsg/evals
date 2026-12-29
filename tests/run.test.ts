@@ -10,8 +10,8 @@ import type { AgyEffects } from "../src/agy/session.ts";
 import { openModelCaller, openRunAccess } from "../src/opencode/host.ts";
 import { run } from "../src/run.ts";
 import type { RunEffects, RunOptions } from "../src/run.ts";
-import { fakeAgy } from "./agy-fake.ts";
-import { fakeEffects, storedKey } from "./opencode-fakes.ts";
+import { fakeAgy } from "./agy/fakes.ts";
+import { fakeEffects, storedKey } from "./opencode/fakes.ts";
 
 const date = "2026-12-27T12:00:00.000Z";
 const id = "2026-12-27T120000Z";

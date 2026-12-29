@@ -3,12 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import type { AskedQuestion, StopCondition } from "../src/models.ts";
-import { prepareSessionAuth } from "../src/opencode/auth.ts";
-import { runSessionFile } from "../src/opencode/runner.ts";
-import { reportedRead, sessionError } from "../src/opencode/transcript.ts";
-import { runToStop, workspacePath } from "../src/session.ts";
-import type { DrivenSession } from "../src/session.ts";
+import type { AskedQuestion, StopCondition } from "../../src/models.ts";
+import { prepareSessionAuth } from "../../src/opencode/auth.ts";
+import { runSessionFile } from "../../src/opencode/runner.ts";
+import { reportedRead, sessionError } from "../../src/opencode/transcript.ts";
+import { runToStop, workspacePath } from "../../src/session.ts";
+import type { DrivenSession } from "../../src/session.ts";
 
 let dir: string;
 

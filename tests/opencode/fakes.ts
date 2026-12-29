@@ -1,9 +1,9 @@
-import { Secret } from "../src/credentials.ts";
-import type { SessionLaunch } from "../src/opencode/host.ts";
-import type { Model } from "../src/models.ts";
-import { openRunAccess } from "../src/opencode/host.ts";
-import type { HostClient, HostEffects, SessionAuthEffects } from "../src/opencode/host.ts";
-import type { StoredCredential } from "../src/opencode/schema.ts";
+import { Secret } from "../../src/credentials.ts";
+import type { SessionLaunch } from "../../src/opencode/host.ts";
+import type { Model } from "../../src/models.ts";
+import { openRunAccess } from "../../src/opencode/host.ts";
+import type { HostClient, HostEffects, SessionAuthEffects } from "../../src/opencode/host.ts";
+import type { StoredCredential } from "../../src/opencode/schema.ts";
 
 /** What a fake OpenCode serves: each provider's settings and config block, and the models it lists. */
 type Settings = Record<string, string>;
