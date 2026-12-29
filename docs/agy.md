@@ -4,10 +4,10 @@ How task sessions on the Antigravity CLI (`agy`) differ from sessions on OpenCod
 
 ## Running a task on agy
 
-`agy` must be on `PATH` and signed in (`agy acp --login`). Select it in a definition's execution harness, where `model` is an agy model ID such as `gemini-4-neon-high`:
+`agy` must be on `PATH` and signed in (`agy acp --login`). Select it in a definition's execution harness, where `model` is an agy model ID:
 
 ```ts
-execution: { harness: { kind: "agy", model: "<slug>", permissions: [...] }, fixture: ... }
+execution: { harness: { kind: "agy", model: "gemini-4-neon-high", permissions: [...] }, fixture: ... }
 ```
 
 ## How agy differs from OpenCode
@@ -16,26 +16,20 @@ execution: { harness: { kind: "agy", model: "<slug>", permissions: [...] }, fixt
 | --- | --- | --- |
 | Where the harness runs | In the sandbox runtime, with a fresh home | On the host, with the host `HOME` and network access |
 | What is sandboxed | The whole harness | Only shell commands, in `agy`'s no-network `--sandbox` |
-| `harness.permissions` | Applied by OpenCode inside the sandbox | Applied to each action `agy` asks about |
+| `harness.permissions` | Applied by OpenCode to every action, including edits | Applied to each action `agy` asks about, which excludes workspace edits |
 | Session credential | A provider credential stored in OpenCode, or Claude Code sign-in | The user's `agy` sign-in |
 | Cost | Counts toward `--budget-usd` | Reported as 0, so never counts toward `--budget-usd` |
 | `seed` history | Supported | Not supported |
 
+- `agy` runs in `accept-edits` mode, so it edits files in the workspace without asking, and `harness.permissions` does not apply to those edits.
 - For each action `agy` asks about, evals denies paths outside the workspace, `agy`'s data directory `~/.gemini/`, unsandboxed commands, MCP tools and URLs, then applies `harness.permissions`.
 - Because `agy` runs with the host `HOME`, global `~/.gemini/` config such as hooks or skills can still load, even though the agent cannot read `~/.gemini/`. Keep that config out of the way of an eval, or account for it as part of the harness.
 - Judgment and optimization call `environment.model` through OpenCode.
-- Stop conditions (`file-created`, `question`), timeouts and step caps end the session cleanly, so a stopped session still leaves an outcome to score.
 - `agy` sessions appear in the user's `agy` history.
 
 ## Minimizing agy usage
 
-`agy` sessions draw on the user's account quota, run on the host with the host `HOME`, and are not capped by `--budget-usd`, so run as few as an answer needs.
-
-### Testing
-
-Live automated tests in `tests/real/` run OpenCode only, never `agy`.
-
-### Evals: the proxy loop
+`agy` sessions draw on the user's account quota, run on the host with the host `HOME`, and are not capped by `--budget-usd`, so run as few as an answer needs. Live automated tests in `tests/real/` run OpenCode only, never `agy`.
 
 Calibration, search and comparison take many sessions. Run them on a proxy: another harness and model whose baseline reproduces the same failure as `agy`. Spend `agy` sessions only at the two ends:
 

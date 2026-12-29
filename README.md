@@ -22,7 +22,7 @@ npm install -g @vikramsg/evals
 ## Session isolation
 
 - OpenCode sessions run in Anthropic's sandbox runtime: each reads and writes only its own session directories and reaches only its model provider's host.
-- agy sessions run in a fresh workspace. Only their shell commands run in agy's no-network `--sandbox`; agy itself runs on the host with the host's network access. Reads and edits are kept to the workspace for every action agy asks about, and the harness's `permissions` apply there too.
+- agy sessions run on the host in a fresh workspace, with only their shell commands sandboxed; see [the agy harness](docs/agy.md).
 - agy sessions appear in your agy history.
 
 ## Run an experiment
@@ -32,7 +32,7 @@ evals run ./experiment.ts --budget-usd 15          # run an experiment
 evals calibrate ./calibration.json --budget-usd 1  # calibrate a judge
 ```
 
-A definition's `execution.harness` picks the agent its task sessions run in: OpenCode (`kind: "opencode"`) or the Antigravity CLI (`kind: "agy"`), each with its own model. agy cannot continue earlier turns, so tasks with a `seed` need OpenCode. See [the agy harness](docs/agy.md) for how agy sessions differ and how to keep agy runs few.
+A definition's `execution.harness` picks the agent its task sessions run in: OpenCode (`kind: "opencode"`) or the Antigravity CLI (`kind: "agy"`), each with its own model. agy cannot continue earlier turns, so tasks with a `seed` need OpenCode.
 
 See `evals <command> --help` for flags, and `evals api get /api/schema/definition` and `evals api get /api/doc` for the definition and calibration schemas.
 
