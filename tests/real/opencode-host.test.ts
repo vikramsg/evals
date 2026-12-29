@@ -68,7 +68,7 @@ async function searchRound(optimization: ContextOptimization, turns: Array<Turn>
       feedback: examples.map(({ task, slot }) => ({ trialId: `${task}-${slot}`, passed: false, score: proposal ? 0.5 : 0, response: "A review.", reasons: ["It missed the point."] })),
     }),
   };
-  const result = await optimizeContext(optimization, { tasks: [{ id: "review", prompt: "Review this change." }] }, [{ path: "REVIEW.md", content: "- Coding\n" }], deps);
+  const result = await optimizeContext(optimization, { problem: "Reviews bury the point.", tasks: [{ id: "review", prompt: "Review this change." }] }, [{ path: "REVIEW.md", content: "- Coding\n" }], deps);
   const requests = upstream.requests.slice(before).filter((request) => request.body.model === model.id && !JSON.stringify(request.body.input).includes("You name conversations"));
   expect(requests.every((request) => request.headers["api-key"] === fakeRealKey && (request.body.tools ?? []).length === 0)).toBe(true);
   return { requests: requests.length, edits: result.selectedChange?.edits };

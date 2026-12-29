@@ -90,7 +90,7 @@ function selectTasks(definition: Definition, choices: RunChoices): Record<string
   }]));
 }
 
-function resolveSharedSearch(search: DefinitionSearch, tasks: Record<string, ResolvedTask>, only?: string): SearchPlan | undefined {
+function resolveSharedSearch(search: DefinitionSearch, tasks: Record<string, ResolvedTask>, only?: string): Omit<SearchPlan, "problem"> | undefined {
   const consumers = Object.values(tasks).filter((task) => Object.values(task.execution.candidates).some((candidate) => "search" in candidate));
   if (consumers.length === 0) {
     return undefined;
@@ -311,17 +311,17 @@ type Comparison = { kind: "baseline-only" }
   | { kind: "compare"; changes: ReadonlyMap<string, ContextChange>; skipped: ReadonlyArray<string> }
   | { kind: "skip"; skipped: ReadonlyArray<string> };
 
-type RunSearch = (key: string, search: SearchPlan, label: SearchLabel) => Promise<OptimizationResult>;
+type RunSearch = (key: string, search: Omit<SearchPlan, "problem">, label: SearchLabel) => Promise<OptimizationResult>;
 
 /** The run's model, with each call stopped when the run stops or after the judgment timeout. */
 function timedModelCaller(run: RunContext): ModelCaller {
   return (prompt, signal) => run.model(prompt, AbortSignal.any([run.signal, AbortSignal.timeout(run.judgmentTimeoutMs), ...(signal ? [signal] : [])]));
 }
 
-function searchForRun(run: RunContext, files: RunFiles, optimize: typeof optimizeContext): RunSearch {
+function searchForRun(run: RunContext, files: RunFiles, optimize: typeof optimizeContext, problem: string): RunSearch {
   const timedModel = timedModelCaller(run);
   return async (key, search, label) => {
-    const result = await searchContext(search, join(files.out, key), {
+    const result = await searchContext({ problem, ...search }, join(files.out, key), {
       plan: run.plan, optimize, log: files.log, model: timedModel, admit: run.budget.admit, spend: run.budget.spend,
       steps: (task, dir, planOf) => trialSteps(run, task, dir, planOf),
     });
@@ -505,7 +505,7 @@ export async function run(options: RunOptions, access: RunAccess, entrypoint: st
       plan: fixturePlanner(options.git),
       upstreamOf: await prepareUpstreamCopies(options.git, selected.map(({ fixture }) => fixture), root),
     };
-    const search = searchForRun(context, files, effects.optimize);
+    const search = searchForRun(context, files, effects.optimize, configuration.problem);
     const change = shared === undefined ? null : (await search("shared-search", shared, { taskIds: shared.tasks.map(({ id }) => id) })).selectedChange;
     const results = await compareTasks(context, selected, files, (task) => resolveComparison(task, change, search));
     const { holdout } = configuration.experiment;

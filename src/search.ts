@@ -12,6 +12,8 @@ export type SearchTask = { id: string; execution: TrialExecution; fixture: Fixtu
 type StartingTask = { task: SearchTask; starting: FixturePlan };
 
 export type SearchPlan = {
+  /** The definition's problem, which the optimizer rewrites the context to address. */
+  problem: string;
   tasks: ReadonlyArray<SearchTask>;
   otherConsumers: ReadonlyArray<SearchTask>;
   optimization: ContextOptimization;
@@ -115,7 +117,7 @@ export async function searchContext(search: SearchPlan, dir: string, effects: Se
   const batches = join(dir, "search");
   await mkdir(batches, { recursive: true });
   const tasks = search.tasks.map(({ id, execution }) => ({ id, prompt: execution.prompt }));
-  const result = await effects.optimize(search.optimization, { tasks }, prepared.contexts, {
+  const result = await effects.optimize(search.optimization, { problem: search.problem, tasks }, prepared.contexts, {
     model: effects.model,
     admit: effects.admit,
     spend: effects.spend,

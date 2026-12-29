@@ -4,8 +4,9 @@
  *
  * - the starting texts are scored on the Pareto set, the first 60 examples;
  * - each round picks a parent from the per-example fronts and one file to rewrite, drawing from Ax's xorshift
- *   generator with its seed; a critic call summarizes the parent's feedback and up to two proposal calls rewrite the
- *   file, a rejected proposal's problem going into the next attempt;
+ *   generator with its seed; a critic call summarizes the general failure pattern in the parent's feedback, and up to
+ *   two proposal calls rewrite the file seeing the critic's summary in place of the trials' replies and the judges'
+ *   reasons, a rejected proposal's problem going into the next attempt;
  * - a child that scores a higher sum than its parent on every example is accepted and scored on the Pareto set;
  * - after an accepted child, a merge of two candidates with a common ancestor may be tried, at most 5 times;
  * - the search stops after `maxProposals` rounds, as many rounds without a growing Pareto front, or once the
@@ -223,6 +224,8 @@ function metricBudget(contexts: ReadonlyArray<Context>, evaluate: EvaluateTexts,
 /** One GEPA search: what every round reads, and the candidates, scores and counters rounds change. */
 type Search = {
   readonly call: StructuredCaller;
+  /** The problem the context files should address. */
+  readonly problem: string;
   readonly rand: () => number;
   readonly examples: ReadonlyArray<Example>;
   readonly paretoSet: ReadonlyArray<Example>;
@@ -437,7 +440,8 @@ async function scoreMerge(search: Search, { i, j, a }: { i: number; j: number; a
 async function proposeChild(search: Search, round: number, parent: Candidate, parentEval: BatchEvaluation): Promise<{ target: Target; proposedCfg: Config }> {
   const target = search.picker.pick(round, search.rand);
   search.picker.recordProposal(target.id);
-  const proposedCfg: Config = { ...parent.cfg, [target.id]: await proposeValue(search.call, target, parent.cfg[target.id] ?? target.current, parentEval.rows) };
+  const feedbackSummary = await summarizeFeedback(search.call, target.id, search.problem, parentEval.rows);
+  const proposedCfg: Config = { ...parent.cfg, [target.id]: await proposeValue(search.call, target, parent.cfg[target.id] ?? target.current, feedbackSummary) };
   return { target, proposedCfg };
 }
 
@@ -477,10 +481,10 @@ async function tryReflect(search: Search, round: number, fronts: ReadonlyArray<S
   return "accepted";
 }
 
-/** What GEPA searches from and through: the starting files, the tasks' prompts, and how texts are scored and validated. */
+/** What GEPA searches from and through: the starting files, the problem they address, and how texts are scored and validated. */
 export type GepaSearch = {
   contexts: ReadonlyArray<Context>;
-  tasks: ReadonlyArray<{ prompt: string }>;
+  problem: string;
   evaluate: EvaluateTexts;
   validate: (value: string) => string | undefined;
 };
@@ -490,13 +494,12 @@ export async function optimizeWithGepa(
   maxProposals: number,
   call: StructuredCaller,
   examples: ReadonlyArray<Example>,
-  { contexts, tasks, evaluate, validate }: GepaSearch,
+  { contexts, problem, evaluate, validate }: GepaSearch,
 ): Promise<void> {
-  const prompts = [...new Set(tasks.map((task) => `“${task.prompt}”`))].join(" or ");
   const targets = contexts.map((context): Target => ({
     id: componentKey(context.path),
     current: context.content,
-    description: `The whole of ${context.path}, guidance an agent in this repository reads when asked: ${prompts}`,
+    description: `The whole of ${context.path}, repository guidance read by agents in this repository. Problem to address: ${problem}`,
     validate,
   }));
   const paretoSet = examples.slice(0, paretoSetSize);
@@ -509,7 +512,7 @@ export async function optimizeWithGepa(
   }
   const candidates: Array<Candidate> = [{ cfg: { ...baseCfg }, parent: undefined, score: baseline.average }];
   const search: Search = {
-    call, rand: xorshift(), examples, paretoSet, picker: componentPicker(targets), budget,
+    call, problem, rand: xorshift(), examples, paretoSet, picker: componentPicker(targets), budget,
     candidates, perInstanceScores: [baseline.scalars], archiveSize: paretoFront(candidates).length, stagnation: 0,
     lastIterFoundNewProgram: false, merges: { due: 0, tested: 0, attempted: new Set(), compositions: new Set() },
   };
@@ -531,24 +534,34 @@ export async function optimizeWithGepa(
 }
 
 /**
- * Asks the critic to summarize the parent's feedback, then asks for a new value of the target up to twice, the second
- * time with why the first was rejected. Returns the current value when no attempt gives a usable one.
+ * Asks the critic for the general failure pattern behind the scored examples, the only feedback a proposal sees, so that
+ * a proposal sees no task's details or judge's checks except through the critic.
  */
-async function proposeValue(call: StructuredCaller, target: Target, currentValue: string, tuples: ReadonlyArray<Tuple>): Promise<string> {
-  const minibatch = { name: "minibatch", meaning: "Array of {input, prediction, score}", value: tuples };
+async function summarizeFeedback(call: StructuredCaller, targetId: string, problem: string, tuples: ReadonlyArray<Tuple>): Promise<string> {
   const critic = await call(
-    rolePrompt("Summarize what the scored examples say about the target program, as concise program-focused feedback.", [
-      { name: "targetId", meaning: "Target program ID", value: target.id },
-      minibatch,
-    ]),
+    rolePrompt(
+      "Summarize the general failure pattern underlying the scored examples, as concise feedback on the guidance the target gives. Do not name task-specific files, commands or prompts, and do not repeat the wording of rubric checks.",
+      [
+        { name: "targetId", meaning: "Target program ID", value: targetId },
+        { name: "problem", meaning: "The general failure pattern to address", value: problem },
+        { name: "minibatch", meaning: "Array of {input, prediction, score}", value: tuples },
+      ],
+    ),
     CriticReply,
     criticSchema,
   );
-  const feedbackSummary = critic.feedbackSummary.trim();
+  return critic.feedbackSummary.trim();
+}
+
+/**
+ * Asks for a new value of the target from the critic's summary up to twice, the second time with why the first was
+ * rejected. Returns the current value when no attempt gives a usable one.
+ */
+async function proposeValue(call: StructuredCaller, target: Target, currentValue: string, feedbackSummary: string): Promise<string> {
   let previousValidationError: string | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
     const reply = await call(
-      rolePrompt("Propose an improved value for the component, guided by the feedback and the scored examples.", [
+      rolePrompt("Propose an improved value for the component, guided by the feedback.", [
         { name: "componentKey", meaning: "Component key", value: target.id },
         { name: "componentKind", meaning: "Free-form component kind hint", value: "context-file" },
         { name: "componentDescription", meaning: "What this string is used for", value: target.description },
@@ -556,7 +569,6 @@ async function proposeValue(call: StructuredCaller, target: Target, currentValue
         { name: "currentValue", meaning: "Current value of the component", value: currentValue },
         { name: "feedbackSummary", meaning: "Summarized feedback", value: feedbackSummary === "" ? undefined : feedbackSummary },
         { name: "previousValidationError", meaning: "Why the previous proposal was rejected; avoid repeating it", value: previousValidationError },
-        minibatch,
       ]),
       ProposalReply,
       proposalSchema,

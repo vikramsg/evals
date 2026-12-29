@@ -2,10 +2,10 @@ import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { decidePermission } from "../src/agy/permissions.ts";
-import type { PermissionScope, ToolRequest } from "../src/agy/permissions.ts";
-import { callAfter, emptyTranscript, toolCallPatch } from "../src/agy/transcript.ts";
-import type { PermissionRule } from "../src/models.ts";
+import { decidePermission } from "../../src/agy/permissions.ts";
+import type { PermissionScope, ToolRequest } from "../../src/agy/permissions.ts";
+import { callAfter, emptyTranscript, toolCallPatch } from "../../src/agy/transcript.ts";
+import type { PermissionRule } from "../../src/models.ts";
 
 let root: string;
 let scope: PermissionScope;

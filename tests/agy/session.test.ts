@@ -2,11 +2,11 @@ import { mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { agyHarness } from "../src/agy/session.ts";
-import type { SessionJob } from "../src/environment.ts";
-import type { AgyHarness, PermissionRule, SessionReport } from "../src/models.ts";
-import { fakeAgy } from "./agy-fake.ts";
-import type { FakeAgy } from "./agy-fake.ts";
+import { agyHarness } from "../../src/agy/session.ts";
+import type { SessionJob } from "../../src/environment.ts";
+import type { AgyHarness, PermissionRule, SessionReport } from "../../src/models.ts";
+import { fakeAgy } from "./fakes.ts";
+import type { FakeAgy } from "./fakes.ts";
 
 let dir: string;
 /** Owns each test's harness models and session runners. */

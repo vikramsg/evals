@@ -1,7 +1,7 @@
 import { PassThrough, Readable, Writable } from "node:stream";
 import { agent, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
 import type { AgentContext, SessionUpdate } from "@agentclientprotocol/sdk";
-import type { AgyEffects } from "../src/agy/session.ts";
+import type { AgyEffects } from "../../src/agy/session.ts";
 
 /** What a fake agy's prompt turn can do while it runs. */
 type FakeTurn = {

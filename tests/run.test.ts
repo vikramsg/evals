@@ -10,8 +10,8 @@ import type { AgyEffects } from "../src/agy/session.ts";
 import { openModelCaller, openRunAccess } from "../src/opencode/host.ts";
 import { run } from "../src/run.ts";
 import type { RunEffects, RunOptions } from "../src/run.ts";
-import { fakeAgy } from "./agy-fake.ts";
-import { fakeEffects, storedKey } from "./opencode-fakes.ts";
+import { fakeAgy } from "./agy/fakes.ts";
+import { fakeEffects, storedKey } from "./opencode/fakes.ts";
 
 const date = "2026-12-27T12:00:00.000Z";
 const id = "2026-12-27T120000Z";
@@ -424,10 +424,16 @@ describe("run with a definition search", () => {
 test("a candidate compares its optimization's or its definition search's selected change, and is not compared when the search selected none", async () => {
   const searcher = { ...task, execution: { ...task.execution, candidates: { chosen: { search: "definition" as const }, local: { optimization }, manual: { contextChange: change } } } };
   const authored = { ...definition({ study: searcher }), search: { tasks: ["study"], optimization } };
-  const compared = await fakeRun("compared", authored, async () => optimized(change));
+  const problems: Array<string> = [];
+  const compared = await fakeRun("compared", authored, async (_optimization, search) => {
+    problems.push(search.problem);
+    return optimized(change);
+  });
   await compared.start({ budgetUSD: 10 });
   const selected = (await compared.result("study")).candidates;
   expect([selected.chosen?.trials, selected.local?.trials, selected.manual?.trials]).toEqual([1, 1, 1]);
+  // Both the definition's search and the candidate's own optimization address the definition's problem.
+  expect(problems).toEqual([authored.problem, authored.problem]);
   const none = await fakeRun("none-selected", authored, noChange);
   await none.start({ budgetUSD: 10 });
   const skipped = (await none.result("study")).candidates;

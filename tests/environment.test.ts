@@ -10,7 +10,7 @@ import type { Sandbox } from "../src/sandbox.ts";
 import { SessionRequest } from "../src/opencode/schema.ts";
 import { openCodeHarness } from "../src/opencode/session.ts";
 import type { SessionLaunch } from "../src/opencode/host.ts";
-import { fakeSessionLaunch, storedKey } from "./opencode-fakes.ts";
+import { fakeSessionLaunch, storedKey } from "./opencode/fakes.ts";
 
 let dir: string;
 /** Owns each test's harness models and session runners. */
