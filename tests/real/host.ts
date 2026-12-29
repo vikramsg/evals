@@ -39,18 +39,19 @@ export function fakeAzureEffects(baseURL: string, models: ReadonlyArray<string>)
   };
 }
 
-/** What every runner of the real host shares: the host's model access, the sandbox and runtime, and the sessions root. */
-type SharedSessions = { access: RunModelAccess; sandbox: Sandbox; runtime: Runtime; sessionsRoot: string };
+/**
+ * What every runner of the real host shares: the host's model access, the sandbox and runtime, the sessions root, and
+ * the stack that owns the runners.
+ */
+type SharedSessions = { access: RunModelAccess; sandbox: Sandbox; runtime: Runtime; sessionsRoot: string; resources: AsyncDisposableStack };
 
 /** A runner with `permissions`, opened through the OpenCode harness on the shared access and sandbox, which the real host closes. */
 async function sharedRunner(shared: SharedSessions, permissions: OpenCodeHarness["permissions"]) {
-  const { access, sandbox, runtime, sessionsRoot } = shared;
+  const { access, sandbox, runtime, sessionsRoot, resources } = shared;
   const adapter = openCodeHarness({ ...harness, permissions }, async () => ({ model: access.model, session: access.session, [Symbol.asyncDispose]: async () => {} }), {
     sessionRuntime,
     openSandbox: async () => ({ run: (policy, command, signal) => sandbox.run(policy, command, signal), [Symbol.asyncDispose]: async () => {} }),
   });
-  // Every resource the runner holds is shared, so nothing is left to dispose.
-  const resources = new AsyncDisposableStack();
   const models = await adapter.open(model, resources);
   return models.openSessionRunner({ maxStepsPerSession: 20, entrypoint: runtime.entrypoint, repository: runtime.repository, runs: runtime.runs, sessionsRoot, resources });
 }
@@ -75,7 +76,8 @@ export async function startRealHost() {
   });
   const { allowedHosts } = opencode.session;
   const sandbox = await openSandbox(allowedHosts);
-  const shared: SharedSessions = { access: opencode, sandbox, runtime, sessionsRoot };
+  const runners = new AsyncDisposableStack();
+  const shared: SharedSessions = { access: opencode, sandbox, runtime, sessionsRoot, resources: runners };
   // The task sessions' runner, with the sandbox and runtime it runs in.
   const host = Object.assign(await sharedRunner(shared, harness.permissions), { sandbox, runtime, sessionsRoot });
   return {
@@ -87,6 +89,7 @@ export async function startRealHost() {
     packageRoot,
     repository,
     async [Symbol.asyncDispose]() {
+      await runners.disposeAsync();
       await sandbox[Symbol.asyncDispose]();
       await opencode[Symbol.asyncDispose]();
       await upstream[Symbol.asyncDispose]();

@@ -9,10 +9,14 @@ import { fakeAgy } from "./agy-fake.ts";
 import type { FakeAgy } from "./agy-fake.ts";
 
 let dir: string;
+/** Owns each test's harness models and session runners. */
+let resources: AsyncDisposableStack;
 beforeEach(async () => {
   dir = await realpath(await mkdtemp(join(tmpdir(), "evals-agy-")));
+  resources = new AsyncDisposableStack();
 });
 afterEach(async () => {
+  await resources.disposeAsync();
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -33,8 +37,8 @@ function session(fake: FakeAgy = {}, options: { permissions?: Array<PermissionRu
   const agy = fakeAgy(fake, { dataDirectory: join(dir, "home", ".gemini"), ...(options.env && { env: options.env }) });
   const judge = { call: () => Promise.reject(new Error("no judge calls")), [Symbol.asyncDispose]: async () => {} };
   const adapter = agyHarness(harness(options.permissions), async () => judge, agy.effects);
-  const opening = adapter.open({ providerID: "azure", id: "judge" }, new AsyncDisposableStack()).then((models) =>
-    models.openSessionRunner({ maxStepsPerSession: options.maxSteps ?? 200, entrypoint: "", repository: "", runs: "", sessionsRoot: dir, resources: new AsyncDisposableStack() }),
+  const opening = adapter.open({ providerID: "azure", id: "judge" }, resources).then((models) =>
+    models.openSessionRunner({ maxStepsPerSession: options.maxSteps ?? 200, entrypoint: "", repository: "", runs: "", sessionsRoot: dir, resources }),
   );
   return { agy, run: async (overrides: Partial<SessionJob> = {}) => (await opening).run(job(overrides), async (_workspace, report) => report) };
 }

@@ -13,10 +13,14 @@ import type { SessionLaunch } from "../src/opencode/host.ts";
 import { fakeSessionLaunch, storedKey } from "./opencode-fakes.ts";
 
 let dir: string;
+/** Owns each test's harness models and session runners. */
+let resources: AsyncDisposableStack;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "evals-trial-"));
+  resources = new AsyncDisposableStack();
 });
 afterEach(async () => {
+  await resources.disposeAsync();
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -76,8 +80,8 @@ async function fakeHost(behave: (request: SessionRequest) => Promise<SandboxRun>
   const harness: OpenCodeHarness = { kind: "opencode", model: azureModel, agent: "build", permissions: [] };
   const access = { model: () => Promise.reject(new Error("no model calls")), session: launch, [Symbol.asyncDispose]: async () => {} };
   const adapter = openCodeHarness(harness, async () => access, { sessionRuntime: async () => runtime, openSandbox: async () => sandbox });
-  const models = await adapter.open(azureModel, new AsyncDisposableStack());
-  const host = await models.openSessionRunner({ ...runtime, maxStepsPerSession: 200, sessionsRoot: dir, resources: new AsyncDisposableStack() });
+  const models = await adapter.open(azureModel, resources);
+  const host = await models.openSessionRunner({ ...runtime, maxStepsPerSession: 200, sessionsRoot: dir, resources });
   return { host, runs, runtime };
 }
 

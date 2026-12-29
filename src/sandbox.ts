@@ -9,8 +9,8 @@ import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { addAbortListener } from "node:events";
 import { realpath } from "node:fs/promises";
-import { dirname, extname, join } from "node:path";
-import { dependencyDirectories, hostSandbox } from "./host-paths.ts";
+import { findPackageJSON } from "node:module";
+import { dirname, extname, join, sep } from "node:path";
 import type { SandboxEnvironment, SandboxPolicy } from "./models.ts";
 
 /** Host paths the sandbox needs to start the session runner. */
@@ -22,6 +22,36 @@ export type Runtime = {
   runs: string;
 };
 
+/** The manifest through which Node finds a bare package, before following its package link. */
+function dependencyManifest(name: string, from: string | URL): string {
+  const manifest = findPackageJSON(name, from);
+  if (manifest === undefined) {
+    throw new Error(`cannot resolve package ${name} from ${from}`);
+  }
+  return manifest;
+}
+
+/** The install directory of package `name` whose manifest is at `manifest`: one level up per segment of the name. */
+function installDirectory(name: string, manifest: string): string {
+  return name.split("/").reduce((parent) => dirname(parent), dirname(manifest));
+}
+
+/** The install directories holding the runner's packages and their transitive dependencies. */
+async function dependencyDirectories(names: ReadonlyArray<string>, from: string | URL): Promise<Array<string>> {
+  const directories = new Set<string>();
+  for (const name of names) {
+    const manifest = dependencyManifest(name, from);
+    directories.add(installDirectory(name, manifest));
+
+    const resolved = await realpath(manifest);
+    const segments = resolved.split(sep);
+    const store = segments.lastIndexOf(".pnpm");
+    // pnpm's links can point at sibling packages anywhere in the virtual store, including transitively.
+    directories.add(store === -1 ? installDirectory(name, resolved) : segments.slice(0, store + 1).join(sep));
+  }
+  return [...directories];
+}
+
 export async function sessionRuntime(entrypoint: string, repository: string, runs: string): Promise<Runtime> {
   const executable = await realpath(entrypoint);
   return {
@@ -31,6 +61,29 @@ export async function sessionRuntime(entrypoint: string, repository: string, run
     repository,
     runs,
   };
+}
+
+/** The denied host directories and tool search path for a sandbox platform. */
+type HostSandbox = { denyRead: Array<string>; path: Array<string> };
+
+/** The sandbox settings of `platform`. Throws for a platform other than macOS and Linux. */
+function hostSandbox(platform: NodeJS.Platform): HostSandbox {
+  switch (platform) {
+    case "darwin":
+      return {
+        denyRead: ["/Users", "/Volumes", "/private/tmp", "/private/var/folders"],
+        // The system and Homebrew tool directories, with the Command Line Tools first so git runs without the xcrun shim,
+        // which writes to the user's temp dir.
+        path: ["/Library/Developer/CommandLineTools/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"],
+      };
+    case "linux":
+      return {
+        denyRead: ["/home", "/root", "/tmp", "/var/tmp", "/mnt", "/media"],
+        path: ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"],
+      };
+    default:
+      throw new Error(`evals runs task sessions on macOS (sandbox-exec) or Linux (bubblewrap); ${platform} is not supported`);
+  }
 }
 
 /**
@@ -65,8 +118,6 @@ export function sessionPolicy(
       runtime.entrypoint,
       ...["runner", "auth", "model", "schema", "transcript"].map((name) => join(directory, "opencode", `${name}${extension}`)),
       ...["harness", "json", "models", "session"].map((name) => join(directory, `${name}${extension}`)),
-      // The gh stand-in, whose own module comes in `extraReadPaths`, imports gh-command.
-      ...(extraReadPaths.includes(join(directory, `gh${extension}`)) ? [join(directory, `gh-command${extension}`)] : []),
     ],
     allowWrite: [environment.home, environment.state, environment.workspace],
     allowedHosts: [...allowedHosts],
@@ -119,11 +170,12 @@ async function runProcess(command: string, args: ReadonlyArray<string>, env: Nod
 }
 
 /**
- * Starts SRT's proxies for `allowedHosts`. Every policy passed to `run` must allow the same hosts. Throws on a platform
- * other than macOS and Linux, and, from SRT, when Linux lacks `bwrap`, `socat` or `rg`.
+ * Starts SRT's proxies for `allowedHosts` on `platform`, this process's by default. Every policy passed to `run` must
+ * allow the same hosts. Throws on a platform other than macOS and Linux, and, from SRT, when Linux lacks `bwrap`,
+ * `socat` or `rg`.
  */
-export async function openSandbox(allowedHosts: ReadonlyArray<string>): Promise<Sandbox> {
-  const host = hostSandbox(process.platform);
+export async function openSandbox(allowedHosts: ReadonlyArray<string>, platform: NodeJS.Platform = process.platform): Promise<Sandbox> {
+  const host = hostSandbox(platform);
   await SandboxManager.initialize({
     network: {
       allowedDomains: [...allowedHosts],

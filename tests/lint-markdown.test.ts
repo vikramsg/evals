@@ -12,9 +12,9 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-/** Writes `files` under the root and checks them all. */
-async function check(files: Record<string, string>) {
-  for (const [path, content] of Object.entries(files)) {
+/** Writes the tracked `files` and the `untracked` ones under the root, and checks the tracked Markdown files. */
+async function check(files: Record<string, string>, untracked: Record<string, string> = {}) {
+  for (const [path, content] of Object.entries({ ...files, ...untracked })) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), content);
   }
@@ -28,11 +28,15 @@ test("accepts links that resolve, URLs and fragments, and ignores links in code"
   })).toEqual([]);
 });
 
-test("reports a relative link that does not resolve, on its line, or that leaves the repository", async () => {
+test("reports a relative link to a missing or untracked file, on its line, or that leaves the repository", async () => {
   const outside = `../${"../".repeat(root.split("/").length)}etc/hosts`;
-  expect(await check({ "docs/guide.md": `Intro.\nSee [the contract](contract.md)\nand [hosts](${outside}).\n` })).toEqual([
-    { file: "docs/guide.md", line: 2, message: "contract.md does not resolve to a file or directory" },
+  expect(await check(
+    { "docs/guide.md": `Intro.\nSee [the contract](contract.md)\nand [hosts](${outside}), [notes](notes.md).\n` },
+    { "docs/notes.md": "Local notes.\n" },
+  )).toEqual([
+    { file: "docs/guide.md", line: 2, message: "contract.md does not resolve to a tracked file or directory" },
     { file: "docs/guide.md", line: 3, message: `${outside} leaves the repository` },
+    { file: "docs/guide.md", line: 3, message: "notes.md does not resolve to a tracked file or directory" },
   ]);
 });
 
@@ -49,12 +53,15 @@ test("reports a skill link that leaves the skill's directory", async () => {
   ]);
 });
 
-test("reports a skill link to a README, relative or by URL", async () => {
+test("reports a skill link to a README, relative, by URL, bare or through its directory", async () => {
   expect(await check({
-    "skills/a/SKILL.md": "Read [the readme](README.md) and [upstream](https://github.com/o/r/blob/main/README.md#use).\n",
+    "skills/a/SKILL.md": "Read [the readme](README.md) and [upstream](https://github.com/o/r/blob/main/README.md#use).\nSee https://github.com/o/r/blob/main/README.md and [the docs](docs/).\n",
     "skills/a/README.md": "A.\n",
+    "skills/a/docs/README.md": "Docs.\n",
   })).toEqual([
     { file: "skills/a/SKILL.md", line: 1, message: "README.md links to a README from a skill" },
     { file: "skills/a/SKILL.md", line: 1, message: "https://github.com/o/r/blob/main/README.md#use links to a README from a skill" },
+    { file: "skills/a/SKILL.md", line: 2, message: "https://github.com/o/r/blob/main/README.md links to a README from a skill" },
+    { file: "skills/a/SKILL.md", line: 2, message: "docs/ links to a directory with a README from a skill" },
   ]);
 });

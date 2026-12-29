@@ -2,8 +2,8 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { runGh } from "../src/gh-command.ts";
-import type { GhConfig, GhEffects } from "../src/gh-command.ts";
+import { main } from "../src/gh.ts";
+import type { GhConfig } from "../src/gh.ts";
 
 let workspace: string;
 const config: GhConfig = { repository: "octo/widgets", pullRequest: ".git/evals/pull-request.md" };
@@ -18,15 +18,22 @@ afterEach(async () => {
 async function gh(argv: ReadonlyArray<string>, options: { stdin?: string; log?: string } = {}) {
   let out = "";
   let err = "";
-  const effects: GhEffects = {
+  const effects: NonNullable<Parameters<typeof main>[2]> = {
+    argv,
     cwd: workspace,
     readStdin: async () => options.stdin ?? "",
     git: async (args) => (args[0] === "log" ? (options.log ?? "") : "topic\n"),
     out: (text) => (out += text),
     err: (text) => (err += text),
   };
-  const code = await runGh(config, workspace, argv, effects);
-  return { code, out, err };
+  // `main` reports through the process's exit code, which the test process must not keep.
+  const before = process.exitCode;
+  try {
+    await main(config, workspace, effects);
+    return { code: process.exitCode, out, err };
+  } finally {
+    process.exitCode = before;
+  }
 }
 
 const published = () => readFile(join(workspace, config.pullRequest), "utf8").catch(() => null);
