@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { decidePermission } from "../src/agy/permissions.ts";
 import type { PermissionScope, ToolRequest } from "../src/agy/permissions.ts";
+import { callAfter, emptyTranscript, toolCallPatch } from "../src/agy/transcript.ts";
 import type { PermissionRule } from "../src/models.ts";
 
 let root: string;
@@ -19,7 +20,9 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-const request = (kind: string, paths: Array<string> = [], rest: Partial<ToolRequest> = {}): ToolRequest => ({ kind, title: undefined, paths, rawInput: undefined, ...rest });
+/** The request agy's tool call of `kind` makes, parsed as it is where it arrives. */
+const request = (kind: string, paths: Array<string> = [], rest: { title?: string; rawInput?: unknown } = {}): ToolRequest =>
+  callAfter(emptyTranscript, toolCallPatch({ toolCallId: "call", kind, locations: paths.map((path) => ({ path })), ...rest }));
 const allowed = async (tool: ToolRequest, rules: Array<PermissionRule> = []) => (await decidePermission(tool, scope, rules)).allow;
 
 describe("decidePermission", () => {
@@ -47,17 +50,27 @@ describe("decidePermission", () => {
     expect(await allowed(request("edit", [join(root, "upstream", "repo", "HEAD")]))).toBe(false);
   });
 
-  test("denies fetches, MCP tools, URLs and commands that ask to leave agy's sandbox", async () => {
+  test("denies fetches, MCP tools and commands that ask to leave agy's sandbox", async () => {
     for (const tool of [
-      request("fetch"),
-      request("other", [], { title: "mcp__github__create_issue" }),
-      request("execute", [], { rawInput: { command: "curl https://example.com" } }),
+      request("fetch", [], { rawInput: { url: "https://example.com" } }),
+      request("other", [], { title: "mcp__github__list_issues" }),
+      request("mcp", [], { title: "list_issues" }),
       request("execute", [], { title: "ls", rawInput: { command: "ls", bypassSandbox: true } }),
-      request("execute", [], { title: "Run unsandboxed: make" }),
+      request("execute", [], { rawInput: { command: "make", bypass_sandbox: true } }),
     ]) {
       expect(await allowed(tool), JSON.stringify(tool)).toBe(false);
     }
-    expect(await allowed(request("execute", [], { rawInput: { command: "ls" } }))).toBe(true);
+  });
+
+  test("allows commands and edits that only mention URLs or MCP", async () => {
+    for (const tool of [
+      request("execute", [], { rawInput: { command: 'gh pr create --body "See https://github.com/vikramsg/evals"' } }),
+      request("execute", [], { title: "rg mcp src/", rawInput: { command: ["rg", "mcp", "src/"] } }),
+      request("edit", ["README.md"], { title: "Link https://example.com", rawInput: { file_path: "README.md", new_string: "[docs](https://example.com)" } }),
+      request("execute", [], { rawInput: { command: "ls", bypassSandbox: false } }),
+    ]) {
+      expect(await allowed(tool), JSON.stringify(tool)).toBe(true);
+    }
   });
 
   test("applies the harness's rules to commands and workspace paths, the last matching rule winning, and allows what no rule matches", async () => {

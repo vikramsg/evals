@@ -15,18 +15,20 @@ import type {
   SessionNotification,
 } from "@agentclientprotocol/sdk";
 import { spawn } from "node:child_process";
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { runSession } from "../environment.ts";
 import type { SessionJob, SessionRunner } from "../environment.ts";
+import type { HarnessAdapter } from "../harness.ts";
 import type { AgyHarness, AskedQuestion, SandboxEnvironment, SessionEnd, SessionReport } from "../models.ts";
 import { runToStop } from "../session.ts";
 import type { DrivenSession, Stop } from "../session.ts";
 import { decidePermission, ruleEffect } from "./permissions.ts";
 import type { PermissionScope } from "./permissions.ts";
 import { AgyNewSession, AgyPromptResult, ElicitationForm } from "./schema.ts";
-import { agentEvent, askedQuestions, emptyTranscript, recordText, recordToolCall, toolCallPatch } from "./transcript.ts";
-import type { ToolCall, ToolCallPatch, Transcript } from "./transcript.ts";
+import { agentEvent, askedQuestions, callAfter, emptyTranscript, filesRead, recordDenied, recordText, recordToolCall, stepsTaken, toolCallPatch } from "./transcript.ts";
+import type { ToolCallPatch, Transcript } from "./transcript.ts";
 
 /** How every session starts agy: sandboxed commands, a worker process per session, stdio JSON-RPC and no telemetry. */
 export const agyArguments = ["acp", "--sandbox", "--process-per-session", "--stdio", "--disable-telemetry"];
@@ -123,12 +125,20 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 /** How a prompt turn ended: agy's result, or the error its request failed with. */
 type TurnEnd = { kind: "result"; result: AgyPromptResult } | { kind: "error"; error: string };
 
+/** Why the session cancelled a turn: the driver's interrupt for a stop, the step cap, or the session's deadline. */
+type CancelReason = "interrupt" | "max-steps" | "deadline";
+
 /**
- * Where the session's prompt turn is: not sent, running in the session agy opened and whether it was cancelled, ended,
- * or given up on after a cancel.
+ * Where the session's prompt turn is: not sent; running in the session agy opened; cancelled and waiting for agy to end
+ * it; ended, by itself or after a cancel; or given up on when agy did not end a cancelled turn in time.
  */
-type TurnState = { kind: "idle" } | { kind: "running"; sessionId: string; cancelled: boolean } | { kind: "ended"; end: TurnEnd } | { kind: "abandoned" };
-type RunningTurn = Extract<TurnState, { kind: "running" }>;
+type TurnState =
+  | { kind: "idle" }
+  | { kind: "running"; sessionId: string }
+  | { kind: "cancelling"; sessionId: string; reason: CancelReason }
+  | { kind: "ended"; end: TurnEnd; reason: "completed" | CancelReason }
+  | { kind: "abandoned"; reason: CancelReason };
+type EndedTurn = Extract<TurnState, { kind: "ended" }>;
 
 type PendingQuestion = { questions: Array<AskedQuestion>; answer(response: CreateElicitationResponse): void };
 
@@ -139,15 +149,14 @@ type LiveSession = {
   readonly scope: PermissionScope;
   turn: TurnState;
   transcript: Transcript;
-  overSteps: boolean;
   /** Questions the agent raised that nobody answered yet, oldest first. */
   questions: Array<PendingQuestion>;
   /** Resolves once the turn ends or is given up on. */
   readonly settled: PromiseWithResolvers<void>;
 };
 
-/** Whether the turn is running and not cancelled, so agy's requests for it still get answers. */
-const acceptsRequests = (turn: TurnState): turn is RunningTurn => turn.kind === "running" && !turn.cancelled;
+/** Whether agy's turn is in flight, running or cancelling, so it can still send updates and finish. */
+const inFlight = (turn: TurnState): turn is Extract<TurnState, { kind: "running" | "cancelling" }> => turn.kind === "running" || turn.kind === "cancelling";
 
 function answerQuestions(live: LiveSession): void {
   for (const question of live.questions.splice(0)) {
@@ -156,44 +165,41 @@ function answerQuestions(live: LiveSession): void {
 }
 
 /** Sends `session/cancel` for a running turn once, and gives up on it if agy does not end it within the grace period. */
-function cancelTurn(live: LiveSession, agent: ClientContext): void {
-  if (!acceptsRequests(live.turn)) {
+function cancelTurn(live: LiveSession, agent: ClientContext, reason: CancelReason): void {
+  if (live.turn.kind !== "running") {
     return;
   }
   const { sessionId } = live.turn;
-  live.turn = { kind: "running", sessionId, cancelled: true };
+  live.turn = { kind: "cancelling", sessionId, reason };
   agent.notify("session/cancel", { sessionId }).catch(() => {});
   answerQuestions(live);
   void elapsed(live.sessions.graceMs).then(() => {
-    if (live.turn.kind === "running") {
-      live.turn = { kind: "abandoned" };
+    if (live.turn.kind === "cancelling") {
+      live.turn = { kind: "abandoned", reason: live.turn.reason };
       live.settled.resolve();
     }
   });
 }
 
 function endTurn(live: LiveSession, end: TurnEnd): void {
-  if (live.turn.kind === "running") {
-    live.turn = { kind: "ended", end };
+  if (inFlight(live.turn)) {
+    live.turn = { kind: "ended", end, reason: live.turn.kind === "cancelling" ? live.turn.reason : "completed" };
   }
   live.settled.resolve();
 }
 
-/** Records a tool call; past the step cap, each distinct call counting once, the turn is cancelled. */
-function recordCall(live: LiveSession, patch: ToolCallPatch, agent: ClientContext): ToolCall {
-  const { transcript, call } = recordToolCall(live.transcript, patch, live.workspace);
-  live.transcript = transcript;
-  if (transcript.calls.size > live.sessions.maxStepsPerSession && !live.overSteps) {
-    live.overSteps = true;
-    cancelTurn(live, agent);
+/** Records a tool call; past the step cap, each distinct call the session allowed counting once, the turn is cancelled. */
+function recordCall(live: LiveSession, patch: ToolCallPatch, agent: ClientContext): void {
+  live.transcript = recordToolCall(live.transcript, patch);
+  if (stepsTaken(live.transcript) > live.sessions.maxStepsPerSession) {
+    cancelTurn(live, agent, "max-steps");
   }
-  return call;
 }
 
 function onUpdate(live: LiveSession, notification: SessionNotification, agent: ClientContext): void {
   const { turn } = live;
-  // Only the running turn's session speaks for this session.
-  const event = turn.kind === "running" && notification.sessionId === turn.sessionId ? agentEvent(notification.update) : undefined;
+  // Only the turn's own session speaks for this session.
+  const event = inFlight(turn) && notification.sessionId === turn.sessionId ? agentEvent(notification.update) : undefined;
   if (event?.kind === "text") {
     live.transcript = recordText(live.transcript, event.text);
   } else if (event?.kind === "tool") {
@@ -201,21 +207,35 @@ function onUpdate(live: LiveSession, notification: SessionNotification, agent: C
   }
 }
 
+const cancelled: RequestPermissionResponse = { outcome: { outcome: "cancelled" } };
+
+/**
+ * Answers a permission request of the running turn. Only an allowed call is recorded; a denied one, even if agy
+ * announced it before asking, counts neither as a step nor as a read.
+ */
 async function onPermission(live: LiveSession, request: RequestPermissionRequest, agent: ClientContext): Promise<RequestPermissionResponse> {
-  const call = recordCall(live, toolCallPatch(request.toolCall), agent);
-  if (!acceptsRequests(live.turn)) {
-    return { outcome: { outcome: "cancelled" } };
+  if (live.turn.kind !== "running") {
+    return cancelled;
   }
-  const decision = await decidePermission(call, live.scope, live.sessions.harness.permissions);
+  const patch = toolCallPatch(request.toolCall);
+  const decision = await decidePermission(callAfter(live.transcript, patch), live.scope, live.sessions.harness.permissions);
+  if (live.turn.kind !== "running") {
+    return cancelled;
+  }
+  if (decision.allow) {
+    recordCall(live, patch, agent);
+  } else {
+    live.transcript = recordDenied(live.transcript, patch.id);
+  }
   // Never an `allow_always` or `reject_always` option, which agy would remember beyond this session.
   const option = request.options.find((candidate) => candidate.kind === (decision.allow ? "allow_once" : "reject_once"));
-  return option === undefined ? { outcome: { outcome: "cancelled" } } : { outcome: { outcome: "selected", optionId: option.optionId } };
+  return option === undefined ? cancelled : { outcome: { outcome: "selected", optionId: option.optionId } };
 }
 
 /** Declines a question the rules deny or that is no form; holds any other unanswered until the turn is cancelled. */
 function onElicitation(live: LiveSession, request: CreateElicitationRequest): Promise<CreateElicitationResponse> {
   const form = ElicitationForm.safeParse(request);
-  if (!form.success || !acceptsRequests(live.turn) || ruleEffect(live.sessions.harness.permissions, "question", ["*"]) === "deny") {
+  if (!form.success || live.turn.kind !== "running" || ruleEffect(live.sessions.harness.permissions, "question", ["*"]) === "deny") {
     return Promise.resolve({ action: "decline" });
   }
   const answer = Promise.withResolvers<CreateElicitationResponse>();
@@ -252,7 +272,7 @@ async function handshake(agent: ClientContext, harness: AgyHarness, workspace: s
 }
 
 function startTurn(live: LiveSession, agent: ClientContext, sessionId: string, prompt: string): void {
-  live.turn = { kind: "running", sessionId, cancelled: false };
+  live.turn = { kind: "running", sessionId };
   agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] })
     .then((result) => AgyPromptResult.parse(result))
     .then(
@@ -266,52 +286,54 @@ function drivenSession(live: LiveSession, agent: ClientContext, sessionId: strin
     async prompt() {
       startTurn(live, agent, sessionId, prompt);
       if (deadline.aborted) {
-        cancelTurn(live, agent);
+        cancelTurn(live, agent, "deadline");
       }
     },
     idle: () => live.settled.promise,
     async interrupt() {
-      if (live.turn.kind !== "running") {
+      if (!inFlight(live.turn)) {
         return false;
       }
-      cancelTurn(live, agent);
+      cancelTurn(live, agent, "interrupt");
       return true;
     },
     questions: async () => live.questions[0]?.questions ?? null,
   };
 }
 
-/** How the turn ended once the driver stopped it; a deadline or a turn agy never ended is a harness failure. */
-function finishedTurn(live: LiveSession, job: SessionJob, deadline: AbortSignal): TurnEnd {
-  if (deadline.aborted) {
+/** How the turn ended once the driver stopped it; a turn cancelled for the deadline, or one agy never ended, is a harness failure. */
+function finishedTurn(live: LiveSession, job: SessionJob): EndedTurn {
+  const { turn } = live;
+  if ((turn.kind === "ended" || turn.kind === "abandoned") && turn.reason === "deadline") {
     throw new Error(job.signal.aborted ? "the session was stopped" : `the session timed out after ${job.timeoutMs / 1000}s`);
   }
-  if (live.turn.kind !== "ended") {
+  if (turn.kind !== "ended") {
     throw new Error(`agy did not end its cancelled turn within ${live.sessions.graceMs / 1000}s`);
   }
-  return live.turn.end;
+  return turn;
 }
 
-function sessionEnd(ended: TurnEnd, overSteps: boolean, stop: Stop | null, maxSteps: number): SessionEnd {
-  if (ended.kind === "error") {
-    return { kind: "finished", outcome: "failed", error: ended.error };
+/** How the session ended: agy's error, the step cap, the stop the driver's interrupt made, or agy's own stop reason. */
+function sessionEnd({ end, reason }: EndedTurn, stop: Stop | null, maxSteps: number): SessionEnd {
+  if (end.kind === "error") {
+    return { kind: "finished", outcome: "failed", error: end.error };
   }
-  if (overSteps) {
+  if (reason === "max-steps") {
     return { kind: "finished", outcome: "max-steps", error: `agy made more than ${maxSteps} tool calls` };
   }
-  if (stop !== null && ended.result.stopReason === "cancelled") {
+  if (reason === "interrupt" && stop !== null && end.result.stopReason === "cancelled") {
     return stop;
   }
-  return ended.result.stopReason === "end_turn" ? { kind: "finished", outcome: "succeeded" } : { kind: "finished", outcome: ended.result.stopReason };
+  return end.result.stopReason === "end_turn" ? { kind: "finished", outcome: "succeeded" } : { kind: "finished", outcome: end.result.stopReason };
 }
 
-function sessionReport(live: LiveSession, ended: TurnEnd, stop: Stop | null): SessionReport {
-  const usage = ended.kind === "result" ? ended.result.usage : undefined;
+function sessionReport(live: LiveSession, ended: EndedTurn, stop: Stop | null): SessionReport {
+  const usage = ended.end.kind === "result" ? ended.end.result.usage : undefined;
   return {
     response: live.transcript.response,
-    end: sessionEnd(ended, live.overSteps, stop, live.sessions.maxStepsPerSession),
+    end: sessionEnd(ended, stop, live.sessions.maxStepsPerSession),
     models: [{ providerID: "agy", id: live.sessions.harness.model, variant: "default" }],
-    filesRead: [...live.transcript.filesRead],
+    filesRead: filesRead(live.transcript, live.workspace),
     costUSD: 0,
     tokens: { input: usage?.inputTokens ?? 0, output: usage?.outputTokens ?? 0, reasoning: usage?.thoughtTokens ?? 0 },
   };
@@ -319,8 +341,8 @@ function sessionReport(live: LiveSession, ended: TurnEnd, stop: Stop | null): Se
 
 /** Cancels a turn still running, closes agy's input, and kills agy only if it has not exited within the grace period. */
 async function shutdown(live: LiveSession, connection: ClientConnection, child: AgyProcess): Promise<void> {
-  if (live.turn.kind === "running") {
-    cancelTurn(live, connection.agent);
+  if (inFlight(live.turn)) {
+    cancelTurn(live, connection.agent, "interrupt");
     await live.settled.promise;
   }
   answerQuestions(live);
@@ -341,7 +363,6 @@ function liveSession(sessions: AgySessions, environment: SandboxEnvironment): Li
     scope: { workspace: environment.workspace, readOnly, denied: [sessions.dataDirectory] },
     turn: { kind: "idle" },
     transcript: emptyTranscript,
-    overSteps: false,
     questions: [],
     settled: Promise.withResolvers<void>(),
   };
@@ -354,12 +375,12 @@ async function driveAgy(sessions: AgySessions, job: SessionJob, environment: San
   const child = sessions.start(agyArguments, { cwd: environment.workspace, env: sessionEnvironment(sessions.env, job, environment) });
   const live = liveSession(sessions, environment);
   const connection = connectAgy(live, child);
-  const onDeadline = () => cancelTurn(live, connection.agent);
+  const onDeadline = () => cancelTurn(live, connection.agent, "deadline");
   try {
     const sessionId = await abortable(handshake(connection.agent, sessions.harness, environment.workspace), deadline);
     deadline.addEventListener("abort", onDeadline, { once: true });
     const stop = await runToStop(job.stopCondition, environment.workspace, drivenSession(live, connection.agent, sessionId, job.prompt, deadline));
-    return sessionReport(live, finishedTurn(live, job, deadline), stop);
+    return sessionReport(live, finishedTurn(live, job), stop);
   } catch (error) {
     const stderr = child.stderr().trim();
     throw new Error(`agy: ${message(error)}${stderr === "" ? "" : `; stderr: ${stderr}`}`, { cause: error });
@@ -375,5 +396,23 @@ export function agySessionRunner(sessions: AgySessions): SessionRunner {
     run: (job, capture) => runSession(sessions, (sessionJob, environment) => driveAgy(sessions, sessionJob, environment), job, capture),
     containsCredential: () => false,
     [Symbol.asyncDispose]: async () => {},
+  };
+}
+
+/** The agy harness: judge calls on OpenCode alone; sessions in agy, which cannot continue a seeded conversation. */
+export function agyHarness(harness: AgyHarness): HarnessAdapter {
+  return {
+    // agy sessions share one Google sign-in and its rate limits.
+    defaultConcurrency: 2,
+    supportsSeed: false,
+    async open(model, access, resources) {
+      const caller = resources.use(await access.openModelCaller(model));
+      return {
+        model: caller.call,
+        async openSessionRunner({ maxStepsPerSession, sessionsRoot, resources: owner, effects }) {
+          return owner.use(agySessionRunner({ ...effects.agy, harness, maxStepsPerSession, sessionsRoot, node: await realpath(process.execPath) }));
+        },
+      };
+    },
   };
 }

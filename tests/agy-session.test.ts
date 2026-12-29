@@ -209,4 +209,18 @@ describe("agy permission requests", () => {
     await run();
     expect(answers).toEqual([selected("once"), selected("no"), selected("no"), selected("no")]);
   });
+
+  test("a denied read, even one agy announced before asking, is neither a file read nor a step", async () => {
+    const { run } = session({
+      prompt: async (turn) => {
+        const toolCall = { toolCallId: "outside", kind: "read" as const, title: "Read hosts", locations: [{ path: "/etc/hosts" }] };
+        await turn.update({ sessionUpdate: "tool_call", ...toolCall });
+        await turn.request("session/request_permission", { sessionId: "s1", toolCall, options });
+        const inside = { toolCallId: "inside", kind: "read" as const, locations: [{ path: join(turn.workspace, "notes.md") }] };
+        await turn.request("session/request_permission", { sessionId: "s1", toolCall: inside, options });
+        return { stopReason: "end_turn" };
+      },
+    }, { maxSteps: 1 });
+    expect(await run()).toMatchObject({ kind: "ok", value: { filesRead: ["notes.md"], end: { kind: "finished", outcome: "succeeded" } } });
+  });
 });

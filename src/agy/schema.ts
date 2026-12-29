@@ -1,6 +1,6 @@
 /**
  * What agy sends beyond the ACP SDK's types, parsed where it arrives: the models a session offers, a turn's token
- * usage, and the fields of a question form. Unknown fields pass through.
+ * usage, the tool kinds and raw inputs of tool calls, and the fields of a question form. Unknown fields pass through.
  */
 import { z } from "zod";
 
@@ -16,6 +16,13 @@ export const AgyPromptResult = z.looseObject({
   usage: z.looseObject({ inputTokens: z.number().nullish(), outputTokens: z.number().nullish(), thoughtTokens: z.number().nullish() }).nullish(),
 });
 export type AgyPromptResult = z.infer<typeof AgyPromptResult>;
+
+/** The tool kinds sessions tell apart; ACP's other kinds, such as `think`, count as `other`. */
+export const ToolKind = z.enum(["read", "edit", "delete", "move", "execute", "search", "fetch", "other"]);
+export type ToolKind = z.infer<typeof ToolKind>;
+
+/** A tool call's raw input: agy's JSON fields, read once for the paths, command and sandbox bypass they name. */
+export const ToolInput = z.record(z.string(), z.json());
 
 const Choice = z.object({ const: z.string(), title: z.string().optional(), description: z.string().optional() });
 

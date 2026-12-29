@@ -2,13 +2,27 @@
  * What an agy session has said so far: ACP updates parsed once into agent events, and a pure record of the response,
  * the tool calls and the files read. Nothing here talks to agy.
  */
-import type { SessionUpdate, ToolCallUpdate } from "@agentclientprotocol/sdk";
+import type { SessionUpdate, ToolCallStatus, ToolCallUpdate } from "@agentclientprotocol/sdk";
+import type { z } from "zod";
 import type { AskedQuestion } from "../models.ts";
 import { workspacePath } from "../session.ts";
+import { ToolInput, ToolKind } from "./schema.ts";
 import type { ElicitationForm } from "./schema.ts";
 
-/** One tool call as agy has described it so far: its ACP kind, title, the paths it names and its raw input. */
-export type ToolCall = { id: string; kind: string | undefined; title: string | undefined; paths: ReadonlyArray<string>; rawInput: unknown };
+/**
+ * One tool call as agy has described it so far: its kind, title and status, the paths it names in its locations or
+ * raw input, the command it runs, whether it asks to run outside agy's sandbox, and whether it is an MCP tool.
+ */
+export type ToolCall = {
+  id: string;
+  kind: ToolKind;
+  title: string | undefined;
+  status: ToolCallStatus | undefined;
+  paths: ReadonlyArray<string>;
+  command: string | undefined;
+  bypassSandbox: boolean;
+  mcp: boolean;
+};
 
 /** What one update says about a tool call; an update repeats only what changed. */
 export type ToolCallPatch = Pick<ToolCall, "id"> & Partial<Omit<ToolCall, "id">>;
@@ -16,27 +30,60 @@ export type ToolCallPatch = Pick<ToolCall, "id"> & Partial<Omit<ToolCall, "id">>
 /** An update the session acts on: agent text, or news of a tool call. */
 export type AgentEvent = { kind: "text"; text: string } | { kind: "tool"; patch: ToolCallPatch };
 
-/** The response so far, every tool call by ID, and the workspace paths the agent read. */
+/** The response so far, every tool call by ID, and the calls the session denied. */
 export type Transcript = {
   response: string;
   /** Whether a tool call came after the last text, so the next text starts a new message. */
   afterTool: boolean;
   calls: ReadonlyMap<string, ToolCall>;
-  filesRead: ReadonlySet<string>;
+  denied: ReadonlySet<string>;
 };
 
-export const emptyTranscript: Transcript = { response: "", afterTool: false, calls: new Map(), filesRead: new Set() };
+export const emptyTranscript: Transcript = { response: "", afterTool: false, calls: new Map(), denied: new Set() };
 
-/** The patch a tool call or its update carries. */
-export function toolCallPatch(update: Omit<ToolCallUpdate, "title" | "kind"> & { title?: string | null; kind?: string | null }): ToolCallPatch {
-  const { kind, title, locations, rawInput } = update;
+/** A tool call update as agy sends it; its kind may be one ACP does not define, such as `mcp`. */
+type ToolCallUpdateInput = Omit<ToolCallUpdate, "title" | "kind"> & { title?: string | null; kind?: string | null };
+
+const strings = (value: z.core.util.JSONType) =>
+  (Array.isArray(value) ? value : [value]).filter((item): item is string => typeof item === "string" && item !== "");
+
+/** The command a raw input field holds: a string, or its argument list joined. */
+function commandText(value: z.core.util.JSONType | undefined): string | undefined {
+  if (typeof value === "string") {
+    return value;
+  }
+  const parts = value === undefined ? [] : strings(value);
+  return parts.length > 0 ? parts.join(" ") : undefined;
+}
+
+/** What a raw input names: path-like fields such as `file_path` or `cwd`, the command, and a request to bypass the sandbox. */
+function inputFields(rawInput: unknown): Pick<ToolCallPatch, "command" | "bypassSandbox"> & { paths: Array<string> } {
+  const fields = Object.entries(ToolInput.safeParse(rawInput).data ?? {});
+  const command = commandText(fields.find(([key]) => /command|cmd/i.test(key))?.[1]);
+  const bypassSandbox = fields.some(([key, value]) => /^(bypass_?sandbox|unsandboxed)$/i.test(key) && value === true);
   return {
-    id: update.toolCallId,
-    ...(typeof kind === "string" && { kind }),
-    ...(typeof title === "string" && { title }),
-    ...(Array.isArray(locations) && { paths: locations.map((location) => location.path) }),
-    ...(rawInput !== undefined && { rawInput }),
+    paths: fields.flatMap(([key, value]) => (/path|file|dir|cwd/i.test(key) ? strings(value) : [])),
+    ...(command !== undefined && { command }),
+    ...(bypassSandbox && { bypassSandbox }),
   };
+}
+
+/** The kind, title, status and MCP flag an update gives. */
+function describedFields({ kind, title, status }: ToolCallUpdateInput): Pick<ToolCallPatch, "kind" | "title" | "status" | "mcp"> {
+  const mcp = kind === "mcp" || /^mcp[_-]/i.test(title ?? "");
+  return {
+    ...(typeof kind === "string" && { kind: ToolKind.catch("other").parse(kind) }),
+    ...(typeof title === "string" && { title }),
+    ...(typeof status === "string" && { status }),
+    ...(mcp && { mcp }),
+  };
+}
+
+/** The patch a tool call or its update carries, with its raw input parsed into the fields the session reads. */
+export function toolCallPatch(update: ToolCallUpdateInput): ToolCallPatch {
+  const { paths: inputPaths, ...input } = inputFields(update.rawInput);
+  const paths = [...(update.locations ?? []).map((location) => location.path), ...inputPaths];
+  return { id: update.toolCallId, ...describedFields(update), ...input, ...(paths.length > 0 && { paths }) };
 }
 
 /** The event an ACP session update is, or undefined for one the session does not act on. */
@@ -52,23 +99,30 @@ export function agentEvent(update: SessionUpdate): AgentEvent | undefined {
   }
 }
 
-function mergeCall(known: ToolCall | undefined, patch: ToolCallPatch): ToolCall {
-  return {
-    id: patch.id,
-    kind: patch.kind ?? known?.kind,
-    title: patch.title ?? known?.title,
-    paths: patch.paths ?? known?.paths ?? [],
-    rawInput: patch.rawInput ?? known?.rawInput,
-  };
+const blankCall = (id: string): ToolCall => ({ id, kind: "other", title: undefined, status: undefined, paths: [], command: undefined, bypassSandbox: false, mcp: false });
+
+/** The tool call as it stands once `patch` is applied, without recording it. */
+export const callAfter = (transcript: Transcript, patch: ToolCallPatch): ToolCall => ({ ...blankCall(patch.id), ...transcript.calls.get(patch.id), ...patch });
+
+/** The transcript after a tool call patch. */
+export function recordToolCall(transcript: Transcript, patch: ToolCallPatch): Transcript {
+  const call = callAfter(transcript, patch);
+  const afterTool = transcript.afterTool || !transcript.calls.has(patch.id);
+  return { ...transcript, afterTool, calls: new Map(transcript.calls).set(call.id, call) };
 }
 
-/** The transcript after a tool call patch, and the call as it now stands; a read adds the paths it names, relative to `workspace`. */
-export function recordToolCall(transcript: Transcript, patch: ToolCallPatch, workspace: string): { transcript: Transcript; call: ToolCall } {
-  const call = mergeCall(transcript.calls.get(patch.id), patch);
-  const calls = new Map(transcript.calls).set(call.id, call);
-  const read = call.kind === "read" ? call.paths.map((path) => workspacePath(workspace, path)) : [];
-  const afterTool = transcript.afterTool || !transcript.calls.has(patch.id);
-  return { transcript: { ...transcript, afterTool, calls, filesRead: new Set([...transcript.filesRead, ...read]) }, call };
+/** The transcript after the session denied the call `id`, which then counts neither as a step nor as a read. */
+export const recordDenied = (transcript: Transcript, id: string): Transcript => ({ ...transcript, denied: new Set(transcript.denied).add(id) });
+
+const allowedCalls = (transcript: Transcript) => [...transcript.calls.values()].filter((call) => !transcript.denied.has(call.id));
+
+/** The steps a session took: each distinct tool call the session did not deny. */
+export const stepsTaken = (transcript: Transcript) => allowedCalls(transcript).length;
+
+/** The paths of reads the session allowed and agy did not fail, relative to `workspace`. */
+export function filesRead(transcript: Transcript, workspace: string): Array<string> {
+  const reads = allowedCalls(transcript).filter((call) => call.kind === "read" && call.status !== "failed");
+  return [...new Set(reads.flatMap((call) => call.paths.map((path) => workspacePath(workspace, path))))];
 }
 
 /** The transcript after agent text: text after a tool call starts a new message, so the response is the last one. */

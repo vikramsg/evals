@@ -16,7 +16,6 @@ import type { FixturePlan, FixturePlanner, Git } from "./fixture.ts";
 import { caseOf, judgeCaseUnderBudget, judgmentCostUSD, newBlindId, passes } from "./judgment.ts";
 import { Definition, RunId } from "./models.ts";
 import type {
-  AgyHarness,
   Candidate,
   CandidateSelection,
   ContextChange,
@@ -25,8 +24,6 @@ import type {
   ExperimentResult,
   FixtureSource,
   Judgment,
-  Model,
-  OpenCodeHarness,
   OptimizationResult,
   Outcome,
   Rubric,
@@ -40,11 +37,11 @@ import type {
 import { notStarted, retry, trackBudget } from "./orchestration.ts";
 import type { Budget } from "./orchestration.ts";
 import { openSandbox, sessionRuntime } from "./sandbox.ts";
-import { agySessionRunner, hostAgyEffects } from "./agy/session.ts";
-import type { AgyEffects } from "./agy/session.ts";
+import { hostAgyEffects } from "./agy/session.ts";
 import type { SessionJob, SessionRunner } from "./environment.ts";
-import type { ModelCaller, RunModelAccess, SingleModelAccess } from "./opencode/host.ts";
-import { openCodeSessionRunner } from "./opencode/session.ts";
+import { harnessAdapter } from "./harness.ts";
+import type { HarnessAdapter, RunAccess, SessionEffects } from "./harness.ts";
+import type { ModelCaller } from "./opencode/host.ts";
 import { searchContext } from "./search.ts";
 import type { SearchPlan, SearchTask } from "./search.ts";
 
@@ -59,14 +56,6 @@ export type RunOptions = RunSelection & {
   git: Git;
   /** The directory each run's directory is created in. */
   runsDir: string;
-};
-
-/** Opens the run's judge and optimizer model, with the sign-in of an OpenCode harness's session model when it has one. */
-export type RunAccess = {
-  /** One OpenCode host for judge and optimizer calls to `model` and for OpenCode sessions on `sessionModel`. */
-  openRunAccess(model: Model, sessionModel: Model): Promise<RunModelAccess>;
-  /** Judge and optimizer calls to `model` alone, for a harness that signs in by itself. */
-  openModelCaller(model: Model): Promise<SingleModelAccess>;
 };
 
 type ResolvedTask = Task & { id: string; fixture: FixtureSource };
@@ -137,27 +126,22 @@ function describeRun(
   context: RunStart,
   search: DefinitionSearch | undefined,
   holdout: Definition["holdout"],
+  adapter: HarnessAdapter,
 ): RunConfiguration {
   const started = context.started.toISOString();
   const { reference } = definition.judgment;
   const { model } = definition.environment;
-  const { harness } = definition.execution;
-  // `claude-agent` sessions share one Claude subscription and its rate limits, and agy sessions one Google sign-in.
-  const subscription = harness.kind === "agy" || harness.model.providerID === "claude-agent";
+  const { harness, fixture } = definition.execution;
   return {
     // The run ID is the UTC start time to the second, such as 2026-12-12T170544Z.
     run: { id: RunId.parse(`${started.slice(0, 19).replaceAll(":", "")}Z`), started, definition: { path: options.definitionPath } },
     problem: definition.problem,
-    environment: {
-      runtime: context.runtime,
-      model,
-      // Each model step is one request, and each agy tool call one step; 200 bounds a looping session well above the steps a task needs.
-      session: { maxStepsPerSession: 200 },
-    },
-    execution: { harness, sessionTimeoutMinutes: 30, fixture: definition.execution.fixture },
+    environment: { runtime: context.runtime, model },
+    // Each model step is one request, and each agy tool call one step; 200 bounds a looping session well above the steps a task needs.
+    execution: { harness, sessionTimeoutMinutes: 30, maxStepsPerSession: 200, fixture },
     judgment: { judgmentTimeoutMinutes: 15, judgmentsPerOutcome: 1, ...(reference && { reference }) },
     experiment: {
-      orchestration: { concurrency: options.concurrency ?? (subscription ? 2 : 3), order: "shuffled", budgetUSD: options.budgetUSD },
+      orchestration: { concurrency: options.concurrency ?? adapter.defaultConcurrency, order: "shuffled", budgetUSD: options.budgetUSD },
       acceptance: "higher-than-baseline-and-at-least-target",
       ...(search && { search }),
       ...(holdout && { holdout }),
@@ -169,14 +153,16 @@ function describeRun(
 /** Resolves selected work before any trials or credential lookups start. */
 export function resolveRun(definition: Definition, options: RunChoices, context: RunStart) {
   const tasks = selectTasks(definition, options);
+  const { harness } = definition.execution;
+  const adapter = harnessAdapter(harness);
   const seeded = Object.values(tasks).filter((task) => (task.execution.seed?.length ?? 0) > 0).map(({ id }) => id);
-  if (definition.execution.harness.kind === "agy" && seeded.length > 0) {
-    throw new Error(`the agy harness cannot continue a seeded conversation, which ${seeded.join(", ")} need`);
+  if (!adapter.supportsSeed && seeded.length > 0) {
+    throw new Error(`the ${harness.kind} harness cannot continue a seeded conversation, which ${seeded.join(", ")} need`);
   }
   const shared = definition.search && resolveSharedSearch(definition.search, tasks, options.only);
   const holdout = definition.holdout?.every((id) => Object.hasOwn(tasks, id)) ? definition.holdout : undefined;
-  const configuration = describeRun(definition, tasks, options, context, shared && definition.search, holdout);
-  return { tasks, shared, configuration };
+  const configuration = describeRun(definition, tasks, options, context, shared && definition.search, holdout, adapter);
+  return { tasks, shared, configuration, adapter };
 }
 
 /** Dependencies shared by a run's trials, judgments and optimizer calls. */
@@ -425,10 +411,7 @@ async function recordHoldout(holdout: ReadonlyArray<string>, results: ReadonlyMa
   files.print(JSON.stringify({ holdout: pooled }));
 }
 
-export type RunEffects = {
-  openSandbox: typeof openSandbox;
-  sessionRuntime: typeof sessionRuntime;
-  agy: AgyEffects;
+export type RunEffects = SessionEffects & {
   optimize: typeof optimizeContext;
   now(): Date;
   random: () => number;
@@ -479,56 +462,6 @@ async function prepareRunDirectory(runsDir: string, id: RunId, resources: AsyncD
   return { runs, out, log };
 }
 
-/** Where a run's session runner lives, and what it may use. */
-type RunnerSetup = {
-  maxStepsPerSession: number;
-  entrypoint: string;
-  repository: string;
-  runs: string;
-  sessionsRoot: string;
-  resources: AsyncDisposableStack;
-  effects: RunEffects;
-};
-
-/** The run's judge and optimizer calls, and how to open its sessions' runner once the run's directories exist. */
-type RunModels = { model: ModelCaller; openSessionRunner(setup: RunnerSetup): Promise<SessionRunner> };
-
-async function openCodeSessions(model: Model, harness: OpenCodeHarness, access: RunAccess, resources: AsyncDisposableStack): Promise<RunModels> {
-  // One host serves both judge calls and the session model's sign-in.
-  const opened = resources.use(await access.openRunAccess(model, harness.model));
-  return {
-    model: opened.model,
-    async openSessionRunner({ maxStepsPerSession, entrypoint, repository, runs, sessionsRoot, resources: owner, effects }) {
-      const runtime = await effects.sessionRuntime(entrypoint, repository, runs);
-      // Disposing the runner closes the sandbox.
-      const sandbox = await effects.openSandbox(opened.session.allowedHosts);
-      return owner.use(openCodeSessionRunner({ launch: opened.session, agent: harness.agent, permissions: harness.permissions, maxStepsPerSession, sandbox, runtime, sessionsRoot }));
-    },
-  };
-}
-
-async function agySessions(model: Model, harness: AgyHarness, access: RunAccess, resources: AsyncDisposableStack): Promise<RunModels> {
-  const caller = resources.use(await access.openModelCaller(model));
-  return {
-    model: caller.call,
-    async openSessionRunner({ maxStepsPerSession, sessionsRoot, resources: owner, effects }) {
-      return owner.use(agySessionRunner({ ...effects.agy, harness, maxStepsPerSession, sessionsRoot, node: await realpath(process.execPath) }));
-    },
-  };
-}
-
-/** Opens the judge and optimizer model of a run on `harness`. */
-function openRunModels(model: Model, harness: RunConfiguration["execution"]["harness"], access: RunAccess, resources: AsyncDisposableStack): Promise<RunModels> {
-  switch (harness.kind) {
-    case "opencode":
-      return openCodeSessions(model, harness, access, resources);
-    case "agy":
-      return agySessions(model, harness, access, resources);
-    default:
-      return harness satisfies never;
-  }
-}
-
 async function sessionsRoot(resources: AsyncDisposableStack): Promise<string> {
   const temporary = await mkdtemp(join(tmpdir(), "evals-sessions-"));
   resources.defer(() => rm(temporary, { recursive: true, force: true }));
@@ -540,17 +473,15 @@ export async function run(
   options: RunOptions, access: RunAccess, entrypoint: string, print: (line: string) => void,
   effects: RunEffects = processRunEffects(),
 ): Promise<void> {
-  const { tasks, shared, configuration } = await loadDefinition(options, effects);
-  const { harness, sessionTimeoutMinutes } = configuration.execution;
+  const { tasks, shared, configuration, adapter } = await loadDefinition(options, effects);
+  const { sessionTimeoutMinutes, maxStepsPerSession } = configuration.execution;
 
   await using resources = new AsyncDisposableStack();
   // First in, so OpenCode stops only after every session and call that uses it.
-  const models = await openRunModels(configuration.environment.model, harness, access, resources);
+  const models = await adapter.open(configuration.environment.model, access, resources);
   const { runs, out, log } = await prepareRunDirectory(options.runsDir, configuration.run.id, resources, effects.progress);
   const root = await sessionsRoot(resources);
-  const runner = await models.openSessionRunner({
-    maxStepsPerSession: configuration.environment.session.maxStepsPerSession, entrypoint, repository: options.repository, runs, sessionsRoot: root, resources, effects,
-  });
+  const runner = await models.openSessionRunner({ maxStepsPerSession, entrypoint, repository: options.repository, runs, sessionsRoot: root, resources, effects });
   const stop = new AbortController();
   resources.defer(effects.onInterrupt(() => stop.abort()));
   const { budgetUSD, concurrency } = configuration.experiment.orchestration;

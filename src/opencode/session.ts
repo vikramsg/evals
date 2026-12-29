@@ -6,8 +6,9 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { captureFiles, runSession } from "../environment.ts";
 import type { SessionJob, SessionRunner } from "../environment.ts";
+import type { HarnessAdapter } from "../harness.ts";
 import { SessionReport } from "../models.ts";
-import type { PermissionRule, SandboxEnvironment } from "../models.ts";
+import type { OpenCodeHarness, PermissionRule, SandboxEnvironment } from "../models.ts";
 import { sessionPolicy } from "../sandbox.ts";
 import type { Runtime, Sandbox } from "../sandbox.ts";
 import type { SessionLaunchRequest, SessionRequest } from "./schema.ts";
@@ -86,5 +87,26 @@ export function openCodeSessionRunner(sessions: OpenCodeSessions): SessionRunner
     }, job, capture),
     containsCredential: (value) => sessions.launch.containsCredential(value),
     [Symbol.asyncDispose]: () => sessions.sandbox[Symbol.asyncDispose](),
+  };
+}
+
+/** The OpenCode harness: one OpenCode host serves judge calls and the session model's sign-in; sessions run in the sandbox. */
+export function openCodeHarness(harness: OpenCodeHarness): HarnessAdapter {
+  return {
+    // `claude-agent` sessions share one Claude subscription and its rate limits.
+    defaultConcurrency: harness.model.providerID === "claude-agent" ? 2 : 3,
+    supportsSeed: true,
+    async open(model, access, resources) {
+      const opened = resources.use(await access.openRunAccess(model, harness.model));
+      return {
+        model: opened.model,
+        async openSessionRunner({ maxStepsPerSession, entrypoint, repository, runs, sessionsRoot, resources: owner, effects }) {
+          const runtime = await effects.sessionRuntime(entrypoint, repository, runs);
+          // Disposing the runner closes the sandbox.
+          const sandbox = await effects.openSandbox(opened.session.allowedHosts);
+          return owner.use(openCodeSessionRunner({ launch: opened.session, agent: harness.agent, permissions: harness.permissions, maxStepsPerSession, sandbox, runtime, sessionsRoot }));
+        },
+      };
+    },
   };
 }

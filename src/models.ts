@@ -111,7 +111,7 @@ export const PermissionRule = z.object({
 export type PermissionRule = z.infer<typeof PermissionRule>;
 
 /** Task sessions run as an OpenCode agent on `model`, inside the sandbox runtime. */
-export const OpenCodeHarness = z.strictObject({ kind: z.literal("opencode"), model: Model, agent: z.string(), permissions: z.array(PermissionRule) });
+export const OpenCodeHarness = z.strictObject({ kind: z.literal("opencode"), model: Model, agent: z.string().min(1), permissions: z.array(PermissionRule) });
 export type OpenCodeHarness = z.infer<typeof OpenCodeHarness>;
 
 /**
@@ -396,9 +396,8 @@ export const RunConfiguration = z.object({
   environment: z.object({
     runtime: z.object({ platform: z.string(), node: z.string() }),
     model: Model,
-    session: z.object({ maxStepsPerSession: z.int().positive() }),
   }),
-  execution: z.object({ harness: ExecutionHarness, sessionTimeoutMinutes: z.number().positive(), fixture: FixtureSource }),
+  execution: z.object({ harness: ExecutionHarness, sessionTimeoutMinutes: z.number().positive(), maxStepsPerSession: z.int().positive(), fixture: FixtureSource }),
   judgment: z.object({
     judgmentTimeoutMinutes: z.number().positive(),
     judgmentsPerOutcome: z.literal(1),
