@@ -5,6 +5,7 @@
  * config and API key from it.
  */
 import { execFile } from "node:child_process";
+import { addAbortListener } from "node:events";
 import { lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { findPackageJSON } from "node:module";
 import { tmpdir } from "node:os";
@@ -159,9 +160,8 @@ async function callModel(host: Pick<Host, "client" | "directory" | "credentials"
     model: clientModel(model),
     permissions: [{ action: "*", resource: "*", effect: "deny" }],
   });
-  const interrupt = () => void client.sessions.interrupt({ sessionID: session.id }).catch(() => {});
-  signal?.addEventListener("abort", interrupt, { once: true });
   try {
+    using _interruptOnAbort = signal && addAbortListener(signal, () => void client.sessions.interrupt({ sessionID: session.id }).catch(() => {}));
     const reply = await client.sessions.generate({ sessionID: session.id, prompt }, signal && { signal });
     if (holdsCredential(host, reply.text)) {
       throw new Error("the model reply holds the model credential");
@@ -181,7 +181,6 @@ async function callModel(host: Pick<Host, "client" | "directory" | "credentials"
     }
     throw error;
   } finally {
-    signal?.removeEventListener("abort", interrupt);
     await client.sessions.remove({ sessionID: session.id }).catch(() => {});
   }
 }

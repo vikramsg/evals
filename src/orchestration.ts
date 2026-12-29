@@ -27,34 +27,37 @@ export function trackBudget(budgetUSD: number, signal: AbortSignal): Budget {
   };
 }
 
+/** Items still to take, results by item index, and whether any work has failed; shared by a pool's workers. */
+type WorkPool<T, R> = { queue: IterableIterator<[number, T]>; results: Array<R>; failed: boolean };
+
+/** Takes items from the pool's queue and runs `work` on each until the queue is empty or some work failed. */
+async function drain<T, R>(pool: WorkPool<T, R>, work: (item: T) => Promise<R>): Promise<void> {
+  for (const [index, item] of pool.queue) {
+    if (pool.failed) {
+      break;
+    }
+    try {
+      pool.results[index] = await work(item);
+    } catch (error) {
+      pool.failed = true;
+      throw error;
+    }
+  }
+}
+
 /**
  * Runs `work` on at most `concurrency` items at a time and returns the results in the items' order. After a failure no
  * new item starts, and it rejects once the running ones end.
  */
 export async function mapConcurrently<T, R>(items: ReadonlyArray<T>, concurrency: number, work: (item: T) => Promise<R>): Promise<Array<R>> {
-  const results: Array<R> = [];
   // Workers share one iterator, so each item is taken exactly once.
-  const queue = items.entries();
-  let failed = false;
-  const worker = async () => {
-    for (const [index, item] of queue) {
-      if (failed) {
-        break;
-      }
-      try {
-        results[index] = await work(item);
-      } catch (error) {
-        failed = true;
-        throw error;
-      }
-    }
-  };
-  const settled = await Promise.allSettled(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  const pool: WorkPool<T, R> = { queue: items.entries(), results: [], failed: false };
+  const settled = await Promise.allSettled(Array.from({ length: Math.min(concurrency, items.length) }, () => drain(pool, work)));
   const rejected = settled.find((result) => result.status === "rejected");
   if (rejected) {
     throw rejected.reason;
   }
-  return results;
+  return pool.results;
 }
 
 /**

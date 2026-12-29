@@ -129,6 +129,11 @@ function verdictOf(rubric: Rubric, blindId: string, reply: JudgeReply): Extract<
   return { kind: "scored", blindId, checks: verdict.data.checks, report: reply.report };
 }
 
+/** The `invalidReplies` field of a judgment, present only when there were any. */
+function withInvalidReplies(invalidReplies: Array<InvalidReply>): { invalidReplies?: Array<InvalidReply> } {
+  return invalidReplies.length > 0 ? { invalidReplies } : {};
+}
+
 /**
  * Judges one blinded case. When the response is unanswered or is not a valid verdict, a second call judges the same
  * prompt once more; each invalid reply is kept in `invalidReplies`. A failed call, or a second invalid reply, becomes an
@@ -145,17 +150,16 @@ export async function judgeCase(
   const deadline = AbortSignal.any([limits.signal, AbortSignal.timeout(limits.timeoutMs)]);
   const prompt = judgePrompt(item);
   const invalidReplies: Array<InvalidReply> = [];
-  const withInvalid = () => (invalidReplies.length > 0 ? { invalidReplies } : {});
   for (let call = 0; call < maxCalls; call += 1) {
     let reply: JudgeReply;
     try {
       reply = await callJudge(judge, prompt, deadline);
     } catch (error) {
-      return { kind: "error", blindId, error: message(error), ...withInvalid() };
+      return { kind: "error", blindId, error: message(error), ...withInvalidReplies(invalidReplies) };
     }
     const verdict = verdictOf(item.rubric, blindId, reply);
     if ("kind" in verdict) {
-      return { ...verdict, ...withInvalid() };
+      return { ...verdict, ...withInvalidReplies(invalidReplies) };
     }
     invalidReplies.push(verdict);
   }

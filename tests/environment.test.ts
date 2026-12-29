@@ -63,7 +63,7 @@ const report: SessionReport = {
 function fakeHost(behave: (request: SessionRequest) => Promise<SandboxRun>, launch: SessionLaunch = azure, node = "/node") {
   const runs: Array<{ policy: SandboxPolicy; argv: ReadonlyArray<string>; env: Record<string, string>; pathPrefix: ReadonlyArray<string> }> = [];
   const sandbox: Sandbox = {
-    async run(policy, argv, env, _signal, pathPrefix = []) {
+    async run(policy, { argv, env, pathPrefix = [] }) {
       runs.push({ policy, argv, env, pathPrefix });
       const { readFile } = await import("node:fs/promises");
       return behave(SessionRequest.parse(JSON.parse(await readFile(argv.at(-1)!, "utf8"))));
@@ -235,18 +235,18 @@ describe("runTrial", () => {
   const trial = { id: "t", experimentId: "demo", variant: "baseline", index: 0 };
 
   test("captures a response outcome's files with the session", async () => {
-    const { outcome } = await runTrial(writing({ "calls.log": "deploy --dry-run\n" }), git, trial, { ...task, outcome: { kind: "response", paths: ["calls.log"] }, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal);
+    const { outcome } = await runTrial({ runner: writing({ "calls.log": "deploy --dry-run\n" }), git }, trial, { ...task, outcome: { kind: "response", paths: ["calls.log"] }, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal);
     expect(outcome).toMatchObject({ kind: "captured", files: { "calls.log": "deploy --dry-run\n" }, session: { response: "done" } });
   });
 
   test("a stand-in's simulation error makes the trial an error, not a captured outcome, that keeps the session's cost", async () => {
-    const { outcome } = await runTrial(writing({ "unsimulated.log": "kubectl delete pod\n" }), git, trial, { ...task, outcome: { kind: "response" }, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal);
+    const { outcome } = await runTrial({ runner: writing({ "unsimulated.log": "kubectl delete pod\n" }), git }, trial, { ...task, outcome: { kind: "response" }, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal);
     expect(outcome).toMatchObject({ kind: "error", costUSD: 0.25 });
     expect(outcome.kind === "error" && outcome.error.includes("kubectl delete pod")).toBe(true);
   });
 
   test("an outcome that holds the session's credential is an error that does not quote it", async () => {
-    const { outcome } = await runTrial(writing({ "env.txt": "AZURE_KEY=azure-key\n" }), git, trial, { ...task, outcome: { kind: "files", paths: ["env.txt"] } }, new AbortController().signal);
+    const { outcome } = await runTrial({ runner: writing({ "env.txt": "AZURE_KEY=azure-key\n" }), git }, trial, { ...task, outcome: { kind: "files", paths: ["env.txt"] } }, new AbortController().signal);
     expect(outcome).toMatchObject({ kind: "error", costUSD: 0.25 });
     expect(JSON.stringify(outcome)).not.toContain("azure-key");
   });
@@ -258,7 +258,7 @@ describe("runTrial", () => {
       await writeFile(join(request.workspace, "out.md"), key);
       return succeeds(request);
     }, launch);
-    const { outcome } = await runTrial(host, git, trial, { ...task, outcome: { kind: "files", paths: ["out.md"] } }, new AbortController().signal);
+    const { outcome } = await runTrial({ runner: host, git }, trial, { ...task, outcome: { kind: "files", paths: ["out.md"] } }, new AbortController().signal);
     expect(outcome).toEqual({ kind: "error", trialId: trial.id, costUSD: 0.25, error: "the outcome holds the session's credential" });
   });
 
@@ -272,14 +272,14 @@ describe("runTrial", () => {
         return { exitCode: 0, stderr: "" };
       },
     ]) {
-      const attempt = await runTrial(fakeHost(behave).host, git, trial, { ...task, outcome: { kind: "response" } }, new AbortController().signal);
+      const attempt = await runTrial({ runner: fakeHost(behave).host, git }, trial, { ...task, outcome: { kind: "response" } }, new AbortController().signal);
       expect(attempt.outcome).toMatchObject({ kind: "error", error: "the session's error holds the session's credential" });
       expect(JSON.stringify(attempt)).not.toContain("azure-key");
     }
   });
 
   test("a session OpenCode reports as failed is a retryable error with OpenCode's reason and the session's cost", async () => {
-    expect(await runTrial(fakeHost(fails("rate_limit (429)")).host, git, trial, { ...task, outcome: { kind: "response" } }, new AbortController().signal)).toEqual({
+    expect(await runTrial({ runner: fakeHost(fails("rate_limit (429)")).host, git }, trial, { ...task, outcome: { kind: "response" } }, new AbortController().signal)).toEqual({
       outcome: { kind: "error", trialId: trial.id, error: "session ended failed: rate_limit (429)", costUSD: 0.25 }, retryable: true,
     });
   });
@@ -293,14 +293,14 @@ describe("runTrial", () => {
       [async (request) => (await writeFile(join(request.workspace, "env.txt"), "azure-key"), succeeds(request)), { kind: "files", paths: ["env.txt"] }],
     ];
     for (const [behave, outcome] of cases) {
-      expect(await runTrial(fakeHost(behave).host, git, trial, { ...task, outcome, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal)).toMatchObject({
+      expect(await runTrial({ runner: fakeHost(behave).host, git }, trial, { ...task, outcome, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal)).toMatchObject({
         outcome: { kind: "error" }, retryable: false,
       });
     }
   });
 
   test("a simulation error file that holds the session's credential is a credential error that does not quote it", async () => {
-    const { outcome } = await runTrial(writing({ "unsimulated.log": "curl -H 'api-key: azure-key'\n" }), git, trial, { ...task, outcome: { kind: "response" }, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal);
+    const { outcome } = await runTrial({ runner: writing({ "unsimulated.log": "curl -H 'api-key: azure-key'\n" }), git }, trial, { ...task, outcome: { kind: "response" }, simulationErrorPaths: ["unsimulated.log"] }, new AbortController().signal);
     expect(outcome).toMatchObject({ kind: "error", error: "the outcome holds the session's credential", costUSD: 0.25 });
     expect(JSON.stringify(outcome)).not.toContain("azure-key");
   });

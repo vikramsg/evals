@@ -158,7 +158,7 @@ describe("summarizeCalibration", () => {
   const matched = result({ kind: "matched" });
 
   test("is calibrated when every case matched within the budget", () => {
-    expect(summarizeCalibration(model, [matched, matched], 1, 0.5, false)).toMatchObject({ calibrated: true, totals: { cases: 2, matched: 2, mismatched: 0, errors: 0, overBudget: false } });
+    expect(summarizeCalibration(model, [matched, matched], { budgetUSD: 1, spentUSD: 0.5, stopped: false })).toMatchObject({ calibrated: true, totals: { cases: 2, matched: 2, mismatched: 0, errors: 0, overBudget: false } });
   });
 
   test.each([
@@ -167,7 +167,7 @@ describe("summarizeCalibration", () => {
     { name: "a stop", results: [matched], spentUSD: 0, stopped: true },
     { name: "spending past the budget", results: [matched], spentUSD: 1.5, stopped: false },
   ])("is not calibrated after $name", ({ results, spentUSD, stopped }) => {
-    expect(summarizeCalibration(model, results, 1, spentUSD, stopped).calibrated).toBe(false);
+    expect(summarizeCalibration(model, results, { budgetUSD: 1, spentUSD, stopped }).calibrated).toBe(false);
   });
 });
 
@@ -185,7 +185,7 @@ describe("runCalibration", () => {
   test("judges every case, compares it with its expectation and logs each verdict", async () => {
     const judge = fakeJudge();
     const log = progress();
-    const result = await runCalibration(model, expandCases(suite, { only: "notes" }), limits(), judge.caller, { progress: log.stream });
+    const result = await runCalibration(model, expandCases(suite, { only: "notes" }), limits(), { judge: judge.caller, progress: log.stream });
     expect(result).toMatchObject({ model, calibrated: true, totals: { cases: 3, matched: 3, stopped: false, overBudget: false } });
     expect(result.totals.spentUSD).toBeCloseTo(0.003);
     expect(result.results.map(({ caseId, verdict }) => [caseId, verdict.kind])).toEqual([["good", "matched"], ["imprecise", "matched"], ["incomplete", "matched"]]);
@@ -194,14 +194,14 @@ describe("runCalibration", () => {
 
   test("runs at most `concurrency` judgments at once", async () => {
     const judge = fakeJudge(0, () => new Promise<void>((resolve) => { setImmediate(resolve); }));
-    await runCalibration(model, expandCases(suite, {}), limits({ concurrency: 2 }), judge.caller, { progress: progress().stream });
+    await runCalibration(model, expandCases(suite, {}), limits({ concurrency: 2 }), { judge: judge.caller, progress: progress().stream });
     expect(judge.prompts).toHaveLength(4);
     expect(judge.maxRunning()).toBe(2);
   });
 
   test("once the recorded cost passes the budget, no new case is judged", async () => {
     const judge = fakeJudge(0.003);
-    const result = await runCalibration(model, expandCases(suite, {}), limits({ budgetUSD: 0.004, concurrency: 1 }), judge.caller, { progress: progress().stream });
+    const result = await runCalibration(model, expandCases(suite, {}), limits({ budgetUSD: 0.004, concurrency: 1 }), { judge: judge.caller, progress: progress().stream });
     expect(judge.prompts).toHaveLength(2);
     expect(result.results.map(({ verdict }) => verdict.kind)).toEqual(["matched", "matched", "error", "error"]);
     expect(result).toMatchObject({ calibrated: false, totals: { errors: 2, overBudget: true } });
@@ -211,7 +211,7 @@ describe("runCalibration", () => {
     const judge = fakeJudge();
     const stop = new AbortController();
     stop.abort();
-    const result = await runCalibration(model, expandCases(suite, {}), limits({ signal: stop.signal }), judge.caller, { progress: progress().stream });
+    const result = await runCalibration(model, expandCases(suite, {}), limits({ signal: stop.signal }), { judge: judge.caller, progress: progress().stream });
     expect(judge.prompts).toEqual([]);
     expect(result).toMatchObject({ calibrated: false, totals: { errors: 4, stopped: true, spentUSD: 0 } });
   });

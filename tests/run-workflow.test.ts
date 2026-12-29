@@ -71,6 +71,7 @@ async function fakeRun(
     now: () => new Date(date),
     random: () => 0.99,
     optimize,
+    print: () => {},
     progress: { write: (line) => void seen.logged.push(z.object({ msg: z.string() }).parse(JSON.parse(line)).msg) },
     onInterrupt: (interrupt) => {
       seen.interrupt = interrupt;
@@ -78,7 +79,7 @@ async function fakeRun(
     },
     sessionRuntime: async (entrypoint, repository, runs) => ({ node: "/node", entrypoint, repository, runs, dependencies: [] }),
     openSandbox: async () => (seen.sandboxes += 1, {
-      async run(_policy, argv, _env, signal) {
+      async run(_policy, { argv }, signal) {
         const request = SessionRequest.parse(JSON.parse(await readFile(argv.at(-1) ?? "", "utf8")));
         seen.signals.push(signal);
         const session = await onSession(request, signal, seen.signals.length);
@@ -119,7 +120,7 @@ async function fakeRun(
     start: (overrides: Partial<RunOptions> = {}) => run({ ...options, ...overrides }, {
       openRunAccess: (judgeModel, sessionModel) => (seen.opened.push("run access"), openRunAccess(judgeModel, sessionModel, opencode(judgeModel))),
       openModelCaller: (judgeModel) => (seen.opened.push("model caller"), openModelCaller(judgeModel, opencode(judgeModel))),
-    }, "/evals/cli.js", () => {}, effects),
+    }, "/evals/cli.js", effects),
     record: async () => RunRecord.parse(JSON.parse(await readFile(join(out, "run.json"), "utf8"))),
     result: async (task: string) => ExperimentResult.parse(JSON.parse(await readFile(join(out, task, "result.json"), "utf8"))),
   };

@@ -164,6 +164,14 @@ async function runAccessOpener() {
   return userRunAccess(process.env, homedir(), resolveCredential);
 }
 
+/** Calls `interrupt` on the first SIGINT; the returned function stops listening. */
+function onInterrupt(interrupt: () => void): () => void {
+  process.once("SIGINT", interrupt);
+  return () => {
+    process.off("SIGINT", interrupt);
+  };
+}
+
 if (import.meta.main) {
   const configOptions = (cwd: string) => ({ file: program.opts<{ config?: string }>().config, cwd, home: homedir(), env: process.env });
   const program = createProgram({
@@ -179,15 +187,15 @@ if (import.meta.main) {
       const git = hostGit(repository, process.env);
       const runsDir = await resolveRunsDir(config, cwd, out, async () => repository);
       const stdout = linePrinter(process.stdout);
-      const effects = processRunEffects(await hostSessionEffects(process.env, homedir()));
-      await run({ ...options, definition: resolve(cwd, options.definition), repository, git, runsDir }, openRunAccess, import.meta.filename, stdout.print, effects);
+      const effects = processRunEffects(await hostSessionEffects(process.env, homedir()), stdout.print, onInterrupt);
+      await run({ ...options, definition: resolve(cwd, options.definition), repository, git, runsDir }, openRunAccess, import.meta.filename, effects);
       await stdout.flushed();
     },
     async calibrate(selection) {
-      const [{ calibrate }, { linePrinter }] = await Promise.all([import("./calibration.ts"), import("./print.ts")]);
+      const [{ calibrate, processCalibrationEffects }, { linePrinter }] = await Promise.all([import("./calibration.ts"), import("./print.ts")]);
       const stdout = linePrinter(process.stdout);
       // OpenCode's config is read only once the file and selection are valid.
-      const result = await calibrate({ ...selection, file: resolve(process.cwd(), selection.file) }, openUserModelCaller, stdout.print);
+      const result = await calibrate({ ...selection, file: resolve(process.cwd(), selection.file) }, openUserModelCaller, stdout.print, processCalibrationEffects(onInterrupt));
       await stdout.flushed();
       if (!result.calibrated) {
         process.exitCode = 1;
@@ -217,14 +225,10 @@ if (import.meta.main) {
       };
       const stdout = linePrinter(process.stdout);
       const stop = new AbortController();
-      const interrupt = () => stop.abort();
-      process.once("SIGINT", interrupt);
-      try {
-        stdout.print(JSON.stringify(await api(options, stop.signal, context)));
-        await stdout.flushed();
-      } finally {
-        process.off("SIGINT", interrupt);
-      }
+      using interrupts = new DisposableStack();
+      interrupts.defer(onInterrupt(() => stop.abort()));
+      stdout.print(JSON.stringify(await api(options, stop.signal, context)));
+      await stdout.flushed();
     },
     async skill(request) {
       const [{ skill }, { linePrinter }] = await Promise.all([import("./skill.ts"), import("./print.ts")]);

@@ -165,16 +165,23 @@ export type FixturePlanner = (fixture: FixtureSource, task: { withheld: Readonly
 /** Shares each commit read across the fixture plans of one run. */
 export function fixturePlanner(git: Git): FixturePlanner {
   const trees = new Map<string, Promise<Tree>>();
-  const treeOf = (commit: string) => {
-    const read = trees.get(commit) ?? readTree(git, commit);
-    trees.set(commit, read);
-    return read;
-  };
-  return async (fixture, task) => planFixture(fixture, task, await treeOf(fixture.baseCommit), await treeOf(fixture.changeCommit));
+  return async (fixture, task) => planFixture(fixture, task, await cachedTree(trees, git, fixture.baseCommit), await cachedTree(trees, git, fixture.changeCommit));
+}
+
+/** The tree of `commit`, read once and then shared through `trees`. */
+function cachedTree(trees: Map<string, Promise<Tree>>, git: Git, commit: string): Promise<Tree> {
+  const read = trees.get(commit) ?? readTree(git, commit);
+  trees.set(commit, read);
+  return read;
 }
 
 const isExcluded = (path: string, prefixes: ReadonlyArray<string>) =>
   prefixes.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+
+/** `tree` without the paths under `exclude`. */
+function keptTree(tree: Tree, exclude: ReadonlyArray<string>): Tree {
+  return new Map([...tree].filter(([path]) => !isExcluded(path, exclude)));
+}
 
 /**
  * Plans a task's fixture with the starting context (`contextChange` null) or with a context change applied. The change
@@ -188,19 +195,22 @@ export function planFixture(
   change: Tree,
 ): FixturePlan {
   const { contextChange, withheld } = task;
-  const kept = (tree: Tree) => new Map([...tree].filter(([path]) => !isExcluded(path, fixture.exclude)));
-  const baseKept = kept(base);
+  const baseKept = keptTree(base, fixture.exclude);
   const baseEdited = applyEdits(baseKept, fixture.baseEdits);
   const committed = contextChange ? applyEdits(baseEdited, contextChange.edits) : baseEdited;
   const edited = new Set([...(contextChange?.edits ?? []), ...fixture.baseEdits].map((edit) => edit.path));
-  return { committed, uncommitted: uncommittedChange(base, baseKept, kept(change), withheld, edited) };
+  return { committed, uncommitted: uncommittedChange({ base, baseKept, changeKept: keptTree(change, fixture.exclude) }, withheld, edited) };
 }
 
 /**
  * The task's change from `base` to `changeKept`, without withheld paths: new content, or null for a deleted file. Fails
  * on a changed path the fixture also edits.
  */
-function uncommittedChange(base: Tree, baseKept: Tree, changeKept: Tree, withheld: ReadonlyArray<string>, edited: ReadonlySet<string>): Map<string, FileEntry | null> {
+function uncommittedChange(
+  { base, baseKept, changeKept }: { base: Tree; baseKept: Tree; changeKept: Tree },
+  withheld: ReadonlyArray<string>,
+  edited: ReadonlySet<string>,
+): Map<string, FileEntry | null> {
   const uncommitted = new Map<string, FileEntry | null>();
   for (const path of new Set([...baseKept.keys(), ...changeKept.keys()])) {
     if (withheld.includes(path)) {

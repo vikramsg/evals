@@ -167,7 +167,7 @@ function modelRoutes(): Array<Route> {
       method: "POST", path: "/api/calibrate",
       parameters: z.strictObject({}), body: CalibrateBody, output: CalibrationResult,
       run: ({ suite, ...options }, context, signal) =>
-        calibrateSuite(suite, options, (model) => context.openModelCaller(model), signal, { progress: context.progress }),
+        calibrateSuite(suite, options, signal, { openModelCaller: (model) => context.openModelCaller(model), progress: context.progress }),
     }),
   ];
 }

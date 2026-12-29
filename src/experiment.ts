@@ -49,39 +49,35 @@ function shuffle<T extends object>(items: ReadonlyArray<T>, random: () => number
   return shuffled;
 }
 
+/** How `variant`'s trials scored: passes, pass rate and each check's verdicts. */
+function variantSummary(rubric: Rubric, trials: ReadonlyArray<Trial>, { assignment, judgments }: Judged, variant: Variant): VariantSummary {
+  const variantOf = new Map(trials.map((trial) => [trial.id, trial.variant]));
+  const scored = judgments.filter(
+    (judgment): judgment is Extract<Judgment, { kind: "scored" }> =>
+      judgment.kind === "scored" && variantOf.get(assignment[judgment.blindId] ?? "") === variant,
+  );
+  const passed = scored.filter((judgment) => passes(rubric, judgment)).length;
+  const count = trials.filter((trial) => trial.variant === variant).length;
+  const checks = Object.fromEntries(rubric.checks.map((check): [string, CheckSummary] => {
+    const verdicts = scored.flatMap((judgment) => judgment.checks[check.id] ?? []);
+    const checkPasses = verdicts.filter((verdict) => verdict.passed).length;
+    return [check.id, { required: check.required, ...(check.kind && { kind: check.kind }), scored: verdicts.length, passes: checkPasses }];
+  }));
+  return { trials: count, scored: scored.length, passes: passed, passRate: scored.length === count ? passed / count : null, checks };
+}
+
 /**
  * Compares each candidate with the shared baseline. A trial passes when its judgment passes. Any trial of the candidate
  * or the baseline without a captured outcome or a scored judgment makes that candidate's comparison `incomplete`;
  * otherwise it is `accepted` when its pass rate is strictly higher than the baseline's and at least the target.
  */
-function summarize(
-  experimentId: string,
-  rubric: Rubric,
-  target: number,
-  trials: ReadonlyArray<Trial>,
-  assignment: Readonly<Record<string, string>>,
-  judgments: ReadonlyArray<Judgment>,
-): ExperimentResult {
-  const variantOf = new Map(trials.map((trial) => [trial.id, trial.variant]));
-  const summary = (variant: Variant): VariantSummary => {
-    const scored = judgments.filter(
-      (judgment): judgment is Extract<Judgment, { kind: "scored" }> =>
-        judgment.kind === "scored" && variantOf.get(assignment[judgment.blindId] ?? "") === variant,
-    );
-    const passed = scored.filter((judgment) => passes(rubric, judgment)).length;
-    const count = trials.filter((trial) => trial.variant === variant).length;
-    const checks = Object.fromEntries(rubric.checks.map((check): [string, CheckSummary] => {
-      const verdicts = scored.flatMap((judgment) => judgment.checks[check.id] ?? []);
-      const checkPasses = verdicts.filter((verdict) => verdict.passed).length;
-      return [check.id, { required: check.required, ...(check.kind && { kind: check.kind }), scored: verdicts.length, passes: checkPasses }];
-    }));
-    return { trials: count, scored: scored.length, passes: passed, passRate: scored.length === count ? passed / count : null, checks };
-  };
-  const baseline = summary("baseline");
+function summarize(experimentId: string, task: Pick<Task, "judgment" | "experiment">, trials: ReadonlyArray<Trial>, judged: Judged): ExperimentResult {
+  const { target } = task.experiment;
+  const baseline = variantSummary(task.judgment, trials, judged, "baseline");
   const names = [...new Set(trials.flatMap((trial) => (trial.variant === "baseline" ? [] : [trial.variant])))];
   const candidates = Object.fromEntries(
     names.map((name): [string, CandidateResult] => {
-      const candidate = summary(name);
+      const candidate = variantSummary(task.judgment, trials, judged, name);
       const decision = comparePassRates(baseline.passRate, candidate.passRate, target);
       return [name, { ...candidate, decision }];
     }),
@@ -169,7 +165,7 @@ export async function runExperiment(
   const order = shuffle(trials, steps.random);
   const outcomes = await mapConcurrently(order, steps.concurrency, steps.runTrial);
   const { assignment, judgments } = await judgeBlind(outcomes, steps);
-  return { trials, order: order.map((trial) => trial.id), outcomes, assignment, judgments, result: summarize(experimentId, task.judgment, task.experiment.target, trials, assignment, judgments) };
+  return { trials, order: order.map((trial) => trial.id), outcomes, assignment, judgments, result: summarize(experimentId, task, trials, { assignment, judgments }) };
 }
 
 /**

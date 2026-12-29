@@ -5,6 +5,7 @@ import type { Model, OpenCodeHarness } from "../../src/models.ts";
 import { openRunAccess } from "../../src/opencode/host.ts";
 import type { HostEffects } from "../../src/opencode/host.ts";
 import { openCodeSessionRunner } from "../../src/opencode/session.ts";
+import type { OpenCodeSessions } from "../../src/opencode/session.ts";
 import { openSandbox, sessionRuntime } from "../../src/sandbox.ts";
 import { startFakeUpstream } from "./fake-upstream.ts";
 
@@ -38,6 +39,17 @@ export function fakeAzureEffects(baseURL: string, models: ReadonlyArray<string>)
   };
 }
 
+/** What every runner of the real host shares: how sessions sign in, and the sandbox, runtime and sessions root. */
+type SharedSessions = Pick<OpenCodeSessions, "launch" | "sandbox" | "runtime" | "sessionsRoot">;
+
+/** A runner on the shared sandbox with `permissions`; the real host closes the sandbox. */
+function sharedRunner(shared: SharedSessions, permissions: OpenCodeHarness["permissions"]) {
+  return {
+    ...openCodeSessionRunner({ ...shared, agent: harness.agent, permissions, maxStepsPerSession: 20 }),
+    [Symbol.asyncDispose]: async () => {},
+  };
+}
+
 /** The real sandbox in front of a fake Azure model endpoint on loopback, its only allowed host. Dispose it to stop them and remove its sessions. */
 export async function startRealHost() {
   const root = await realpath(await mkdtemp(join(tmpdir(), "evals-real-")));
@@ -59,16 +71,13 @@ export async function startRealHost() {
   const launch = opencode.session;
   const { allowedHosts } = launch;
   const sandbox = await openSandbox(allowedHosts);
-  /** A runner on the shared sandbox with `permissions`; the real host closes the sandbox. */
-  const runner = (permissions: OpenCodeHarness["permissions"]) => ({
-    ...openCodeSessionRunner({ launch, agent: harness.agent, permissions, maxStepsPerSession: 20, sandbox, runtime, sessionsRoot }),
-    [Symbol.asyncDispose]: async () => {},
-  });
+  const shared: SharedSessions = { launch, sandbox, runtime, sessionsRoot };
   // The task sessions' runner, with the sandbox and runtime it runs in.
-  const host = { ...runner(harness.permissions), sandbox, runtime, sessionsRoot };
+  const host = { ...sharedRunner(shared, harness.permissions), sandbox, runtime, sessionsRoot };
   return {
     host,
-    runner,
+    /** A runner on the shared sandbox with `permissions`; the real host closes the sandbox. */
+    runner: (permissions: OpenCodeHarness["permissions"]) => sharedRunner(shared, permissions),
     allowedHosts,
     upstream,
     packageRoot,

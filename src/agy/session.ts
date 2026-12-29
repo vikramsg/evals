@@ -15,6 +15,8 @@ import type {
   SessionNotification,
 } from "@agentclientprotocol/sdk";
 import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { addAbortListener } from "node:events";
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -59,6 +61,19 @@ export type AgySessions = AgyEffects & {
   node: string;
 };
 
+/** Kills agy's process group, if agy started and the group is still running. */
+function killAgyGroup(child: ChildProcess): void {
+  // Without a PID agy never started; `process.kill(-0)` would signal evals's own process group.
+  if (child.pid === undefined) {
+    return;
+  }
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch {
+    // The process group has already exited.
+  }
+}
+
 /** Starts `agy` from the `PATH` in `env`, in its own process group so a last-resort kill reaches its workers. */
 export function startAgyProcess(argv: ReadonlyArray<string>, options: { cwd: string; env: Record<string, string> }): AgyProcess {
   const child = spawn("agy", argv, { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
@@ -73,18 +88,7 @@ export function startAgyProcess(argv: ReadonlyArray<string>, options: { cwd: str
       resolve();
     });
   });
-  const kill = () => {
-    // Without a PID agy never started; `process.kill(-0)` would signal evals's own process group.
-    if (child.pid === undefined) {
-      return;
-    }
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {
-      // The process group has already exited.
-    }
-  };
-  return { stdin: child.stdin, stdout: child.stdout, exited, stderr: () => stderr, kill };
+  return { stdin: child.stdin, stdout: child.stdout, exited, stderr: () => stderr, kill: () => killAgyGroup(child) };
 }
 
 /** Effects that start the user's `agy` with their sign-in. */
@@ -281,7 +285,7 @@ function startTurn(live: LiveSession, agent: ClientContext, sessionId: string, p
     );
 }
 
-function drivenSession(live: LiveSession, agent: ClientContext, sessionId: string, prompt: string, deadline: AbortSignal): DrivenSession {
+function drivenSession(live: LiveSession, { agent, sessionId }: { agent: ClientContext; sessionId: string }, prompt: string, deadline: AbortSignal): DrivenSession {
   return {
     async prompt() {
       startTurn(live, agent, sessionId, prompt);
@@ -375,17 +379,15 @@ async function driveAgy(sessions: AgySessions, job: SessionJob, environment: San
   const child = sessions.start(agyArguments, { cwd: environment.workspace, env: sessionEnvironment(sessions.env, job, environment) });
   const live = liveSession(sessions, environment);
   const connection = connectAgy(live, child);
-  const onDeadline = () => cancelTurn(live, connection.agent, "deadline");
   try {
     const sessionId = await abortable(handshake(connection.agent, sessions.harness, environment.workspace), deadline);
-    deadline.addEventListener("abort", onDeadline, { once: true });
-    const stop = await runToStop(job.stopCondition, environment.workspace, drivenSession(live, connection.agent, sessionId, job.prompt, deadline));
+    using _cancelOnDeadline = addAbortListener(deadline, () => cancelTurn(live, connection.agent, "deadline"));
+    const stop = await runToStop(job.stopCondition, environment.workspace, drivenSession(live, { agent: connection.agent, sessionId }, job.prompt, deadline));
     return sessionReport(live, finishedTurn(live, job), stop);
   } catch (error) {
     const stderr = child.stderr().trim();
     throw new Error(`agy: ${message(error)}${stderr === "" ? "" : `; stderr: ${stderr}`}`, { cause: error });
   } finally {
-    deadline.removeEventListener("abort", onDeadline);
     await shutdown(live, connection, child);
   }
 }

@@ -17,12 +17,17 @@ export type SearchPlan = {
   optimization: ContextOptimization;
 };
 
+/** `task` with its fixture planned with the starting context. */
+async function startingTask(plan: FixturePlanner, task: SearchTask): Promise<StartingTask> {
+  return { task, starting: await plan(task.fixture, { withheld: task.execution.withheld, contextChange: null }) };
+}
+
 async function prepareSearch(search: SearchPlan, plan: FixturePlanner) {
   const { tasks, otherConsumers, optimization } = search;
-  const prepare = async (task: SearchTask): Promise<StartingTask> => ({
-    task, starting: await plan(task.fixture, { withheld: task.execution.withheld, contextChange: null }),
-  });
-  const [starting, others] = await Promise.all([Promise.all(tasks.map(prepare)), Promise.all(otherConsumers.map(prepare))]);
+  const [starting, others] = await Promise.all([
+    Promise.all(tasks.map((task) => startingTask(plan, task))),
+    Promise.all(otherConsumers.map((task) => startingTask(plan, task))),
+  ]);
   const members = [...starting, ...others];
   const [contexts, ...remaining] = members.map(({ starting }) => optimization.editablePaths.map((path) => readContext(starting, path)));
   const initial = JSON.stringify(contexts);
@@ -81,11 +86,12 @@ type SearchEffects = Pick<SearchDeps, "model" | "admit" | "spend"> & {
   log: Logger;
 };
 
+/** One batch of search trials: their slots, the proposal they run (null for the starting context) and where they write. */
+type SearchTrials = { slots: ReadonlyArray<number>; proposal: Proposal | null; directory: string };
+
 async function evaluateSearchTask(
   { task, starting }: StartingTask,
-  slots: ReadonlyArray<number>,
-  proposal: Proposal | null,
-  directory: string,
+  { slots, proposal, directory }: SearchTrials,
   { plan, steps, log }: SearchEffects,
 ): Promise<ContextScore> {
   const name = proposal?.id ?? "starting";
@@ -114,7 +120,7 @@ export async function searchContext(search: SearchPlan, dir: string, effects: Se
     admit: effects.admit,
     spend: effects.spend,
     taskPaths: prepared.taskPaths,
-    evaluate: (proposal, examples) => evaluateSearchBatch(prepared.starting, examples, (task, slots) => evaluateSearchTask(task, slots, proposal, batches, effects)),
+    evaluate: (proposal, examples) => evaluateSearchBatch(prepared.starting, examples, (task, slots) => evaluateSearchTask(task, { slots, proposal, directory: batches }, effects)),
   });
   await writeFile(join(dir, "optimization.json"), JSON.stringify(result, null, 2), { flag: "wx" });
   return result;

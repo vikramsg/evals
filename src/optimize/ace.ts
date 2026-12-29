@@ -122,15 +122,19 @@ function isNoOpAcknowledgment(content: string): boolean {
   const noOpRemains = ["remains correct", "remains unchanged", "remains the same", "remains valid", "remains accurate", "already correct"];
   const noOpReferents = ["existing", "current", "rule", "guideline", "guidance", "playbook", "bullet", "entry"];
   const c = content.toLowerCase().trim();
-  const has = (words: ReadonlyArray<string>) => words.some((word) => c.includes(word));
   return (
     c.length > 0 &&
     (noOpMarkers.some((marker) => c.startsWith(marker)) ||
-      (has(noOpSubjects) && has(noOpQualifiers)) ||
-      has(noOpPhrases) ||
-      (noOpKeepPrefixes.some((prefix) => c.startsWith(prefix)) && has(noOpStasis)) ||
-      (has(noOpRemains) && has(noOpReferents)))
+      (includesAny(c, noOpSubjects) && includesAny(c, noOpQualifiers)) ||
+      includesAny(c, noOpPhrases) ||
+      (noOpKeepPrefixes.some((prefix) => c.startsWith(prefix)) && includesAny(c, noOpStasis)) ||
+      (includesAny(c, noOpRemains) && includesAny(c, noOpReferents)))
   );
+}
+
+/** Whether `text` contains any of `words`. */
+function includesAny(text: string, words: ReadonlyArray<string>): boolean {
+  return words.some((word) => text.includes(word));
 }
 
 /** The Curator's operations, trimmed, without empty or no-op ones and without repeats. */
@@ -156,6 +160,31 @@ function normalizeOperations(operations: z.infer<typeof CuratorReply>["operation
 
 const locateBullet = (playbook: Playbook, id: string) => Object.values(playbook.sections).flatMap((bullets) => bullets).find((bullet) => bullet.id === id);
 
+/** The bullets already taken by an operation, and per section the reflection's tagged bullets still to hand out. */
+type TargetClaims = { playbook: Playbook; used: Set<string>; queues: Map<string, { harmful: Array<string>; primary: Array<string> }> };
+
+/** Takes ids off the front of `list` until one is unused, and returns it. */
+function shiftUnused(used: ReadonlySet<string>, list: Array<string>): string | undefined {
+  while (list.length > 0) {
+    const candidate = list.shift();
+    if (candidate !== undefined && !used.has(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+/** Claims a bullet of `section` for an operation: a harmful-tagged one, else another tagged one, else the first unused. */
+function claimTarget({ playbook, used, queues }: TargetClaims, section: string): string | undefined {
+  const queue = queues.get(section);
+  const candidate = (queue && (shiftUnused(used, queue.harmful) ?? shiftUnused(used, queue.primary)))
+    ?? (playbook.sections[section] ?? []).find((bullet) => !used.has(bullet.id))?.id;
+  if (candidate !== undefined) {
+    used.add(candidate);
+  }
+  return candidate;
+}
+
 /**
  * Gives each UPDATE and REMOVE without a bullet one in its section: first a bullet the reflection tagged harmful,
  * then one it tagged otherwise, then the first unused bullet of the section. Operations left without one are dropped.
@@ -171,29 +200,12 @@ function resolveTargets(operations: ReadonlyArray<CuratorOperation>, playbook: P
       queues.set(bullet.section, queue);
     }
   }
-  const shift = (list: Array<string>) => {
-    while (list.length > 0) {
-      const candidate = list.shift();
-      if (candidate !== undefined && !used.has(candidate)) {
-        return candidate;
-      }
-    }
-    return undefined;
-  };
-  const fallback = (section: string) => (playbook.sections[section] ?? []).find((bullet) => !used.has(bullet.id))?.id;
-  const claim = (section: string) => {
-    const queue = queues.get(section);
-    const candidate = (queue && (shift(queue.harmful) ?? shift(queue.primary))) ?? fallback(section);
-    if (candidate !== undefined) {
-      used.add(candidate);
-    }
-    return candidate;
-  };
+  const claims: TargetClaims = { playbook, used, queues };
   return operations.flatMap((operation): Array<ResolvedOperation> => {
     if (operation.type === "ADD") {
       return [operation];
     }
-    const id = operation.bulletId ?? claim(operation.section);
+    const id = operation.bulletId ?? claimTarget(claims, operation.section);
     return id === undefined ? [] : [{ ...operation, bulletId: id }];
   });
 }
@@ -213,12 +225,14 @@ function bulletId(section: string): string {
   return `${prefix || "ctx"}-${randomBytes(4).toString("hex")}`;
 }
 
+/** A bullet's rank for pruning: its net score, its helpful marks, then when it was last updated. */
+function bulletRank(bullet: Bullet): [number, number, number] {
+  const recency = Date.parse(bullet.updatedAt);
+  return [bullet.helpfulCount - bullet.harmfulCount * 2, bullet.helpfulCount, Number.isFinite(recency) ? recency : Number.POSITIVE_INFINITY];
+}
+
 /** Removes the unprotected bullet with the lowest net score, then fewest helpful marks, then oldest update. */
 function pruneForAddition(section: Array<Bullet>, protectedIds: ReadonlySet<string>): Bullet | undefined {
-  const rank = (bullet: Bullet): [number, number, number] => {
-    const recency = Date.parse(bullet.updatedAt);
-    return [bullet.helpfulCount - bullet.harmfulCount * 2, bullet.helpfulCount, Number.isFinite(recency) ? recency : Number.POSITIVE_INFINITY];
-  };
   let weakest = -1;
   for (const [index, bullet] of section.entries()) {
     const weakestBullet = section[weakest];
@@ -229,7 +243,7 @@ function pruneForAddition(section: Array<Bullet>, protectedIds: ReadonlySet<stri
       weakest = index;
       continue;
     }
-    if (ranksBelow(rank(bullet), rank(weakestBullet))) {
+    if (ranksBelow(bulletRank(bullet), bulletRank(weakestBullet))) {
       weakest = index;
     }
   }
@@ -241,19 +255,23 @@ function ranksBelow(a: [number, number, number], b: [number, number, number]): b
   return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]) || (a[0] === b[0] && a[1] === b[1] && a[2] < b[2]);
 }
 
-/** Adds a bullet, first pruning the weakest unprotected one from a full section; returns the ids it changed. */
-function applyAdd(section: Array<Bullet>, operation: Extract<ResolvedOperation, { type: "ADD" }>, maxSectionSize: number, protectedIds: ReadonlySet<string>, now: string): Array<string> {
-  const changed: Array<string> = [];
-  if (section.length >= maxSectionSize) {
-    const pruned = pruneForAddition(section, protectedIds);
-    if (!pruned) {
-      return [];
-    }
-    changed.push(pruned.id);
+/**
+ * Makes room for a bullet: prunes the weakest unprotected bullet when the section is full. Returns the ids it removed,
+ * or undefined when the section is full and every bullet is protected.
+ */
+function makeRoom(section: Array<Bullet>, settings: AceSettings, protectedIds: ReadonlySet<string>): Array<string> | undefined {
+  if (section.length < settings.maxSectionSize) {
+    return [];
   }
+  const pruned = pruneForAddition(section, protectedIds);
+  return pruned && [pruned.id];
+}
+
+/** Adds the operation's bullet to the section; returns the ids it changed. */
+function applyAdd(section: Array<Bullet>, operation: Extract<ResolvedOperation, { type: "ADD" }>, now: string): Array<string> {
   const id = operation.bulletId ?? bulletId(operation.section);
   section.push({ id, section: operation.section, content: operation.content, helpfulCount: 0, harmfulCount: 0, createdAt: now, updatedAt: now, ...(operation.metadata ? { metadata: { ...operation.metadata } } : null) });
-  return [...changed, id];
+  return [id];
 }
 
 /** Rewrites the named bullet of the section, if it is there; returns the ids it changed. */
@@ -291,9 +309,11 @@ function applyOperations(playbook: Playbook, operations: ReadonlyArray<ResolvedO
       continue;
     }
     switch (operation.type) {
-      case "ADD":
-        changed.push(...applyAdd(section, operation, settings.maxSectionSize, protectedIds, now));
+      case "ADD": {
+        const pruned = makeRoom(section, settings, protectedIds);
+        changed.push(...(pruned ? [...pruned, ...applyAdd(section, operation, now)] : []));
         break;
+      }
       case "UPDATE":
         changed.push(...applyUpdate(section, operation, now));
         break;
@@ -368,11 +388,14 @@ function renderPlaybook(context: Context, playbook: { sections: Record<string, R
   return `${context.content}${separator}## Learned guidance\n\n${sections.join("\n\n")}\n`;
 }
 
+/** The structured model caller, settings and playbook ACE's Reflector and Curator work with. */
+type AceLearner = { call: StructuredCaller; settings: AceSettings; playbook: Playbook };
+
 /**
  * Asks the Reflector about one scored example up to `maxReflectorRounds` times, each round seeing the last
  * reflection, until it reports no error.
  */
-async function reflect(call: StructuredCaller, settings: AceSettings, playbook: Playbook, example: Example & { prompt: string }, answer: object, score: number): Promise<Reflection> {
+async function reflect({ call, settings, playbook }: AceLearner, example: Example & { prompt: string }, answer: object, score: number): Promise<Reflection> {
   let previous: Reflection | undefined;
   for (let round = 0; round < Math.max(settings.maxReflectorRounds, 1); round++) {
     const reflection = await call(
@@ -447,8 +470,9 @@ function playbookValidator(context: Context, validate: (value: string) => string
 }
 
 /** Reflects on one example's feedback, then applies the Curator's updates and the reflection's tags to `playbook`. */
-async function learnFromFeedback(call: StructuredCaller, settings: AceSettings, playbook: Playbook, example: Example & { prompt: string }, feedback: TrialFeedback): Promise<void> {
-  const reflection = await reflect(call, settings, playbook, example, { review: feedback.response, judgeReasons: feedback.reasons }, feedback.score);
+async function learnFromFeedback(learner: AceLearner, example: Example & { prompt: string }, feedback: TrialFeedback): Promise<void> {
+  const { call, settings, playbook } = learner;
+  const reflection = await reflect(learner, example, { review: feedback.response, judgeReasons: feedback.reasons }, feedback.score);
   const operations = await curate(call, playbook, reflection, example);
   const changed = operations.length > 0 ? applyOperations(playbook, operations, settings) : [];
   for (const tag of reflection.bulletTags) {
@@ -459,15 +483,20 @@ async function learnFromFeedback(call: StructuredCaller, settings: AceSettings, 
   }
 }
 
-/** Runs ACE on `context`, scoring every text through `evaluate`; the search's state is what `evaluate` remembers. */
+/** What ACE searches from and through: the starting file, how texts are scored and validated, and whether to stop. */
+export type AceSearch = {
+  context: Context;
+  evaluate: EvaluateTexts;
+  validate: (value: string) => string | undefined;
+  stopped: () => boolean;
+};
+
+/** Runs ACE on `search.context`, scoring every text through `evaluate`; the search's state is what `evaluate` remembers. */
 export async function optimizeWithAce(
   settings: AceSettings,
   call: StructuredCaller,
   examples: ReadonlyArray<Example & { prompt: string }>,
-  context: Context,
-  evaluate: EvaluateTexts,
-  validate: (value: string) => string | undefined,
-  stopped: () => boolean,
+  { context, evaluate, validate, stopped }: AceSearch,
 ): Promise<void> {
   await evaluate([context.content], examples);
   if (stopped()) {
@@ -495,7 +524,7 @@ export async function optimizeWithAce(
       if (!feedback) {
         throw new Error(`no feedback for ${example.task} slot ${example.slot}`);
       }
-      await learnFromFeedback(call, settings, playbook, example, feedback);
+      await learnFromFeedback({ call, settings, playbook }, example, feedback);
     }
   }
   const text = validTextOf(playbook);

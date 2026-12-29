@@ -1,0 +1,3 @@
+# ast-grep rules that `pnpm lint` runs through `ast-grep scan`.
+ruleDirs:
+  - scripts/lint/ast-grep

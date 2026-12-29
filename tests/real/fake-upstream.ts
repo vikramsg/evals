@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import type { IncomingHttpHeaders } from "node:http";
+import type { IncomingHttpHeaders, ServerResponse } from "node:http";
 import { z } from "zod";
 
 /** The request fields the tests read; the rest of the body is kept as sent. */
@@ -47,6 +47,27 @@ function events(turn: Exclude<Turn, { hold: true }>) {
   ];
 }
 
+/** Answers with `turn`: a stream that never ends for `hold`, one JSON response for `stream: false`, else the event stream. */
+function respond(response: ServerResponse, turn: Turn, stream: boolean | undefined): void {
+  if ("hold" in turn) {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.flushHeaders();
+    return;
+  }
+  if (stream === false) {
+    // A non-streaming request gets the completed response the stream would end with.
+    const completed = events(turn).at(-1);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(completed && "response" in completed ? completed.response : {}));
+    return;
+  }
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  for (const event of events(turn)) {
+    response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+  }
+  response.end();
+}
+
 /**
  * A fake Azure Responses endpoint. Requests for `taskModel` get the next scripted turn; title requests and requests
  * for any other model get a short text answer. A request with `stream: false` gets one JSON response. Every request is
@@ -64,23 +85,7 @@ export async function startFakeUpstream(taskModel: string) {
       requests.push({ path: request.url ?? "", headers: request.headers, body });
       const title = JSON.stringify(body.input).includes("You name conversations");
       const turn = body.model === taskModel && !title ? (script[next++] ?? { text: "Done." }) : { text: "Title" };
-      if ("hold" in turn) {
-        response.writeHead(200, { "content-type": "text/event-stream" });
-        response.flushHeaders();
-        return;
-      }
-      if (body.stream === false) {
-        // A non-streaming request gets the completed response the stream would end with.
-        const completed = events(turn).at(-1);
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify(completed && "response" in completed ? completed.response : {}));
-        return;
-      }
-      response.writeHead(200, { "content-type": "text/event-stream" });
-      for (const event of events(turn)) {
-        response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-      }
-      response.end();
+      respond(response, turn, body.stream);
     });
   });
   await new Promise<void>((resolve) => {
