@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.0](https://github.com/vikramsg/evals/compare/v0.3.0...v0.4.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **harness:** `environment.sessionModel` is removed. A definition names its session agent and model in `execution.harness`, either `{ kind: "opencode", model, agent, permissions }` or `{ kind: "agy", model, permissions }`; `environment` holds only the judge and optimizer `model`. `run.json` records `execution.harness` with `execution.sessionTimeoutMinutes`, and `environment.session` holds only `maxStepsPerSession`.
+
+### Features
+
+* **harness:** run task sessions on OpenCode or agy (ACP) ([#42](https://github.com/vikramsg/evals/issues/42)) ([2a1ef4f](https://github.com/vikramsg/evals/commit/2a1ef4fdf577e13d5d81c16012d51ee219a6a5e1))
+
+
+### Bug Fixes
+
+* **session:** record OpenCode failure reason and retry failed sessions once ([#36](https://github.com/vikramsg/evals/issues/36)) ([17f9938](https://github.com/vikramsg/evals/commit/17f99385ca57ce80a2ea029c7db37da634cf6eee))
+
 ## [0.3.0](https://github.com/vikramsg/evals/compare/v0.2.0...v0.3.0) (2026-12-28)
 
 
