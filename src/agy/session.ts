@@ -1,23 +1,32 @@
 /**
- * Task sessions on the agy harness: one `agy acp` process per session on the host, under agy's own sandbox, driven
- * over ACP on its stdio. agy asks before each tool call outside the workspace, and the session's permission policy
- * answers. A turn is only ever stopped by ACP's `session/cancel`; the process ends when its input closes.
+ * Task sessions on the agy harness: one `agy acp` process per session on the host, its shell commands in agy's own
+ * sandbox, driven over ACP on its stdio with the official ACP SDK. agy asks before each tool call outside the
+ * workspace, and the session's permission policy answers. A turn is only ever stopped by ACP's `session/cancel`; the
+ * process ends when its input closes.
  */
+import { client, ndJsonStream, PROTOCOL_VERSION, RequestError } from "@agentclientprotocol/sdk";
+import type {
+  ClientConnection,
+  ClientContext,
+  CreateElicitationRequest,
+  CreateElicitationResponse,
+  RequestPermissionRequest,
+  RequestPermissionResponse,
+  SessionNotification,
+} from "@agentclientprotocol/sdk";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
-import type { Readable, Writable } from "node:stream";
-import { z } from "zod";
+import { Readable, Writable } from "node:stream";
 import { runSession } from "../environment.ts";
 import type { SessionJob, SessionRunner } from "../environment.ts";
 import type { AgyHarness, AskedQuestion, SandboxEnvironment, SessionEnd, SessionReport } from "../models.ts";
-import { runToStop, workspacePath } from "../session.ts";
-import type { DrivenSession } from "../session.ts";
+import { runToStop } from "../session.ts";
+import type { DrivenSession, Stop } from "../session.ts";
 import { decidePermission, ruleEffect } from "./permissions.ts";
 import type { PermissionScope } from "./permissions.ts";
-import { connectRpc } from "./rpc.ts";
-import type { RpcPeer } from "./rpc.ts";
-import { Elicitation, InitializeResult, NewSessionResult, PromptResult, RequestPermission, SessionNotification, SessionUpdate } from "./schema.ts";
-import type { ToolCallFields } from "./schema.ts";
+import { AgyNewSession, AgyPromptResult, ElicitationForm } from "./schema.ts";
+import { agentEvent, askedQuestions, emptyTranscript, recordText, recordToolCall, toolCallPatch } from "./transcript.ts";
+import type { ToolCall, ToolCallPatch, Transcript } from "./transcript.ts";
 
 /** How every session starts agy: sandboxed commands, a worker process per session, stdio JSON-RPC and no telemetry. */
 export const agyArguments = ["acp", "--sandbox", "--process-per-session", "--stdio", "--disable-telemetry"];
@@ -62,24 +71,17 @@ export function startAgyProcess(argv: ReadonlyArray<string>, options: { cwd: str
       resolve();
     });
   });
-  return {
-    stdin: child.stdin,
-    stdout: child.stdout,
-    exited,
-    stderr: () => stderr,
-    kill: () => {
-      try {
-        if (child.pid) {
-          process.kill(-child.pid, "SIGKILL");
-        }
-      } catch {
-        // The process group has already exited.
-      }
-    },
+  const kill = () => {
+    try {
+      process.kill(-(child.pid ?? 0), "SIGKILL");
+    } catch {
+      // The process group has already exited.
+    }
   };
+  return { stdin: child.stdin, stdout: child.stdout, exited, stderr: () => stderr, kill };
 }
 
-/** Effects that start the user's `agy` with their environment and sign-in. */
+/** Effects that start the user's `agy` with their sign-in. */
 export function hostAgyEffects(env: NodeJS.ProcessEnv, home: string): AgyEffects {
   return { start: startAgyProcess, env, dataDirectory: join(home, ".gemini"), graceMs: 10_000 };
 }
@@ -89,6 +91,16 @@ export function hostAgyEffects(env: NodeJS.ProcessEnv, home: string): AgyEffects
  * Nothing else, so shell secrets such as API tokens never reach agy or the commands it runs.
  */
 const agyEnvironment = ["HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "DBUS_SESSION_BUS_ADDRESS", "GNOME_KEYRING_CONTROL"];
+
+/** The environment of a session's agy: the allowed host variables, and `PATH` with the session's `bin` and stand-ins first. */
+function sessionEnvironment(env: NodeJS.ProcessEnv, job: SessionJob, environment: SandboxEnvironment): Record<string, string> {
+  const path = [job.bin === undefined ? undefined : join(environment.workspace, job.bin), environment.standIns, env.PATH];
+  const allowed = agyEnvironment.flatMap((name): Array<[string, string]> => {
+    const value = env[name];
+    return value === undefined ? [] : [[name, value]];
+  });
+  return { ...Object.fromEntries(allowed), PATH: path.filter((entry) => entry !== undefined && entry !== "").join(":") };
+}
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -104,89 +116,173 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   })]);
 }
 
-/** The questions of an elicitation, one per form field, or its message alone when it has no fields. */
-export function askedQuestions(elicitation: Elicitation): Array<AskedQuestion> {
-  const fields = Object.entries(elicitation.requestedSchema?.properties ?? {});
-  if (fields.length === 0) {
-    return [{ header: "", question: elicitation.message, options: [], multiple: false, custom: true }];
+/** How a prompt turn ended: agy's result, or the error its request failed with. */
+type TurnEnd = { kind: "result"; result: AgyPromptResult } | { kind: "error"; error: string };
+
+/** Where the session's prompt turn is: not sent, running and whether it was cancelled, ended, or given up on after a cancel. */
+type TurnState = { kind: "idle" } | { kind: "running"; cancelled: boolean } | { kind: "ended"; end: TurnEnd } | { kind: "abandoned" };
+
+type PendingQuestion = { questions: Array<AskedQuestion>; answer(response: CreateElicitationResponse): void };
+
+/** One agy session's state, shared by agy's requests and notifications and the driver. */
+type LiveSession = {
+  readonly sessions: AgySessions;
+  readonly workspace: string;
+  readonly scope: PermissionScope;
+  /** Set once the handshake opened the session; updates before then are not this session's. */
+  sessionId: string | undefined;
+  turn: TurnState;
+  transcript: Transcript;
+  overSteps: boolean;
+  /** Questions the agent raised that nobody answered yet, oldest first. */
+  questions: Array<PendingQuestion>;
+  /** Resolves once the turn ends or is given up on. */
+  readonly settled: PromiseWithResolvers<void>;
+};
+
+const isCancelled = (live: LiveSession) => live.turn.kind !== "running" || live.turn.cancelled;
+
+function answerQuestions(live: LiveSession): void {
+  for (const question of live.questions.splice(0)) {
+    question.answer({ action: "cancel" });
   }
-  return fields.map(([key, field]) => {
-    const options = field.oneOf?.map((option) => ({ label: option.title ?? option.const, ...(option.description !== undefined && { description: option.description }) }))
-      ?? field.enum?.map((label) => ({ label }))
-      ?? field.items?.anyOf?.map((option) => ({ label: option.title ?? option.const }))
-      ?? field.items?.enum?.map((label) => ({ label }))
-      ?? [];
-    return { header: field.title ?? key, question: field.description ?? elicitation.message, options, multiple: field.type === "array", custom: options.length === 0 };
+}
+
+/** Sends `session/cancel` for a running turn once, and gives up on it if agy does not end it within the grace period. */
+function cancelTurn(live: LiveSession, agent: ClientContext): void {
+  if (isCancelled(live) || live.sessionId === undefined) {
+    return;
+  }
+  live.turn = { kind: "running", cancelled: true };
+  agent.notify("session/cancel", { sessionId: live.sessionId }).catch(() => {});
+  answerQuestions(live);
+  void elapsed(live.sessions.graceMs).then(() => {
+    if (live.turn.kind === "running") {
+      live.turn = { kind: "abandoned" };
+      live.settled.resolve();
+    }
   });
 }
 
-type TurnEnd = { kind: "result"; result: PromptResult } | { kind: "error"; error: string };
-
-/** What a session has seen of its turn so far, from agy's updates and requests. */
-function sessionState(sessions: AgySessions, workspace: string, cancel: () => void) {
-  const calls = new Map<string, ToolCallFields>();
-  const filesRead = new Set<string>();
-  const state = { response: "", afterTool: false, overSteps: false };
-  return {
-    state,
-    filesRead,
-    /** Records a tool call or its update; each distinct call is one step. */
-    toolCall(fields: ToolCallFields): ToolCallFields {
-      const known = calls.get(fields.toolCallId);
-      // An update repeats only what changed, so it does not erase what the call said before.
-      const merged: ToolCallFields = {
-        toolCallId: fields.toolCallId,
-        title: fields.title ?? known?.title,
-        kind: fields.kind ?? known?.kind,
-        locations: fields.locations ?? known?.locations,
-        rawInput: fields.rawInput ?? known?.rawInput,
-      };
-      calls.set(fields.toolCallId, merged);
-      if (known === undefined) {
-        state.afterTool = true;
-        if (calls.size > sessions.maxStepsPerSession && !state.overSteps) {
-          state.overSteps = true;
-          cancel();
-        }
-      }
-      if (merged.kind === "read") {
-        for (const location of merged.locations ?? []) {
-          filesRead.add(workspacePath(workspace, location.path));
-        }
-      }
-      return merged;
-    },
-    /** Appends agent text; text after a tool call starts a new message, so the response is the last one. */
-    text(text: string) {
-      if (state.afterTool) {
-        state.response = "";
-        state.afterTool = false;
-      }
-      state.response += text;
-    },
-  };
+function endTurn(live: LiveSession, end: TurnEnd): void {
+  if (live.turn.kind === "running") {
+    live.turn = { kind: "ended", end };
+  }
+  live.settled.resolve();
 }
 
-async function handshake(peer: RpcPeer, sessions: AgySessions, workspace: string): Promise<string> {
-  const initialized = await peer.request("initialize", {
-    protocolVersion: 1,
-    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } },
-  }, InitializeResult);
-  if (initialized.protocolVersion !== 1) {
-    throw new Error(`agy speaks ACP version ${initialized.protocolVersion}, not 1`);
+/** Records a tool call; past the step cap, each distinct call counting once, the turn is cancelled. */
+function recordCall(live: LiveSession, patch: ToolCallPatch, agent: ClientContext): ToolCall {
+  const { transcript, call } = recordToolCall(live.transcript, patch, live.workspace);
+  live.transcript = transcript;
+  if (transcript.calls.size > live.sessions.maxStepsPerSession && !live.overSteps) {
+    live.overSteps = true;
+    cancelTurn(live, agent);
   }
-  const created = await peer.request("session/new", { cwd: workspace, mcpServers: [] }, NewSessionResult);
+  return call;
+}
+
+function onUpdate(live: LiveSession, notification: SessionNotification, agent: ClientContext): void {
+  const event = notification.sessionId === live.sessionId ? agentEvent(notification.update) : undefined;
+  if (event?.kind === "text") {
+    live.transcript = recordText(live.transcript, event.text);
+  } else if (event?.kind === "tool") {
+    recordCall(live, event.patch, agent);
+  }
+}
+
+async function onPermission(live: LiveSession, request: RequestPermissionRequest, agent: ClientContext): Promise<RequestPermissionResponse> {
+  const call = recordCall(live, toolCallPatch(request.toolCall), agent);
+  if (isCancelled(live)) {
+    return { outcome: { outcome: "cancelled" } };
+  }
+  const decision = await decidePermission(call, live.scope, live.sessions.harness.permissions);
+  // Never an `allow_always` or `reject_always` option, which agy would remember beyond this session.
+  const option = request.options.find((candidate) => candidate.kind === (decision.allow ? "allow_once" : "reject_once"));
+  return option === undefined ? { outcome: { outcome: "cancelled" } } : { outcome: { outcome: "selected", optionId: option.optionId } };
+}
+
+/** Declines a question the rules deny or that is no form; holds any other unanswered until the turn is cancelled. */
+function onElicitation(live: LiveSession, request: CreateElicitationRequest): Promise<CreateElicitationResponse> {
+  const form = ElicitationForm.safeParse(request);
+  if (!form.success || isCancelled(live) || ruleEffect(live.sessions.harness.permissions, "question", ["*"]) === "deny") {
+    return Promise.resolve({ action: "decline" });
+  }
+  const answer = Promise.withResolvers<CreateElicitationResponse>();
+  live.questions.push({ questions: askedQuestions(form.data), answer: answer.resolve });
+  return answer.promise;
+}
+
+function connectAgy(live: LiveSession, child: AgyProcess): ClientConnection {
+  const app = client({ name: "evals" })
+    .onNotification("session/update", ({ params, agent }) => onUpdate(live, params, agent))
+    .onRequest("session/request_permission", ({ params, agent }) => onPermission(live, params, agent))
+    .onRequest("elicitation/create", ({ params }) => onElicitation(live, params));
+  return app.connect(ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout)));
+}
+
+async function handshake(agent: ClientContext, harness: AgyHarness, workspace: string): Promise<string> {
+  const initialized = await agent.request("initialize", {
+    protocolVersion: PROTOCOL_VERSION,
+    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } },
+  });
+  if (initialized.protocolVersion !== PROTOCOL_VERSION) {
+    throw new Error(`agy speaks ACP version ${initialized.protocolVersion}, not ${PROTOCOL_VERSION}`);
+  }
+  const created = AgyNewSession.parse(await agent.request("session/new", { cwd: workspace, mcpServers: [] }));
   const offered = created.models?.availableModels.map((model) => model.modelId);
-  if (offered !== undefined && !offered.includes(sessions.harness.model)) {
-    throw new Error(`agy offers no model ${sessions.harness.model}; it offers ${offered.join(", ")}`);
+  if (offered !== undefined && !offered.includes(harness.model)) {
+    throw new Error(`agy offers no model ${harness.model}; it offers ${offered.join(", ")}`);
   }
   const { sessionId } = created;
-  await peer.request("session/set_mode", { sessionId, modeId: "accept-edits" }, z.unknown());
-  await peer.request("session/set_model", { sessionId, modelId: sessions.harness.model }, z.unknown());
+  await agent.request("session/set_mode", { sessionId, modeId: "accept-edits" });
+  // ACP v1 has no model selection; agy takes its model slug through this extension method.
+  await agent.request("session/set_model", { sessionId, modelId: harness.model });
   return sessionId;
 }
 
-function sessionEnd(ended: TurnEnd, overSteps: boolean, stop: Awaited<ReturnType<typeof runToStop>>, maxSteps: number): SessionEnd {
+function startTurn(live: LiveSession, agent: ClientContext, prompt: string): void {
+  live.turn = { kind: "running", cancelled: false };
+  agent.request("session/prompt", { sessionId: live.sessionId ?? "", prompt: [{ type: "text", text: prompt }] })
+    .then((result) => AgyPromptResult.parse(result))
+    .then(
+      (result) => endTurn(live, { kind: "result", result }),
+      (error: unknown) => endTurn(live, { kind: "error", error: error instanceof RequestError ? `session/prompt failed (${error.code}): ${error.message}` : message(error) }),
+    );
+}
+
+function drivenSession(live: LiveSession, agent: ClientContext, prompt: string, deadline: AbortSignal): DrivenSession {
+  return {
+    async prompt() {
+      startTurn(live, agent, prompt);
+      if (deadline.aborted) {
+        cancelTurn(live, agent);
+      }
+    },
+    idle: () => live.settled.promise,
+    async interrupt() {
+      if (live.turn.kind !== "running") {
+        return false;
+      }
+      cancelTurn(live, agent);
+      return true;
+    },
+    questions: async () => live.questions[0]?.questions ?? null,
+  };
+}
+
+/** How the turn ended once the driver stopped it; a deadline or a turn agy never ended is a harness failure. */
+function finishedTurn(live: LiveSession, job: SessionJob, deadline: AbortSignal): TurnEnd {
+  if (deadline.aborted) {
+    throw new Error(job.signal.aborted ? "the session was stopped" : `the session timed out after ${job.timeoutMs / 1000}s`);
+  }
+  if (live.turn.kind !== "ended") {
+    throw new Error(`agy did not end its cancelled turn within ${live.sessions.graceMs / 1000}s`);
+  }
+  return live.turn.end;
+}
+
+function sessionEnd(ended: TurnEnd, overSteps: boolean, stop: Stop | null, maxSteps: number): SessionEnd {
   if (ended.kind === "error") {
     return { kind: "finished", outcome: "failed", error: ended.error };
   }
@@ -199,166 +295,68 @@ function sessionEnd(ended: TurnEnd, overSteps: boolean, stop: Awaited<ReturnType
   return ended.result.stopReason === "end_turn" ? { kind: "finished", outcome: "succeeded" } : { kind: "finished", outcome: ended.result.stopReason };
 }
 
+function sessionReport(live: LiveSession, ended: TurnEnd, stop: Stop | null): SessionReport {
+  const usage = ended.kind === "result" ? ended.result.usage : undefined;
+  return {
+    response: live.transcript.response,
+    end: sessionEnd(ended, live.overSteps, stop, live.sessions.maxStepsPerSession),
+    models: [{ providerID: "agy", id: live.sessions.harness.model, variant: "default" }],
+    filesRead: [...live.transcript.filesRead],
+    costUSD: 0,
+    tokens: { input: usage?.inputTokens ?? 0, output: usage?.outputTokens ?? 0, reasoning: usage?.thoughtTokens ?? 0 },
+  };
+}
+
+/** Cancels a turn still running, closes agy's input, and kills agy only if it has not exited within the grace period. */
+async function shutdown(live: LiveSession, connection: ClientConnection, child: AgyProcess): Promise<void> {
+  if (live.turn.kind === "running") {
+    cancelTurn(live, connection.agent);
+    await live.settled.promise;
+  }
+  answerQuestions(live);
+  connection.close();
+  child.stdin.end();
+  const exited = await Promise.race([child.exited.then(() => true), elapsed(live.sessions.graceMs).then(() => false)]);
+  if (!exited) {
+    child.kill();
+    await child.exited;
+  }
+}
+
+function liveSession(sessions: AgySessions, environment: SandboxEnvironment): LiveSession {
+  const readOnly = [environment.upstream, environment.standIns].filter((directory) => directory !== undefined);
+  return {
+    sessions,
+    workspace: environment.workspace,
+    scope: { workspace: environment.workspace, readOnly, denied: [sessions.dataDirectory] },
+    sessionId: undefined,
+    turn: { kind: "idle" },
+    transcript: emptyTranscript,
+    overSteps: false,
+    questions: [],
+    settled: Promise.withResolvers<void>(),
+  };
+}
+
 /** Runs one session's prompt in agy until its stop condition and reports it. */
 async function driveAgy(sessions: AgySessions, job: SessionJob, environment: SandboxEnvironment): Promise<SessionReport> {
-  const { workspace } = environment;
   const deadline = AbortSignal.any([job.signal, AbortSignal.timeout(job.timeoutMs)]);
   deadline.throwIfAborted();
-  const path = [...(job.bin === undefined ? [] : [join(workspace, job.bin)]), ...(environment.standIns === undefined ? [] : [environment.standIns]), sessions.env.PATH ?? ""];
-  const env = Object.fromEntries(agyEnvironment.flatMap((name) => {
-    const value = sessions.env[name];
-    return value === undefined ? [] : [[name, value]];
-  }));
-  const child = sessions.start(agyArguments, { cwd: workspace, env: { ...env, PATH: path.filter((entry) => entry !== "").join(":") } });
-  const scope: PermissionScope = {
-    workspace,
-    readOnly: [environment.upstream, environment.standIns].filter((directory) => directory !== undefined),
-    denied: [sessions.dataDirectory],
-  };
-
-  let sessionId: string | undefined;
-  let inFlight = false;
-  let cancelled = false;
-  let abandoned = false;
-  const settled = Promise.withResolvers<void>();
-  const questions: Array<{ questions: Array<AskedQuestion>; answer(result: object): void }> = [];
-  const answerQuestions = () => {
-    for (const question of questions.splice(0)) {
-      question.answer({ action: "cancel" });
-    }
-  };
-  const cancel = () => {
-    if (!inFlight || cancelled || sessionId === undefined) {
-      return;
-    }
-    cancelled = true;
-    peer.notify("session/cancel", { sessionId });
-    answerQuestions();
-    void elapsed(sessions.graceMs).then(() => {
-      if (inFlight) {
-        abandoned = true;
-        settled.resolve();
-      }
-    });
-  };
-  const seen = sessionState(sessions, workspace, cancel);
-
-  const peer = connectRpc(child.stdout, child.stdin, {
-    notification(method, params) {
-      const notification = method === "session/update" ? SessionNotification.safeParse(params) : undefined;
-      if (!notification?.success || notification.data.sessionId !== sessionId) {
-        return;
-      }
-      const update = SessionUpdate.safeParse(notification.data.update);
-      if (!update.success) {
-        return;
-      }
-      if (update.data.sessionUpdate === "agent_message_chunk") {
-        if (update.data.content.type === "text" && update.data.content.text) {
-          seen.text(update.data.content.text);
-        }
-      } else {
-        seen.toolCall(update.data);
-      }
-    },
-    request(method, params) {
-      switch (method) {
-        case "session/request_permission":
-          return (async () => {
-            const request = RequestPermission.parse(params);
-            const call = seen.toolCall(request.toolCall);
-            if (cancelled) {
-              return { outcome: { outcome: "cancelled" } };
-            }
-            const decision = await decidePermission(
-              { kind: call.kind ?? undefined, title: call.title ?? undefined, paths: (call.locations ?? []).map((location) => location.path), rawInput: call.rawInput },
-              scope,
-              sessions.harness.permissions,
-            );
-            // Never an `allow_always` or `reject_always` option, which agy would remember beyond this session.
-            const option = request.options.find((candidate) => candidate.kind === (decision.allow ? "allow_once" : "reject_once"));
-            return option === undefined ? { outcome: { outcome: "cancelled" } } : { outcome: { outcome: "selected", optionId: option.optionId } };
-          })();
-        case "elicitation/create": {
-          const elicitation = Elicitation.parse(params);
-          if (cancelled || ruleEffect(sessions.harness.permissions, "question", ["*"]) === "deny") {
-            return Promise.resolve({ action: "decline" });
-          }
-          // Unanswered until the session is cancelled, as a question waits for its user.
-          const answer = Promise.withResolvers<object>();
-          questions.push({ questions: askedQuestions(elicitation), answer: answer.resolve });
-          return answer.promise;
-        }
-        default:
-          return undefined;
-      }
-    },
-  });
-
-  const onDeadline = () => cancel();
-  let turn: Promise<TurnEnd> | undefined;
+  const child = sessions.start(agyArguments, { cwd: environment.workspace, env: sessionEnvironment(sessions.env, job, environment) });
+  const live = liveSession(sessions, environment);
+  const connection = connectAgy(live, child);
+  const onDeadline = () => cancelTurn(live, connection.agent);
   try {
-    sessionId = await abortable(handshake(peer, sessions, workspace), deadline);
+    live.sessionId = await abortable(handshake(connection.agent, sessions.harness, environment.workspace), deadline);
     deadline.addEventListener("abort", onDeadline, { once: true });
-    const driven: DrivenSession = {
-      async prompt() {
-        inFlight = true;
-        turn = peer.request("session/prompt", { sessionId, prompt: [{ type: "text", text: job.prompt }] }, PromptResult).then(
-          (result): TurnEnd => ({ kind: "result", result }),
-          (error: unknown): TurnEnd => ({ kind: "error", error: message(error) }),
-        );
-        void turn.finally(() => {
-          inFlight = false;
-          settled.resolve();
-        });
-        if (deadline.aborted) {
-          cancel();
-        }
-      },
-      idle: () => settled.promise,
-      interrupt: async () => {
-        if (!inFlight) {
-          return false;
-        }
-        cancel();
-        return true;
-      },
-      questions: async () => questions[0]?.questions ?? null,
-    };
-    const stop = await runToStop(job.stopCondition, workspace, driven);
-    if (deadline.aborted) {
-      throw new Error(job.signal.aborted ? "the session was stopped" : `the session timed out after ${job.timeoutMs / 1000}s`);
-    }
-    if (abandoned || turn === undefined) {
-      throw new Error(`agy did not end its cancelled turn within ${sessions.graceMs / 1000}s`);
-    }
-    const ended = await turn;
-    const usage = ended.kind === "result" ? ended.result.usage : undefined;
-    return {
-      response: seen.state.response,
-      end: sessionEnd(ended, seen.state.overSteps, stop, sessions.maxStepsPerSession),
-      models: [{ providerID: "agy", id: sessions.harness.model, variant: "default" }],
-      filesRead: [...seen.filesRead],
-      costUSD: 0,
-      tokens: { input: usage?.inputTokens ?? 0, output: usage?.outputTokens ?? 0, reasoning: usage?.thoughtTokens ?? 0 },
-    };
+    const stop = await runToStop(job.stopCondition, environment.workspace, drivenSession(live, connection.agent, job.prompt, deadline));
+    return sessionReport(live, finishedTurn(live, job, deadline), stop);
   } catch (error) {
     const stderr = child.stderr().trim();
     throw new Error(`agy: ${message(error)}${stderr === "" ? "" : `; stderr: ${stderr}`}`, { cause: error });
   } finally {
     deadline.removeEventListener("abort", onDeadline);
-    // A turn still running ends by cancel before agy's input closes; `settled` gives up after the grace period.
-    if (inFlight) {
-      cancel();
-      await settled.promise;
-    }
-    answerQuestions();
-    child.stdin.end();
-    const exited = await Promise.race([child.exited.then(() => true), elapsed(sessions.graceMs).then(() => false)]);
-    if (!exited) {
-      child.kill();
-      await child.exited;
-    }
+    await shutdown(live, connection, child);
   }
 }
 

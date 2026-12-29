@@ -108,6 +108,7 @@ describe("agy session", () => {
       prompt: async (turn) => {
         answer = await turn.request("elicitation/create", {
           sessionId: "s1",
+          mode: "form",
           message: "Deploy where?",
           requestedSchema: { type: "object", properties: { target: { type: "string", title: "Target", description: "Deploy to staging or production?", oneOf: [{ const: "staging", title: "Staging", description: "Safe" }, { const: "production", title: "Production" }] } } },
         });
@@ -127,7 +128,7 @@ describe("agy session", () => {
     let answer: unknown;
     const { run } = session({
       prompt: async (turn) => {
-        answer = await turn.request("elicitation/create", { sessionId: "s1", message: "Proceed?" });
+        answer = await turn.request("elicitation/create", { sessionId: "s1", mode: "form", message: "Proceed?", requestedSchema: { type: "object" } });
         turn.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Went ahead." } });
         return { stopReason: "end_turn" };
       },

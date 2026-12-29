@@ -22,7 +22,7 @@ npm install -g @vikramsg/evals
 ## Session isolation
 
 - OpenCode sessions run in Anthropic's sandbox runtime: each reads and writes only its own session directories and reaches only its model provider's host.
-- agy sessions run on the host in a fresh workspace; only their shell commands run in agy's `--sandbox`. Reads and edits are kept to the workspace for every action agy asks about, and the harness's `permissions` apply there too.
+- agy sessions run in a fresh workspace. Only their shell commands run in agy's no-network `--sandbox`; agy itself runs on the host with the host's network access. Reads and edits are kept to the workspace for every action agy asks about, and the harness's `permissions` apply there too.
 - agy sessions appear in your agy history.
 
 ## Run an experiment

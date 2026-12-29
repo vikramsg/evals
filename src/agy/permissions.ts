@@ -8,9 +8,10 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { PermissionRule } from "../models.ts";
 import { workspacePath } from "../session.ts";
+import type { ToolCall } from "./transcript.ts";
 
 /** A tool call agy asks to make: its ACP tool kind, title, the paths it names and its raw input. */
-export type ToolRequest = { kind: string | undefined; title: string | undefined; paths: ReadonlyArray<string>; rawInput: unknown };
+export type ToolRequest = Omit<ToolCall, "id">;
 
 /**
  * Where a session may reach: it reads and writes `workspace`, only reads `readOnly`, and never touches `denied`, such as
@@ -113,30 +114,42 @@ async function outsideScope(request: ToolRequest, paths: ReadonlyArray<string>, 
   return undefined;
 }
 
-/** Whether agy may make `request` in `scope` under the harness's `rules`, and why. */
-export async function decidePermission(request: ToolRequest, scope: PermissionScope, rules: ReadonlyArray<PermissionRule>): Promise<Decision> {
+/** Why a request is refused whatever the rules say, or undefined when nothing refuses it outright. */
+function refusal(request: ToolRequest): string | undefined {
   const text = `${request.title ?? ""}\n${JSON.stringify(request.rawInput ?? null)}`;
   if (request.kind === "fetch") {
-    return { allow: false, reason: "sessions fetch nothing from the web" };
+    return "sessions fetch nothing from the web";
   }
   if (/\bmcp\b|mcp[_-]/i.test(request.title ?? "")) {
-    return { allow: false, reason: "sessions call no MCP tools" };
+    return "sessions call no MCP tools";
   }
   if (/\b[a-z][a-z0-9+.-]*:\/\/\S/i.test(text)) {
-    return { allow: false, reason: "sessions reach no URLs" };
+    return "sessions reach no URLs";
   }
   if (request.kind === "execute" && /bypass_?sandbox|unsandboxed/i.test(text)) {
-    return { allow: false, reason: "commands run only inside agy's sandbox" };
+    return "commands run only inside agy's sandbox";
   }
+  return undefined;
+}
+
+/** What the rules are matched against: an `execute` call's command, else its workspace-relative paths, else its title. */
+function ruleResources(request: ToolRequest, paths: ReadonlyArray<string>, workspace: string): Array<string> {
+  const command = request.kind === "execute" ? commandOf(request) : undefined;
+  if (command !== undefined) {
+    return [command];
+  }
+  return paths.length > 0 ? paths.map((path) => workspacePath(workspace, path)) : [request.title ?? "*"];
+}
+
+/** Whether agy may make `request` in `scope` under the harness's `rules`, and why. */
+export async function decidePermission(request: ToolRequest, scope: PermissionScope, rules: ReadonlyArray<PermissionRule>): Promise<Decision> {
   const paths = [...request.paths, ...inputPaths(request.rawInput)];
-  const outside = await outsideScope(request, paths, scope);
-  if (outside !== undefined) {
-    return { allow: false, reason: outside };
+  const refused = refusal(request) ?? (await outsideScope(request, paths, scope));
+  if (refused !== undefined) {
+    return { allow: false, reason: refused };
   }
   const kind = request.kind ?? "other";
-  const command = request.kind === "execute" ? commandOf(request) : undefined;
-  const resources = command !== undefined ? [command] : paths.length > 0 ? paths.map((path) => workspacePath(scope.workspace, path)) : [request.title ?? "*"];
-  return ruleEffect(rules, actions[kind] ?? kind, resources) === "deny"
+  return ruleEffect(rules, actions[kind] ?? kind, ruleResources(request, paths, scope.workspace)) === "deny"
     ? { allow: false, reason: "the harness's permissions deny it" }
     : { allow: true, reason: "allowed" };
 }
