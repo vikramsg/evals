@@ -28,15 +28,18 @@ test("accepts links that resolve, URLs and fragments, and ignores links in code"
   })).toEqual([]);
 });
 
-test("reports a relative link that does not resolve, on its line", async () => {
-  expect(await check({ "docs/guide.md": "Intro.\nSee [the contract](contract.md)\nand more.\n" })).toEqual([
+test("reports a relative link that does not resolve, on its line, or that leaves the repository", async () => {
+  const outside = `../${"../".repeat(root.split("/").length)}etc/hosts`;
+  expect(await check({ "docs/guide.md": `Intro.\nSee [the contract](contract.md)\nand [hosts](${outside}).\n` })).toEqual([
     { file: "docs/guide.md", line: 2, message: "contract.md does not resolve to a file or directory" },
+    { file: "docs/guide.md", line: 3, message: `${outside} leaves the repository` },
   ]);
 });
 
 test("reports a skill link that leaves the skill's directory", async () => {
   expect(await check({
-    "skills/a/SKILL.md": "Use [the reference](references/x.md), not [rules](../../docs/rules.md) or [b](../b/SKILL.md).\n",
+    "skills/a/SKILL.md": "Use [the reference](references/x.md) and [notes](..notes.md), not [rules](../../docs/rules.md) or [b](../b/SKILL.md).\n",
+    "skills/a/..notes.md": "Notes.\n",
     "skills/a/references/x.md": "Back to [the skill](../SKILL.md).\n",
     "skills/b/SKILL.md": "B.\n",
     "docs/rules.md": "Rules.\n",

@@ -7,7 +7,7 @@ Ground rules for code in this repository. The [evaluation contract](docs/EVALS_C
 - Test with Vitest, one test per distinct observable behaviour. Do not add a test for a change, a schema the library already enforces, or what the type checker proves.
 - Keep the default suite fast and in-process. Tests that run the real sandbox, OpenCode or git are opt-in under `tests/real/`, and only where a fake cannot show the behaviour. Time the suites before and after a change.
 - Keep each experiment's sanitized run records under `experiments/<name>/runs/<run-id>/`.
-- Write no shell scripts: no shell files, or wrappers and pipelines in package scripts or recipes. Code is TypeScript.
+- Write no shell scripts: no shell files, embedded shell programs, or wrappers and pipelines in package scripts or recipes. Code is TypeScript.
 
 ## Writing for the reader
 

@@ -154,7 +154,7 @@ describe("calibrateSuite", () => {
     const host = hosts(fakeJudge().caller);
     const stop = new AbortController();
     stop.abort();
-    await expect(calibrateSuite(suite, { budgetUSD: 1 }, stop.signal, { openModelCaller: host.open, progress: progress().stream })).rejects.toThrow();
+    await expect(calibrateSuite(suite, { budgetUSD: 1 }, stop.signal, { openModelCaller: host.open, progress: progress().stream })).rejects.toMatchObject({ name: "AbortError" });
     expect(host.opened).toEqual([]);
   });
 });

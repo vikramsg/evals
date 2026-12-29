@@ -64,8 +64,9 @@ export function sessionPolicy(
       join(directory, "..", "package.json"),
       runtime.entrypoint,
       ...["runner", "auth", "model", "schema", "transcript"].map((name) => join(directory, "opencode", `${name}${extension}`)),
+      ...["harness", "json", "models", "session"].map((name) => join(directory, `${name}${extension}`)),
       // The gh stand-in, whose own module comes in `extraReadPaths`, imports gh-command.
-      ...["gh-command", "harness", "json", "models", "session"].map((name) => join(directory, `${name}${extension}`)),
+      ...(extraReadPaths.includes(join(directory, `gh${extension}`)) ? [join(directory, `gh-command${extension}`)] : []),
     ],
     allowWrite: [environment.home, environment.state, environment.workspace],
     allowedHosts: [...allowedHosts],

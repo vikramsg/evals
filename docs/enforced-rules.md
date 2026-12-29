@@ -6,9 +6,9 @@
 | --- | --- | --- |
 | No `exec` or `execSync` from `child_process` | Commands run through a shell | oxlint `no-restricted-imports` |
 | No `shell` option other than `false` | Shell command lines through `spawn` or `execFile` | ast-grep `no-shell-option` |
-| Functions in `src/` and test helpers: complexity at most 10, at most 50 lines, depth at most 3, callbacks nested at most 3 deep | Large, deeply nested functions | oxlint `complexity`, `max-lines-per-function`, `max-depth`, `max-nested-callbacks` |
+| Functions in `src/` and test helpers stay within the complexity, length, depth and callback nesting limits in `oxlint.config.ts` | Large, deeply nested functions | oxlint `complexity`, `max-lines-per-function`, `max-depth`, `max-nested-callbacks` |
 | No function defined inside another in `src/` or test helpers, except callbacks passed inline, object methods and returned functions | Closures that hide what a helper depends on | ast-grep `no-nested-functions` |
-| At most 4 parameters in `src/` | Long positional argument lists | oxlint `max-params` |
+| Functions in `src/` stay within the `max-params` limit in `oxlint.config.ts` | Long positional argument lists | oxlint `max-params` |
 | No boolean parameter on an exported function in `src/` | Flag arguments | ast-grep `no-boolean-parameters` |
 | No type assertion in `src/` except `as const` | Casts in place of parsing or narrowing | oxlint `typescript/consistent-type-assertions` |
 | `JSON.parse` only in `src/json.ts` | JSON values used without a schema | oxlint `no-restricted-properties` |

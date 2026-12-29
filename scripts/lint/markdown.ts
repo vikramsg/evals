@@ -4,7 +4,7 @@
  */
 import { execFile } from "node:child_process";
 import { access, readFile } from "node:fs/promises";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import MarkdownIt from "markdown-it";
 import type { Token } from "markdown-it";
@@ -61,14 +61,21 @@ async function exists(path: string): Promise<boolean> {
   return access(path).then(() => true, () => false);
 }
 
-const isInside = (directory: string, path: string) => !relative(directory, path).startsWith("..");
+/** Whether `path` is `directory` or under it. */
+function isInside(directory: string, path: string): boolean {
+  const rel = relative(directory, path);
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
 
-/** What is wrong with a relative `path` in `file`: it is absolute, does not resolve, or leaves the file's skill. */
+/** What is wrong with a relative `path` in `file`: it is absolute, leaves the repository, does not resolve, or leaves the file's skill. */
 async function relativeProblems(root: string, file: string, path: string, skill: string | undefined): Promise<Array<string>> {
   if (path.startsWith("/")) {
     return ["links by absolute path; link relative to the file"];
   }
   const target = resolve(root, dirname(file), path);
+  if (!isInside(root, target)) {
+    return ["leaves the repository"];
+  }
   return [
     ...((await exists(target)) ? [] : ["does not resolve to a file or directory"]),
     ...(skill === undefined || isInside(join(root, "skills", skill), target) ? [] : [`leaves the ${skill} skill's directory, which is all an installed skill has`]),
