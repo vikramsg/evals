@@ -11,7 +11,7 @@ import { fetch as undiciFetch, ProxyAgent } from "undici";
 import { z } from "zod";
 import type { AskedQuestion, SessionEnd, SessionReport, StopCondition } from "../models.ts";
 import { connectSessionAuth, prepareSessionAuth } from "./auth.ts";
-import { SessionRequest, clientModel } from "./schema.ts";
+import { SessionRequest, clientModel, modelRef } from "./schema.ts";
 
 type Message = Awaited<ReturnType<OpenCode.Interface["sessions"]["context"]>>[number];
 
@@ -169,9 +169,7 @@ function report(messages: ReadonlyArray<Message>, workspace: string, stats: Stat
   return {
     response: (last?.content ?? []).flatMap((part) => (part.type === "text" && part.text ? [part.text] : [])).join("\n"),
     end: stop !== null && outcome === "interrupted" ? stop : { kind: "finished", outcome, ...(error !== undefined && { error }) },
-    models: [...new Map(assistant.map((message) => [JSON.stringify(message.model), message.model])).values()].map(
-      (model) => ({ providerID: model.providerID, id: model.id, variant: model.variant ?? "default" }),
-    ),
+    models: [...new Map(assistant.map((message) => [JSON.stringify(message.model), message.model])).values()].map(modelRef),
     filesRead: filesRead(assistant, workspace),
     costUSD: stats.cost,
     tokens: { input: stats.tokens.input, output: stats.tokens.output, reasoning: stats.tokens.reasoning },

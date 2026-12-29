@@ -137,8 +137,9 @@ function isNoOpAcknowledgment(content: string): boolean {
 function normalizeOperations(operations: z.infer<typeof CuratorReply>["operations"]): Array<CuratorOperation> {
   const seen = new Set<string>();
   return operations.flatMap((operation): Array<CuratorOperation> => {
+    // `CuratorReply` already rejects an ADD or UPDATE without content.
     const content = operation.content?.trim() ?? "";
-    if ((operation.type !== "REMOVE" && content.length === 0) || (operation.type === "ADD" && isNoOpAcknowledgment(content))) {
+    if (operation.type === "ADD" && isNoOpAcknowledgment(content)) {
       return [];
     }
     // A REMOVE's content is dropped, but still tells repeats apart, as in Ax.

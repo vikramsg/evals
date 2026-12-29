@@ -16,7 +16,7 @@ import { Secret } from "../credentials.ts";
 import type { ResolveCredential } from "../credentials.ts";
 import type { SessionLaunch } from "../environment.ts";
 import type { Model, ModelReport, PermissionRule } from "../models.ts";
-import { StoredCredential, clientModel } from "./schema.ts";
+import { StoredCredential, clientModel, modelRef } from "./schema.ts";
 import type { LaunchCredential } from "./schema.ts";
 
 const execFileAsync = promisify(execFile);
@@ -174,7 +174,7 @@ async function callModel(host: Pick<Host, "client" | "directory" | "credentials"
     }
     return {
       response: reply.text,
-      model: { providerID: model.providerID, id: model.id, variant: model.variant ?? "default" },
+      model: modelRef(model),
       costUSD: reply.cost ?? 0,
       tokens: { input: reply.tokens.input, output: reply.tokens.output, reasoning: reply.tokens.reasoning },
     };

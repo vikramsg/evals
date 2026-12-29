@@ -11,7 +11,7 @@ export default defineConfig({
       // Package code stays in small, shallow functions; tests and experiments are exempt.
       files: ["src/**"],
       rules: {
-        complexity: ["error", 12],
+        complexity: ["error", 10],
         "max-lines-per-function": ["error", { max: 50, skipBlankLines: true, skipComments: true }],
         "max-depth": ["error", 3],
         "max-nested-callbacks": ["error", 3],
