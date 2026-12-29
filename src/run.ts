@@ -90,7 +90,7 @@ function selectTasks(definition: Definition, choices: RunChoices): Record<string
   }]));
 }
 
-function resolveSharedSearch(search: DefinitionSearch, problem: string, tasks: Record<string, ResolvedTask>, only?: string): SearchPlan | undefined {
+function resolveSharedSearch(search: DefinitionSearch, tasks: Record<string, ResolvedTask>, only?: string): Omit<SearchPlan, "problem"> | undefined {
   const consumers = Object.values(tasks).filter((task) => Object.values(task.execution.candidates).some((candidate) => "search" in candidate));
   if (consumers.length === 0) {
     return undefined;
@@ -103,7 +103,7 @@ function resolveSharedSearch(search: DefinitionSearch, problem: string, tasks: R
     return task;
   });
   const otherConsumers = consumers.filter(({ id }) => !search.tasks.includes(id));
-  return { problem, tasks: searched, otherConsumers, optimization: search.optimization };
+  return { tasks: searched, otherConsumers, optimization: search.optimization };
 }
 
 /** The IDs of the checks in `checks` that `keep` holds for. */
@@ -161,7 +161,7 @@ function resolveRun(definition: Definition, options: RunChoices, context: RunSta
   if (!adapter.supportsSeed && seeded.length > 0) {
     throw new Error(`the ${harness.kind} harness cannot continue a seeded conversation, which ${seeded.join(", ")} need`);
   }
-  const shared = definition.search && resolveSharedSearch(definition.search, definition.problem, tasks, options.only);
+  const shared = definition.search && resolveSharedSearch(definition.search, tasks, options.only);
   const holdout = definition.holdout?.every((id) => Object.hasOwn(tasks, id)) ? definition.holdout : undefined;
   const configuration = describeRun(
     definition,
@@ -311,17 +311,17 @@ type Comparison = { kind: "baseline-only" }
   | { kind: "compare"; changes: ReadonlyMap<string, ContextChange>; skipped: ReadonlyArray<string> }
   | { kind: "skip"; skipped: ReadonlyArray<string> };
 
-type RunSearch = (key: string, search: SearchPlan, label: SearchLabel) => Promise<OptimizationResult>;
+type RunSearch = (key: string, search: Omit<SearchPlan, "problem">, label: SearchLabel) => Promise<OptimizationResult>;
 
 /** The run's model, with each call stopped when the run stops or after the judgment timeout. */
 function timedModelCaller(run: RunContext): ModelCaller {
   return (prompt, signal) => run.model(prompt, AbortSignal.any([run.signal, AbortSignal.timeout(run.judgmentTimeoutMs), ...(signal ? [signal] : [])]));
 }
 
-function searchForRun(run: RunContext, files: RunFiles, optimize: typeof optimizeContext): RunSearch {
+function searchForRun(run: RunContext, files: RunFiles, optimize: typeof optimizeContext, problem: string): RunSearch {
   const timedModel = timedModelCaller(run);
   return async (key, search, label) => {
-    const result = await searchContext(search, join(files.out, key), {
+    const result = await searchContext({ problem, ...search }, join(files.out, key), {
       plan: run.plan, optimize, log: files.log, model: timedModel, admit: run.budget.admit, spend: run.budget.spend,
       steps: (task, dir, planOf) => trialSteps(run, task, dir, planOf),
     });
@@ -333,7 +333,7 @@ function searchForRun(run: RunContext, files: RunFiles, optimize: typeof optimiz
   };
 }
 
-async function resolveComparison(task: ResolvedTask, problem: string, shared: ContextChange | null, search: RunSearch): Promise<Comparison> {
+async function resolveComparison(task: ResolvedTask, shared: ContextChange | null, search: RunSearch): Promise<Comparison> {
   const candidates = Object.entries(task.execution.candidates);
   if (candidates.length === 0) {
     return { kind: "baseline-only" };
@@ -342,7 +342,7 @@ async function resolveComparison(task: ResolvedTask, problem: string, shared: Co
   const skipped: Array<string> = [];
   for (const [name, candidate] of candidates) {
     const change = await candidateChange(candidate, (optimization) => search(
-      `${task.id}/${name}`, { problem, tasks: [task], otherConsumers: [], optimization }, { taskId: task.id, candidate: name },
+      `${task.id}/${name}`, { tasks: [task], otherConsumers: [], optimization }, { taskId: task.id, candidate: name },
     ), shared);
     if (change === null) {
       skipped.push(name);
@@ -505,9 +505,9 @@ export async function run(options: RunOptions, access: RunAccess, entrypoint: st
       plan: fixturePlanner(options.git),
       upstreamOf: await prepareUpstreamCopies(options.git, selected.map(({ fixture }) => fixture), root),
     };
-    const search = searchForRun(context, files, effects.optimize);
+    const search = searchForRun(context, files, effects.optimize, configuration.problem);
     const change = shared === undefined ? null : (await search("shared-search", shared, { taskIds: shared.tasks.map(({ id }) => id) })).selectedChange;
-    const results = await compareTasks(context, selected, files, (task) => resolveComparison(task, configuration.problem, change, search));
+    const results = await compareTasks(context, selected, files, (task) => resolveComparison(task, change, search));
     const { holdout } = configuration.experiment;
     if (holdout !== undefined) {
       await recordHoldout(holdout, results, files, budget.spent());

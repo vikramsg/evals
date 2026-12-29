@@ -5,8 +5,8 @@
  * - the starting texts are scored on the Pareto set, the first 60 examples;
  * - each round picks a parent from the per-example fronts and one file to rewrite, drawing from Ax's xorshift
  *   generator with its seed; a critic call summarizes the general failure pattern in the parent's feedback, and up to
- *   two proposal calls rewrite the file from that summary alone, never the trials' replies or the judges' reasons, a
- *   rejected proposal's problem going into the next attempt;
+ *   two proposal calls rewrite the file seeing the critic's summary in place of the trials' replies and the judges'
+ *   reasons, a rejected proposal's problem going into the next attempt;
  * - a child that scores a higher sum than its parent on every example is accepted and scored on the Pareto set;
  * - after an accepted child, a merge of two candidates with a common ancestor may be tried, at most 5 times;
  * - the search stops after `maxProposals` rounds, as many rounds without a growing Pareto front, or once the
@@ -535,7 +535,7 @@ export async function optimizeWithGepa(
 
 /**
  * Asks the critic for the general failure pattern behind the scored examples, the only feedback a proposal sees, so that
- * a proposal cannot copy a task's details or a judge's checks into the file.
+ * a proposal sees no task's details or judge's checks except through the critic.
  */
 async function summarizeFeedback(call: StructuredCaller, targetId: string, problem: string, tuples: ReadonlyArray<Tuple>): Promise<string> {
   const critic = await call(

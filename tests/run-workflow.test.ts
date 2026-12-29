@@ -425,7 +425,10 @@ test("a candidate compares its optimization's or its definition search's selecte
   const searcher = { ...task, execution: { ...task.execution, candidates: { chosen: { search: "definition" as const }, local: { optimization }, manual: { contextChange: change } } } };
   const authored = { ...definition({ study: searcher }), search: { tasks: ["study"], optimization } };
   const problems: Array<string> = [];
-  const compared = await fakeRun("compared", authored, async (_optimization, search) => (problems.push(search.problem), optimized(change)));
+  const compared = await fakeRun("compared", authored, async (_optimization, search) => {
+    problems.push(search.problem);
+    return optimized(change);
+  });
   await compared.start({ budgetUSD: 10 });
   const selected = (await compared.result("study")).candidates;
   expect([selected.chosen?.trials, selected.local?.trials, selected.manual?.trials]).toEqual([1, 1, 1]);

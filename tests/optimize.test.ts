@@ -128,22 +128,29 @@ describe("optimizeContext", () => {
     expect(result.proposals.map(({ proposal, score }) => [proposal.id, score])).toEqual([["p1", 0.5], ["p2", 2 / 3]]);
     expect([...result.starting.feedback, ...result.proposals.flatMap(({ feedback }) => feedback)].some((trial) => trial.passed)).toBe(false);
     expect(result.selectedChange).toEqual(result.proposals[1]?.proposal.contextChange);
-    // The feedback summary sees the starting text's scores of 0 and 1/3.
-    expect(model.calls[0]).toContain(`"score": ${1 / 3}`);
   });
 
-  test("describes GEPA's file by the problem, not the task prompts, and shows the proposer only the critic's summary of the scored examples", async () => {
+  test("describes GEPA's file by the problem, not the task prompts", async () => {
     const model = fakeModel(["- Coding\n- Name what to cut.\n"]);
     const { deps } = fakeDeps(model, () => false);
+    await optimizeContext({ ...optimization, maxProposals: 1 }, search, contexts, deps);
+
+    const proposer = model.calls[1];
+    expect(proposer).toContain(`Problem to address: ${search.problem}`);
+    expect(proposer).not.toContain("Review this change.");
+  });
+
+  test("shows the critic the problem and the scored examples, and the proposer only the critic's summary of them", async () => {
+    const model = fakeModel(["- Coding\n- Name what to cut.\n"]);
+    const { deps } = fakeDeps(model, (_proposal, slot) => slot / 3);
     await optimizeContext({ ...optimization, maxProposals: 1 }, search, contexts, deps);
 
     const [critic, proposer] = model.calls;
     expect(critic).toContain(search.problem);
     expect(critic).toContain("## `minibatch`");
+    expect(critic).toContain(`"score": ${1 / 3}`);
     expect(critic).toContain("It missed the point.");
-    expect(proposer).toContain(`Problem to address: ${search.problem}`);
     expect(proposer).toContain("Reviews miss the point.");
-    expect(proposer).not.toContain("Review this change.");
     expect(proposer).not.toContain("## `minibatch`");
     expect(proposer).not.toContain("It missed the point.");
   });
