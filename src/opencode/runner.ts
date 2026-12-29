@@ -9,7 +9,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fetch as undiciFetch, ProxyAgent } from "undici";
 import { z } from "zod";
-import { JsonText } from "../json.ts";
+import { safeParseJson } from "../json.ts";
 import type { AskedQuestion, SessionReport } from "../models.ts";
 import { runToStop, workspacePath } from "../session.ts";
 import type { Stop } from "../session.ts";
@@ -186,12 +186,11 @@ async function runSession(request: SessionRequest, env: NodeJS.ProcessEnv): Prom
 
 /** Runs the session the request file at `requestPath` describes, in a process whose environment is `env`. */
 export async function runSessionFile(requestPath: string, env: NodeJS.ProcessEnv): Promise<void> {
-  const raw = JsonText.safeDecode(await readFile(requestPath, "utf8"));
-  if (!raw.success) {
+  const request = safeParseJson(await readFile(requestPath, "utf8"), SessionRequest);
+  if (request.kind === "json") {
     throw new Error("the session request is not valid JSON");
   }
-  const request = SessionRequest.safeParse(raw.data);
-  if (!request.success) {
+  if (request.kind === "schema") {
     throw new Error("invalid session request");
   }
   await runSession(request.data, env);

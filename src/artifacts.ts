@@ -27,7 +27,7 @@ async function readArtifact<T>(root: string, path: string, schema: z.ZodType<T>)
     if (location === ".." || location.startsWith(`..${sep}`) || isAbsolute(location)) {
       throw new Error(`artifact is outside the runs directory: ${path}`);
     }
-    return parseJson(schema, await readFile(file, "utf8"));
+    return parseJson(await readFile(file, "utf8"), schema);
   } catch (error) {
     if (!isMissing(error)) {
       throw error;

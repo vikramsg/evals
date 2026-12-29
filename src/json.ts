@@ -1,28 +1,29 @@
-/** The one place evals decodes JSON text; every caller validates the value with a schema right away. */
-import { z } from "zod";
+/** The one place evals decodes JSON text; every value is parsed with a schema right away. */
+import type { z } from "zod";
 
-/** A JSON string decoded into its value; malformed JSON is a validation issue, not a thrown `SyntaxError`. */
-export const JsonText = z.codec(z.string(), z.unknown(), {
-  decode: (text, context) => {
-    try {
-      const parsed: unknown = JSON.parse(text);
-      return parsed;
-    } catch (error) {
-      context.issues.push({ code: "invalid_format", format: "json", input: text, message: error instanceof Error ? error.message : String(error) });
-      return z.NEVER;
-    }
-  },
-  encode: (value) => JSON.stringify(value),
-});
+/** JSON text parsed with a schema: its value, or why it is not one — malformed JSON or a value the schema rejects. */
+export type JsonParseResult<T> =
+  | { kind: "ok"; data: T }
+  | { kind: "json"; error: Error }
+  | { kind: "schema"; error: z.ZodError };
 
-/**
- * `text` decoded as JSON and parsed with `schema`. Malformed JSON throws a one-line `SyntaxError`, as `JSON.parse`
- * does; a value `schema` rejects throws its `ZodError`.
- */
-export function parseJson<T>(schema: z.ZodType<T>, text: string): T {
-  const decoded = JsonText.safeDecode(text);
-  if (!decoded.success) {
-    throw new SyntaxError(decoded.error.issues.map((issue) => issue.message).join("; "));
+/** `text` decoded as JSON and parsed with `schema`, without throwing. */
+export function safeParseJson<T>(text: string, schema: z.ZodType<T>): JsonParseResult<T> {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    return { kind: "json", error: error instanceof Error ? error : new Error(String(error)) };
   }
-  return schema.parse(decoded.data);
+  const parsed = schema.safeParse(value);
+  return parsed.success ? { kind: "ok", data: parsed.data } : { kind: "schema", error: parsed.error };
+}
+
+/** `text` decoded as JSON and parsed with `schema`. Throws `JSON.parse`'s one-line error, or the schema's `ZodError`. */
+export function parseJson<T>(text: string, schema: z.ZodType<T>): T {
+  const parsed = safeParseJson(text, schema);
+  if (parsed.kind !== "ok") {
+    throw parsed.error;
+  }
+  return parsed.data;
 }

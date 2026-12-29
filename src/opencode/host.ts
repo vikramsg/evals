@@ -14,7 +14,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { Secret } from "../credentials.ts";
 import type { ResolveCredential } from "../credentials.ts";
-import { JsonText } from "../json.ts";
+import { safeParseJson } from "../json.ts";
 import type { ModelCaller, SingleModelAccess } from "../model-calls.ts";
 import type { Model, ModelReport, PermissionRule } from "../models.ts";
 import { clientModel, modelRef } from "./model.ts";
@@ -76,13 +76,12 @@ async function activeCredential(providerID: string, effects: Pick<HostEffects, "
   } catch {
     throw new Error(`could not read ${subject}; sign in to ${providerID} with \`opencode auth login\``);
   }
-  const decoded = JsonText.safeDecode(raw);
-  if (!decoded.success) {
+  // Never quotes the value or the parse error: both can hold the credential.
+  const parsed = safeParseJson(raw, z.array(StoredCredential));
+  if (parsed.kind === "json") {
     throw new Error(`${subject} is not valid JSON`);
   }
-  // Never quotes the value: it holds the credential.
-  const parsed = z.array(StoredCredential).safeParse(decoded.data);
-  if (!parsed.success) {
+  if (parsed.kind === "schema") {
     throw new Error(`unexpected format in ${subject}`);
   }
   return parsed.data.find((credential) => credential.active);

@@ -1,8 +1,8 @@
 import cloudflare from "@cloudflare/oxlint-config";
 import { defineConfig } from "oxlint";
 
-/** Raw JSON text is decoded only by `JsonText`, so every caller validates the value with a schema. */
-const jsonParse = { object: "JSON", property: "parse", message: "Decode JSON with `JsonText` from src/json.ts and validate it with a schema." };
+/** Raw JSON text is decoded only in src/json.ts, which parses the value with a schema right away. */
+const jsonParse = { object: "JSON", property: "parse", message: "Parse JSON text with `parseJson` or `safeParseJson` from src/json.ts." };
 /** The environment is read at the process boundary and passed inward. */
 const processEnv = { object: "process", property: "env", message: "Read the environment in src/cli.ts, src/config.ts or src/credentials.ts and pass it in." };
 

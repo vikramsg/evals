@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { pino } from "pino";
 import type { DestinationStream } from "pino";
 import { z } from "zod";
-import { JsonText } from "./json.ts";
+import { safeParseJson } from "./json.ts";
 import { judgeCaseUnderBudget, judgmentCostUSD, newBlindId } from "./judgment.ts";
 import { CalibrationSuite } from "./models.ts";
 import type {
@@ -121,15 +121,14 @@ export function summarizeCalibration(
 
 /** Reads `file` as UTF-8 JSON and parses it. Throws when it is not JSON or not a valid calibration suite. */
 export async function loadCalibrationSuite(file: string, read: (path: string) => Promise<string>): Promise<CalibrationSuite> {
-  const json = JsonText.safeDecode(await read(file));
-  if (!json.success) {
-    throw new Error(`${file} is not valid JSON: ${json.error.issues.map((issue) => issue.message).join("; ")}`, { cause: json.error });
+  const parsed = safeParseJson(await read(file), CalibrationSuite);
+  if (parsed.kind === "json") {
+    throw new Error(`${file} is not valid JSON: ${parsed.error.message}`, { cause: parsed.error });
   }
-  const suite = CalibrationSuite.safeParse(json.data);
-  if (!suite.success) {
-    throw new Error(`${file} is not a valid calibration file:\n${z.prettifyError(suite.error)}`);
+  if (parsed.kind === "schema") {
+    throw new Error(`${file} is not a valid calibration file:\n${z.prettifyError(parsed.error)}`);
   }
-  return suite.data;
+  return parsed.data;
 }
 
 /** What one calibration run is limited by: the selection's budget and concurrency, and a signal that stops it. */

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { z } from "zod";
-import { JsonText } from "./json.ts";
+import { safeParseJson } from "./json.ts";
 import { Nonblank } from "./models.ts";
 
 export const Config = z.strictObject({ repo: Nonblank.optional(), runsDir: Nonblank.optional() });
@@ -32,15 +32,14 @@ async function readConfigFile(file: string, explicit: boolean, read: (file: stri
     }
     throw new Error(`cannot read evals config ${file}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
-  const decoded = JsonText.safeDecode(content);
-  if (!decoded.success) {
-    throw new Error(`invalid evals config ${file}: expected valid JSON`, { cause: decoded.error });
+  const parsed = safeParseJson(content, Config);
+  if (parsed.kind === "json") {
+    throw new Error(`invalid evals config ${file}: expected valid JSON`, { cause: parsed.error });
   }
-  const result = Config.safeParse(decoded.data);
-  if (!result.success) {
-    throw new Error(`invalid evals config ${file}: ${z.prettifyError(result.error)}`);
+  if (parsed.kind === "schema") {
+    throw new Error(`invalid evals config ${file}: ${z.prettifyError(parsed.error)}`);
   }
-  return result.data;
+  return parsed.data;
 }
 
 export async function loadConfig(

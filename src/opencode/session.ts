@@ -73,7 +73,7 @@ async function readSessionReport(state: string): Promise<SessionReport> {
   if (reportText === undefined || reportText === null) {
     throw new Error("the session wrote no report");
   }
-  return parseJson(SessionReport, reportText);
+  return parseJson(reportText, SessionReport);
 }
 
 /** Runs each session as the OpenCode agent inside the sandbox. Disposing it closes the sandbox. */

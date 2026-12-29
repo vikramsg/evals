@@ -196,7 +196,7 @@ function structuredCaller(deps: Pick<SearchDeps, "model" | "admit" | "spend">, p
       if (!text.trim()) {
         throw new Error("the reply has no answer text");
       }
-      return parseJson(schema, text);
+      return parseJson(text, schema);
     } catch (error) {
       return fail(new Error(`the optimizer model call failed: ${error instanceof Error ? error.message : String(error)}`));
     }
