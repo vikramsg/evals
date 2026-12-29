@@ -147,15 +147,11 @@ function normalizeOperations(operations: z.infer<typeof CuratorReply>["operation
       return [];
     }
     seen.add(key);
-    const target = operationTarget(operation);
+    const target = { section: operation.section, ...(operation.bulletId ? { bulletId: operation.bulletId } : null), ...(operation.metadata ? { metadata: { ...operation.metadata } } : null) };
     return [operation.type === "REMOVE" ? { ...target, type: "REMOVE" } : { ...target, type: operation.type, content }];
   });
 }
 
-/** Where a Curator operation applies: its section, and its bullet and metadata when it names them. */
-function operationTarget(operation: z.infer<typeof CuratorReply>["operations"][number]) {
-  return { section: operation.section, ...(operation.bulletId ? { bulletId: operation.bulletId } : null), ...(operation.metadata ? { metadata: { ...operation.metadata } } : null) };
-}
 
 const locateBullet = (playbook: Playbook, id: string) => Object.values(playbook.sections).flatMap((bullets) => bullets).find((bullet) => bullet.id === id);
 
@@ -431,8 +427,8 @@ async function curate(call: StructuredCaller, playbook: Playbook, reflection: Re
 }
 
 /**
- * The text a playbook renders to, when it is the starting context or `validate` accepts it; undefined otherwise. A
- * refused text is not validated again.
+ * A validator for playbooks: it returns the text a playbook renders to when that text is the starting context or
+ * `validate` accepts it, and undefined otherwise. It remembers refused texts and does not validate them again.
  */
 function playbookValidator(context: Context, validate: (value: string) => string | undefined): (candidate: Playbook) => string | undefined {
   const refusedTexts = new Set<string>();

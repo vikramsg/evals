@@ -326,7 +326,7 @@ export const Environment = z.object({ model: Model, sessionModel: Model.optional
 const runsDefinitionSearch = (task: Task) => Object.values(task.execution.candidates).some((candidate) => "search" in candidate);
 
 /** What is wrong with how a definition's search and holdout name its tasks. */
-function definitionIssues({ search, holdout, tasks }: { search?: DefinitionSearch | undefined; holdout?: z.infer<typeof Holdout> | undefined; tasks: Record<string, Task> }): Array<string> {
+function definitionIssues({ search, holdout, tasks }: z.infer<typeof DefinitionObject>): Array<string> {
   const shared = Object.entries(tasks).filter(([, task]) => runsDefinitionSearch(task));
   return [
     ...Object.entries(tasks).flatMap(([id, task]) => (Object.keys(task.execution.candidates).length === 0 ? [`task ${id} needs at least one candidate`] : [])),
@@ -350,25 +350,26 @@ function searchIssues(search: DefinitionSearch, tasks: Record<string, Task>, sha
 /** What agents do wrong, the failure an experiment tests context changes against, in one or two plain sentences. */
 const Problem = z.string().trim().min(1);
 
+/** A definition's fields, before the checks across its search, holdout and tasks. */
+const DefinitionObject = z.object({
+  problem: Problem,
+  environment: Environment,
+  execution: z.object({ harness: ExecutionHarness, fixture: FixtureSource }),
+  judgment: z.object({ reference: Reference.optional() }),
+  search: DefinitionSearch.optional(),
+  holdout: Holdout.optional(),
+  tasks: z.record(TaskId, Task).refine((tasks) => Object.keys(tasks).length > 0, "a definition needs at least one task"),
+});
+
 /**
  * What an experiment definition's default export resolves to: the problem it tests, the parts every task shares, and
  * the tasks by ID.
  */
-export const Definition = z
-  .object({
-    problem: Problem,
-    environment: Environment,
-    execution: z.object({ harness: ExecutionHarness, fixture: FixtureSource }),
-    judgment: z.object({ reference: Reference.optional() }),
-    search: DefinitionSearch.optional(),
-    holdout: Holdout.optional(),
-    tasks: z.record(TaskId, Task).refine((tasks) => Object.keys(tasks).length > 0, "a definition needs at least one task"),
-  })
-  .superRefine((definition, context) => {
-    for (const message of definitionIssues(definition)) {
-      context.addIssue({ code: "custom", message });
-    }
-  });
+export const Definition = DefinitionObject.superRefine((definition, context) => {
+  for (const message of definitionIssues(definition)) {
+    context.addIssue({ code: "custom", message });
+  }
+});
 export type Definition = z.infer<typeof Definition>;
 export type DefinitionInput = z.input<typeof Definition>;
 

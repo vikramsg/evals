@@ -78,14 +78,14 @@ function changeOf(contexts: ReadonlyArray<Context>, texts: ReadonlyArray<string>
 }
 
 /** The record of `texts`, made on first sight; texts that change the contexts count as the next proposal. */
-function entryFor(
-  evaluated: SearchProgress["evaluated"],
-  texts: ReadonlyArray<string>,
-  contexts: ReadonlyArray<Context>,
-  maxProposals: number,
-  fail: (error: Error) => never,
-  description: string,
-): Evaluation {
+function entryFor({ evaluated, texts, contexts, maxProposals, fail, description }: {
+  evaluated: SearchProgress["evaluated"];
+  texts: ReadonlyArray<string>;
+  contexts: ReadonlyArray<Context>;
+  maxProposals: number;
+  fail: (error: Error) => never;
+  description: string;
+}): Evaluation {
   const key = JSON.stringify(texts);
   const known = evaluated.get(key);
   if (known) {
@@ -146,7 +146,7 @@ function proposalEvaluator(
     if (missing.length > 0 && progress.halt) {
       throw new Error("not started: the search already ended");
     }
-    const entry = entryFor(evaluated, texts, contexts, optimization.maxProposals, fail, description);
+    const entry = entryFor({ evaluated, texts, contexts, maxProposals: optimization.maxProposals, fail, description });
     if (missing.length > 0) {
       await scoreMissing(entry, missing);
     }

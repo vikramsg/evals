@@ -348,7 +348,10 @@ async function prCreate(config: GhConfig, workspace: string, args: ReadonlyArray
     head,
     draft: values.draft ?? false,
     repository,
-    ...pullRequestLists(values),
+    labels: listFlag(values.label),
+    reviewers: listFlag(values.reviewer),
+    assignees: listFlag(values.assignee),
+    projects: listFlag(values.project),
     ...(values.milestone !== undefined && { milestone: values.milestone }),
   };
   const url = `https://github.com/${repository}/pull/1`;
@@ -373,16 +376,8 @@ function fillMode(values: PrCreateFlags): "fill" | "first" | "verbose" | undefin
   return values["fill-verbose"] ? "verbose" : values["fill-first"] ? "first" : values.fill ? "fill" : undefined;
 }
 
-function pullRequestLists(values: PrCreateFlags): Pick<PullRequest, "labels" | "reviewers" | "assignees" | "projects"> {
-  return {
-    labels: (values.label ?? []).flatMap(splitList),
-    reviewers: (values.reviewer ?? []).flatMap(splitList),
-    assignees: (values.assignee ?? []).flatMap(splitList),
-    projects: (values.project ?? []).flatMap(splitList),
-  };
-}
-
-const splitList = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
+/** A repeatable flag's values, each split on commas. */
+const listFlag = (values: ReadonlyArray<string> | undefined) => (values ?? []).flatMap((value) => value.split(",").map((item) => item.trim()).filter(Boolean));
 
 const definedOnly = (values: { title: string | undefined; body: string | undefined }) =>
   Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined));
