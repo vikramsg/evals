@@ -1,6 +1,6 @@
 # Evaluation contract
 
-When an agent session fails at a task, can changing only its context make fresh sessions succeed reliably? An experiment states that failure as its problem, and every run records it. This contract says what an experiment holds fixed, what it varies, and when a context change counts as an improvement. Terms are defined in the [glossary](../GLOSSARY.md).
+When an agent session fails at a task, can changing only its context make fresh sessions succeed reliably? A suite states that failure as its problem, and every run records it. This contract says what an experiment holds fixed, what it varies, and when a context change counts as an improvement. Terms are defined in the [glossary](../GLOSSARY.md).
 
 ## What is held fixed and what varies
 
@@ -14,7 +14,7 @@ When an agent session fails at a task, can changing only its context make fresh 
 Let p(s) be the probability that a fresh trial with context s passes. A candidate's Δ helps when:
 
 - p(s′) > p(s), and
-- p(s′) ≥ p_target, where p_target is an experiment input.
+- p(s′) ≥ p_target, where p_target is a task's input.
 
 An experiment estimates each p as the observed pass rate of its N trials. With small N these are estimates, so a result is exploratory: it shows what happened in N trials, not a confidence bound on p.
 
@@ -29,11 +29,13 @@ An experiment estimates each p as the observed pass rate of its N trials. With s
 
 A trial with no outcome, or an outcome with no judgment, is not a failure of the agent. It makes the comparison incomplete, and an incomplete comparison is never accepted. A trial whose simulated commands met a call they do not simulate has no outcome: the agent worked in a world other than the task's.
 
+A comparison that was interrupted or ran out of budget can be resumed. Resuming keeps the trials it already captured and their scored judgments, and runs only the missing trials and judgments with the same suite, harness, judge and candidates. Every judge call stays blind, and a task's judgments are still all frozen before any is matched to its variant.
+
 ## Searching for Δ
 
 An optimization may generate Δ instead of a person writing it. Its search trials follow steps 1 to 5 for each proposal. A search trial scores the fraction of required checks it passed; with no required checks it scores 1. A proposal's score is the mean across its search trials. Search can select a proposal that passes more required checks even if no trial passes all of them. An incomplete search stops without a selected Δ.
 
-The selected Δ is frozen before the experiment starts. Only fresh trials, each scored as a pass or fail, count toward acceptance. A definition can search on a subset of tasks and reserve other tasks for a holdout. A pooled holdout decision requires results for every holdout task; the candidate must pass strictly more trials than the baseline.
+A search ends by freezing its selected Δ as a candidate; it decides nothing. A separate comparison then runs that Δ, like any hand-written one, against the baseline. Only fresh trials, each scored as a pass or fail, count toward acceptance. A suite searches on its non-holdout tasks and reserves the holdout tasks for comparison. A pooled holdout decision requires results for every holdout task; the candidate must pass strictly more trials than the baseline.
 
 ## Data flow
 
