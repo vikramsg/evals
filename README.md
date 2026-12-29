@@ -17,13 +17,12 @@ npm install -g @vikramsg/evals
 - Judge and optimizer calls go through OpenCode, so `opencode auth login` for the provider of `environment.model` is required before running experiments.
 - OpenCode sessions on `claude-agent` sign in with Claude Code (`claude auth login`), not OpenCode; for longer runs, set `EVALS_CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.
 - OpenCode sessions on other providers need an API key stored in OpenCode (OAuth sign-ins are refused), and a `baseURL` or Azure `resourceName` in the global OpenCode config, `~/.config/opencode/opencode.json` or `.jsonc`.
-- agy sessions need `agy` on `PATH` and signed in (`agy acp --login`). They report no cost, so they never count toward `--budget-usd`.
+- agy sessions need `agy` on `PATH` and signed in (`agy acp --login`).
 
 ## Session isolation
 
 - OpenCode sessions run in Anthropic's sandbox runtime: each reads and writes only its own session directories and reaches only its model provider's host.
 - agy sessions run on the host in a fresh workspace, with only their shell commands sandboxed; see [the agy harness](docs/agy.md).
-- agy sessions appear in your agy history.
 
 ## Run an experiment
 

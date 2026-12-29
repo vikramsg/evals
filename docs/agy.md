@@ -22,7 +22,7 @@ execution: { harness: { kind: "agy", model: "gemini-4-neon-high", permissions: [
 | `seed` history | Supported | Not supported |
 
 - `agy` runs in `accept-edits` mode, so it edits files in the workspace without asking, and `harness.permissions` does not apply to those edits.
-- For each action `agy` asks about, evals denies paths outside the workspace, `agy`'s data directory `~/.gemini/`, unsandboxed commands, MCP tools and URLs, then applies `harness.permissions`.
+- For each action `agy` asks about, evals denies paths outside the workspace, `agy`'s data directory `~/.gemini/`, unsandboxed commands, web fetches and MCP tools, then applies `harness.permissions`.
 - Because `agy` runs with the host `HOME`, global `~/.gemini/` config such as hooks or skills can still load, even though the agent cannot read `~/.gemini/`. Keep that config out of the way of an eval, or account for it as part of the harness.
 - Judgment and optimization call `environment.model` through OpenCode.
 - `agy` sessions appear in the user's `agy` history.
