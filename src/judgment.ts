@@ -45,7 +45,7 @@ function renderSubmission(submission: Submission): string {
   ].join("\n\n");
 }
 
-export function judgePrompt({ rubric, submission }: Case): string {
+function judgePrompt({ rubric, submission }: Case): string {
   const checks = rubric.checks.map((check) => `- \`${check.id}\`: ${check.question}`).join("\n");
   return [
     `You are grading one submission for this task: ${rubric.task}`,
@@ -61,7 +61,7 @@ export function judgePrompt({ rubric, submission }: Case): string {
 const CheckAnswer = z.strictObject({ passed: z.boolean(), reason: z.string() });
 
 /** The verdict for `rubric`: an answer to exactly its checks, and nothing else. */
-export function verdictSchema(rubric: Rubric) {
+function verdictSchema(rubric: Rubric) {
   return z.strictObject({ checks: z.strictObject(Object.fromEntries(rubric.checks.map((check) => [check.id, CheckAnswer]))) });
 }
 
@@ -69,7 +69,7 @@ export function verdictSchema(rubric: Rubric) {
  * Parses the judge's reply. Fails unless it is one JSON object, optionally in one markdown code fence, that answers
  * exactly the rubric's checks.
  */
-export function parseVerdict(rubric: Rubric, reply: string) {
+function parseVerdict(rubric: Rubric, reply: string) {
   return safeParseJson(unfence(reply), verdictSchema(rubric));
 }
 

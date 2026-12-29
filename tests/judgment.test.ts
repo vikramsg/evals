@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
-import { caseOf, judgeCase, judgeCaseUnderBudget, judgePrompt, judgmentCostUSD, parseVerdict, requiredCheckScore, verdictSchema } from "../src/judgment.ts";
-import type { Judgment, ModelReport, Outcome, Rubric, SessionReport } from "../src/models.ts";
+import { caseOf, judgeCase, judgeCaseUnderBudget, judgmentCostUSD, requiredCheckScore } from "../src/judgment.ts";
+import type { Case, Judgment, ModelReport, Outcome, Rubric, SessionReport } from "../src/models.ts";
 import type { ModelCaller } from "../src/model-calls.ts";
 import { trackBudget } from "../src/orchestration.ts";
 import type { Budget } from "../src/orchestration.ts";
@@ -16,9 +16,38 @@ const rubric: Rubric = {
   example: "A good README.",
 };
 
+const valid = JSON.stringify({ checks: { good: { passed: true, reason: "r" }, short: { passed: true, reason: "r" } } });
+const malformed = '{"checks": {"good": {"passed": true "reason": "r"}}}';
+
+/** A scripted judge reply: answer text, or an error the call rejects with. */
+type Reply = { text: string } | { error: string };
+
+/** A judge model answering each call with the next scripted reply at $0.003, recording each prompt. */
+function scriptedJudge(replies: Array<Reply>) {
+  const prompts: Array<string> = [];
+  const caller: ModelCaller = async (prompt) => {
+    prompts.push(prompt);
+    const reply = replies[prompts.length - 1] ?? { error: "no reply scripted" };
+    if ("error" in reply) {
+      throw new Error(reply.error);
+    }
+    return { response: reply.text, model: { providerID: "azure", id: "model", variant: "high" }, costUSD: 0.003, tokens: { input: 1000, output: 100, reasoning: 40 } };
+  };
+  const judge = (limits = { timeoutMs: 10_000, signal: new AbortController().signal }) =>
+    judgeCase(caller, "blind-1", { rubric, submission: { files: { "README.md": "Docs" }, response: "done" } }, limits);
+  return { judge, prompts, caller };
+}
+
+/** The prompt the judge model is given for `item`. */
+async function promptFor(item: Case): Promise<string> {
+  const { caller, prompts } = scriptedJudge([{ text: valid }]);
+  await judgeCase(caller, "blind-1", item, { timeoutMs: 10_000, signal: new AbortController().signal });
+  return prompts[0] ?? "";
+}
+
 describe("judge", () => {
-  test("the prompt holds every check and the submission but not the context change", () => {
-    const prompt = judgePrompt({ rubric, submission: { files: { "README.md": "Final docs" }, response: "done" } });
+  test("the prompt holds every check and the submission but not the context change", async () => {
+    const prompt = await promptFor({ rubric, submission: { files: { "README.md": "Final docs" }, response: "done" } });
     expect(prompt).toContain("Final docs");
     expect(rubric.checks.every((check) => prompt.includes(check.question))).toBe(true);
     expect(prompt).not.toContain("Write for readers.");
@@ -36,8 +65,8 @@ describe("caseOf", () => {
   };
   const outcome: Extract<Outcome, { kind: "captured" }> = { kind: "captured", trialId: "t", files: { "calls.log": "deploy --dry-run" }, session };
 
-  test("shows the judge the question a session stopped at, the response and the captured files of a response outcome", () => {
-    const prompt = judgePrompt(caseOf(rubric, { kind: "response", paths: ["calls.log"] }, outcome));
+  test("shows the judge the question a session stopped at, the response and the captured files of a response outcome", async () => {
+    const prompt = await promptFor(caseOf(rubric, { kind: "response", paths: ["calls.log"] }, outcome));
     for (const shown of ["Which deployment?", "staging", "safe", "production", "Asked which deployment to use.", "deploy --dry-run"]) {
       expect(prompt).toContain(shown);
     }
@@ -58,36 +87,33 @@ const JsonSchema: z.ZodType<JsonSchema> = z.lazy(() =>
 const objectsOf = (schema: JsonSchema): Array<JsonSchema> =>
   schema.type === "object" ? [schema, ...Object.values(schema.properties ?? {}).flatMap(objectsOf)] : [];
 
-describe("verdictSchema", () => {
-  test("its JSON schema closes every object and requires every property, one per check", () => {
-    const schema = JsonSchema.parse(z.toJSONSchema(verdictSchema(rubric), { target: "draft-7" }));
+/** The JSON schema the judge's prompt asks its answer to match. */
+const answerSchema = (prompt: string) => JsonSchema.parse(JSON.parse(prompt.slice(prompt.lastIndexOf("\n") + 1)));
+
+describe("verdict", () => {
+  const answer = { passed: true, reason: "r" };
+
+  test("the prompt's JSON schema closes every object and requires every property, one per check", async () => {
+    const schema = answerSchema(await promptFor({ rubric, submission: { files: {}, response: "done" } }));
     const objects = objectsOf(schema);
     expect(objects.length).toBe(4);
     expect(objects.every((object) => object.additionalProperties === false && JSON.stringify(object.required) === JSON.stringify(Object.keys(object.properties ?? {})))).toBe(true);
     expect(schema.properties?.checks?.required).toEqual(["good", "short"]);
   });
-});
 
-describe("parseVerdict", () => {
-  const answer = { passed: true, reason: "r" };
-
-  test("accepts a JSON verdict that answers exactly the rubric's checks", () => {
-    const parsed = parseVerdict(rubric, JSON.stringify({ checks: { good: answer, short: { passed: false, reason: "r" } } }));
-    expect(parsed.kind === "ok" && parsed.data.checks.good?.passed).toBe(true);
+  test("accepts a verdict in one markdown code fence", async () => {
+    const { judge } = scriptedJudge([{ text: "```json\n" + JSON.stringify({ checks: { good: answer, short: { passed: false, reason: "r" } } }) + "\n```" }]);
+    expect(await judge()).toMatchObject({ kind: "scored", checks: { good: { passed: true }, short: { passed: false } } });
   });
 
-  test("accepts a verdict in one markdown code fence", () => {
-    const parsed = parseVerdict(rubric, "```json\n" + JSON.stringify({ checks: { good: answer, short: answer } }) + "\n```");
-    expect(parsed.kind).toBe("ok");
-  });
-
-  test("refuses a missing or unknown check and malformed JSON without throwing", () => {
+  test("refuses a missing or unknown check and malformed JSON", async () => {
     for (const reply of [
       JSON.stringify({ checks: { good: answer } }),
       JSON.stringify({ checks: { good: answer, short: answer, extra: answer } }),
       '{"checks": {"good": {"passed": true "reason": "r"}}}',
     ]) {
-      expect(parseVerdict(rubric, reply).kind).not.toBe("ok");
+      const { judge } = scriptedJudge([{ text: reply }, { text: reply }]);
+      expect(await judge()).toMatchObject({ kind: "error" });
     }
   });
 });
@@ -123,28 +149,6 @@ describe("requiredCheckScore", () => {
   });
 });
 
-const valid = JSON.stringify({ checks: { good: { passed: true, reason: "r" }, short: { passed: true, reason: "r" } } });
-const malformed = '{"checks": {"good": {"passed": true "reason": "r"}}}';
-
-/** A scripted judge reply: answer text, or an error the call rejects with. */
-type Reply = { text: string } | { error: string };
-
-/** A judge model answering each call with the next scripted reply at $0.003, recording each prompt. */
-function scriptedJudge(replies: Array<Reply>) {
-  const prompts: Array<string> = [];
-  const caller: ModelCaller = async (prompt) => {
-    prompts.push(prompt);
-    const reply = replies[prompts.length - 1] ?? { error: "no reply scripted" };
-    if ("error" in reply) {
-      throw new Error(reply.error);
-    }
-    return { response: reply.text, model: { providerID: "azure", id: "model", variant: "high" }, costUSD: 0.003, tokens: { input: 1000, output: 100, reasoning: 40 } };
-  };
-  const judge = (limits = { timeoutMs: 10_000, signal: new AbortController().signal }) =>
-    judgeCase(caller, "blind-1", { rubric, submission: { files: { "README.md": "Docs" }, response: "done" } }, limits);
-  return { judge, prompts, caller };
-}
-
 /** A judge model that waits for its call to be aborted, then answers `afterAbort`, recording whether each call started aborted. */
 function waitingJudge(afterAbort: (signal: AbortSignal) => Promise<ModelReport>) {
   const abortedAtStart: Array<boolean> = [];
@@ -175,7 +179,6 @@ describe("judgeCase", () => {
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain("Docs");
     expect(prompts[0]).not.toMatch(/baseline|candidate/);
-    expect(prompts[0]).toContain(JSON.stringify(z.toJSONSchema(verdictSchema(rubric), { target: "draft-7" })));
   });
 
   test("an invalid reply is judged once more with the same prompt, kept, and counted in the cost", async () => {

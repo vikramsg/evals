@@ -64,7 +64,7 @@ export function hostGit(repository: string, env: NodeJS.ProcessEnv): Git {
  * such as one only a pull request's ref reaches, fetches the missing commits by ID from `origin` with `fetchOrigin` and
  * runs once more. Any other failure is rethrown as it was.
  */
-export function fetchingMissingCommits(git: Git, fetchOrigin: Git): Git {
+function fetchingMissingCommits(git: Git, fetchOrigin: Git): Git {
   return async (args, options) => {
     try {
       return await git(args, options);
@@ -188,7 +188,7 @@ function keptTree(tree: Tree, exclude: ReadonlyArray<string>): Tree {
  * is part of the committed base, so the task's change, which the agent sees as uncommitted, is the same either way.
  * `base` and `change` are the source's two commits.
  */
-export function planFixture(
+function planFixture(
   fixture: FixtureSource,
   task: { withheld: ReadonlyArray<string>; contextChange: ContextChange | null },
   base: Tree,
@@ -289,7 +289,7 @@ export async function writeFixture(git: Git, plan: FixturePlan, workspace: strin
  * nothing but those commits, a tag for each ref, and `HEAD` detached at the last ref listed. Fetching by commit ID
  * means a later push upstream cannot change what a session sees.
  */
-export async function fetchUpstreams(git: Git, repositories: Readonly<Record<string, UpstreamRepository>>, cache: string): Promise<void> {
+async function fetchUpstreams(git: Git, repositories: Readonly<Record<string, UpstreamRepository>>, cache: string): Promise<void> {
   for (const [name, { url, refs }] of Object.entries(repositories)) {
     const repository = join(cache, name);
     await git(["init", "--quiet", "--bare", "--template=", repository], { cwd: cache });
@@ -303,7 +303,7 @@ export async function fetchUpstreams(git: Git, repositories: Readonly<Record<str
 }
 
 /** Copies each repository {@link fetchUpstreams} wrote under `cache` into `<directory>/<name>`, with no remote to fetch from. */
-export async function copyUpstreams(git: Git, names: ReadonlyArray<string>, cache: string, directory: string): Promise<void> {
+async function copyUpstreams(git: Git, names: ReadonlyArray<string>, cache: string, directory: string): Promise<void> {
   for (const name of names) {
     const copy = join(directory, name);
     await git(["clone", "--quiet", "--bare", "--no-hardlinks", "--template=", join(cache, name), copy], { cwd: directory });

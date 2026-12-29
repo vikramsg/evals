@@ -68,7 +68,7 @@ See `evals api --help` for `--out` and `--data`.
 
 ## Develop
 
-The [architecture](docs/ARCHITECTURE.md) shows how the commands share one judging path.
+The [architecture](docs/ARCHITECTURE.md) shows how the commands share one judging path. `pnpm lint` checks the [enforced rules](docs/enforced-rules.md).
 
 ```sh
 pnpm typecheck

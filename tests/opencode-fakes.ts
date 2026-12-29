@@ -16,10 +16,10 @@ export type FakeOpenCode = {
 };
 
 /** Every call a fake OpenCode client received, by method. */
-export type FakeCalls = Array<[string, unknown]>;
+type FakeCalls = Array<[string, unknown]>;
 
 /** An in-process OpenCode client serving `fake`, recording each call. */
-export function fakeHostClient(fake: FakeOpenCode = {}) {
+function fakeHostClient(fake: FakeOpenCode = {}) {
   const calls: FakeCalls = [];
   let sessions = 0;
   const providers = fake.providers ?? {};

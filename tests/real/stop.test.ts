@@ -81,7 +81,7 @@ describe("question stop condition", () => {
     // The question tool waits for the user's answer, so only the interrupt can end the session.
     real.upstream.setScript([{ tool: "question", arguments: { questions: [question] } }]);
     const { outcome } = await runTrial(
-      { runner: real.runner([{ action: "question", resource: "*", effect: "allow" }]), git: hostGit(real.repository, process.env) },
+      { runner: await real.runner([{ action: "question", resource: "*", effect: "allow" }]), git: hostGit(real.repository, process.env) },
       { ...trial, id: "t-question" },
       { prompt: "Deploy the change.", stopCondition: { kind: "question" }, outcome: { kind: "response" }, plan: publishPlan(real.host.runtime.node), timeoutMs: 120_000 },
       AbortSignal.timeout(150_000),

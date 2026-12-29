@@ -1,7 +1,7 @@
 import type { IConfiguration } from "dependency-cruiser";
 
 const schemas = String.raw`^src/(models\.ts|.+/schema\.ts)$`;
-const harnessInternals = String.raw`^src/(agy|opencode)/|^src/sandbox\.ts$`;
+const harnessInternals = String.raw`^src/(agy|opencode)/|^src/(sandbox|host-paths)\.ts$`;
 
 /** How modules under `src/` may depend on each other. `pnpm lint` checks it. */
 const config: IConfiguration = {
@@ -29,7 +29,7 @@ const config: IConfiguration = {
     },
     {
       name: "harness-internals-through-harness",
-      comment: "Only src/harness.ts reaches a harness's modules or the sandbox; every other module goes through it.",
+      comment: "Only src/harness.ts reaches a harness's modules or the sandbox and its host paths; every other module goes through it.",
       severity: "error",
       from: { path: "^src/", pathNot: [harnessInternals, String.raw`^src/harness\.ts$`] },
       to: { path: harnessInternals },

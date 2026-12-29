@@ -1,9 +1,9 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
-import { calibrate, evaluateExpectation, expandCases, loadCalibrationSuite, runCalibration, summarizeCalibration } from "../src/calibration.ts";
-import type { CalibrationEffects, CalibrationLimits } from "../src/calibration.ts";
+import { calibrate, calibrateSuite } from "../src/calibration.ts";
+import type { CalibrationEffects } from "../src/calibration.ts";
 import { CalibrationSuite } from "../src/models.ts";
-import type { CalibrationCaseResult, CalibrationExpectation, CalibrationVerdict, Judgment, Model, Rubric } from "../src/models.ts";
+import type { CalibrationExpectation, CalibrationSelection, Model, Rubric } from "../src/models.ts";
 import type { ModelCaller, SingleModelAccess } from "../src/model-calls.ts";
 
 const model: Model = { providerID: "azure", id: "model" };
@@ -68,9 +68,20 @@ function progress() {
   return { lines, stream: { write: (line: string) => void lines.push(LogLine.parse(JSON.parse(line))) } };
 }
 
-const limits = (overrides: Partial<CalibrationLimits> = {}): CalibrationLimits => ({
-  budgetUSD: 1, signal: new AbortController().signal, ...overrides,
-});
+/** Opens `call` for every model, recording the models opened and how many were released. */
+function hosts(call: ModelCaller) {
+  const opened: Array<Model> = [];
+  let released = 0;
+  const open = async (opening: Model): Promise<SingleModelAccess> => {
+    opened.push(opening);
+    return { call, [Symbol.asyncDispose]: async () => void (released += 1) };
+  };
+  return { open, opened, released: () => released };
+}
+
+/** Calibrates the cases of `calibrating` that `selection` names against `judge`, within $1 unless it says otherwise. */
+const calibrateWith = (calibrating: CalibrationSuite, judge: ModelCaller, selection: Partial<Omit<CalibrationSelection, "file">> = {}, log = progress()) =>
+  calibrateSuite(calibrating, { budgetUSD: 1, ...selection }, new AbortController().signal, { openModelCaller: hosts(judge).open, progress: log.stream });
 
 const withCases = (cases: Array<unknown>, checks: Rubric["checks"] = rubric.checks) => ({ model, tasks: { notes: { rubric: { ...rubric, checks }, cases } } });
 /** The rubric's checks without its required checks of `kind`. */
@@ -96,97 +107,29 @@ describe("CalibrationSuite", () => {
   });
 });
 
-describe("expandCases", () => {
-  test("composes every case of every task with its task's rubric", () => {
-    const cases = expandCases(suite, {});
-    expect(cases.map(({ taskId, id }) => `${taskId}/${id}`)).toEqual(["notes/good", "notes/imprecise", "notes/incomplete", "other/good"]);
-    expect(cases[1]).toEqual({ taskId: "notes", id: "imprecise", case: { rubric, submission: note("imprecise") }, expect: { kind: "fail-precision" } });
-  });
+/** The `task/case` IDs calibrating `suite` with `selection` judges. */
+const selectedIds = async (selection: Partial<CalibrationSelection>) => (await calibrateWith(suite, fakeJudge().caller, selection)).results.map(({ taskId, caseId }) => `${taskId}/${caseId}`);
 
-  test("selects one task's cases, and of those the named case IDs", () => {
-    expect(expandCases(suite, { only: "notes", cases: ["incomplete", "good"] }).map(({ taskId, id }) => `${taskId}/${id}`)).toEqual(["notes/good", "notes/incomplete"]);
-    expect(expandCases(suite, { cases: ["good"] }).map(({ taskId }) => taskId)).toEqual(["notes", "other"]);
-  });
-
-  test("an unknown task fails, naming the declared tasks", () => {
-    expect(() => expandCases(suite, { only: "missing" })).toThrow(/no task with id missing; the calibration file declares notes, other/);
-  });
-
-  test("a case ID that is not in the selected tasks fails", () => {
-    expect(() => expandCases(suite, { only: "other", cases: ["imprecise"] })).toThrow(/no case imprecise in task other/);
-  });
-});
-
-const judged = (accurate: boolean, complete: boolean, short = true): Judgment => ({
-  kind: "scored",
-  blindId: "b",
-  checks: { accurate: { passed: accurate, reason: "a" }, complete: { passed: complete, reason: "c" }, short: { passed: short, reason: "s" } },
-  report: { response: "{}", model: { providerID: "azure", id: "model", variant: "" }, costUSD: 0, tokens: { input: 0, output: 0, reasoning: 0 } },
-});
-const verdict = (expectation: CalibrationExpectation, judgment: Judgment) => evaluateExpectation(rubric, expectation, judgment).kind;
-
-describe("evaluateExpectation", () => {
-
-  test.each([
-    { expect: { kind: "pass" }, matches: [judged(true, true, false)], mismatches: [judged(false, true), judged(true, false)] },
-    { expect: { kind: "fail" }, matches: [judged(false, true), judged(true, false), judged(false, false)], mismatches: [judged(true, true, false)] },
-    { expect: { kind: "fail-precision" }, matches: [judged(false, true)], mismatches: [judged(true, true), judged(true, false), judged(false, false)] },
-    { expect: { kind: "fail-recall" }, matches: [judged(true, false)], mismatches: [judged(true, true), judged(false, true), judged(false, false)] },
-    { expect: { kind: "checks", checks: { accurate: true, short: false } }, matches: [judged(true, false, false)], mismatches: [judged(true, true, true), judged(false, true, false)] },
-  ] satisfies Array<{ expect: CalibrationExpectation; matches: Array<Judgment>; mismatches: Array<Judgment> }>)("$expect.kind matches only the judgments that meet it", ({ expect: expectation, matches, mismatches }) => {
-    expect(matches.map((judgment) => verdict(expectation, judgment))).toEqual(matches.map(() => "matched"));
-    expect(mismatches.map((judgment) => verdict(expectation, judgment))).toEqual(mismatches.map(() => "mismatched"));
-  });
-
-  test("a mismatch names each check that went the wrong way, with the judge's reason", () => {
-    expect(evaluateExpectation(rubric, { kind: "fail-precision" }, judged(true, false))).toEqual({
-      kind: "mismatched",
-      mismatches: ["expected a required precision check to fail; every one passed", "expected required recall check complete to pass; it failed: c"],
-    });
-  });
-
-  test("an error judgment is an error verdict", () => {
-    expect(evaluateExpectation(rubric, { kind: "pass" }, { kind: "error", blindId: "b", error: "the provider is down" })).toEqual({ kind: "error", error: "the provider is down" });
-  });
-});
-
-const result = (caseVerdict: CalibrationVerdict): CalibrationCaseResult => ({
-  taskId: "notes", caseId: "good", expect: { kind: "pass" }, verdict: caseVerdict, judgment: { kind: "error", blindId: "b", error: "e" }, costUSD: 0,
-});
-
-describe("summarizeCalibration", () => {
-  const matched = result({ kind: "matched" });
-
-  test("is calibrated when every case matched within the budget", () => {
-    expect(summarizeCalibration(model, [matched, matched], { budgetUSD: 1, spentUSD: 0.5, stopped: false })).toMatchObject({ calibrated: true, totals: { cases: 2, matched: 2, mismatched: 0, errors: 0, overBudget: false } });
-  });
-
-  test.each([
-    { name: "a mismatch", results: [matched, result({ kind: "mismatched", mismatches: ["m"] })], spentUSD: 0, stopped: false },
-    { name: "an error", results: [matched, result({ kind: "error", error: "e" })], spentUSD: 0, stopped: false },
-    { name: "a stop", results: [matched], spentUSD: 0, stopped: true },
-    { name: "spending past the budget", results: [matched], spentUSD: 1.5, stopped: false },
-  ])("is not calibrated after $name", ({ results, spentUSD, stopped }) => {
-    expect(summarizeCalibration(model, results, { budgetUSD: 1, spentUSD, stopped }).calibrated).toBe(false);
-  });
-});
-
-describe("loadCalibrationSuite", () => {
-  test("a file that is not JSON fails, naming the file", async () => {
-    await expect(loadCalibrationSuite("/c.json", async () => "{ not json")).rejects.toThrow(/\/c\.json is not valid JSON/);
-  });
-
-  test("a file that is not a calibration suite fails, naming the file and the problem", async () => {
-    await expect(loadCalibrationSuite("/c.json", async () => JSON.stringify({ model, tasks: {} }))).rejects.toThrow(/\/c\.json is not a valid calibration file:[\s\S]*at least one task/);
-  });
-});
-
-describe("runCalibration", () => {
-  test("judges every case, compares it with its expectation and logs each verdict", async () => {
+describe("calibrateSuite", () => {
+  test("composes every case of every task with its task's rubric", async () => {
     const judge = fakeJudge();
+    const result = await calibrateWith(suite, judge.caller);
+    expect(result.results.map(({ taskId, caseId, expect: expected }) => [`${taskId}/${caseId}`, expected.kind])).toEqual([
+      ["notes/good", "pass"], ["notes/imprecise", "fail-precision"], ["notes/incomplete", "fail-recall"], ["other/good", "pass"],
+    ]);
+    expect(judge.prompts.every((prompt) => rubric.checks.every((check) => prompt.includes(check.question)))).toBe(true);
+    expect(judge.prompts[1]).toContain("imprecise");
+  });
+
+  test("selects one task's cases, and of those the named case IDs", async () => {
+    expect(await selectedIds({ only: "notes", cases: ["incomplete", "good"] })).toEqual(["notes/good", "notes/incomplete"]);
+    expect(await selectedIds({ cases: ["good"] })).toEqual(["notes/good", "other/good"]);
+  });
+
+  test("judges every case, compares it with its expectation and logs each verdict", async () => {
     const log = progress();
-    const result = await runCalibration(model, expandCases(suite, { only: "notes" }), limits(), { judge: judge.caller, progress: log.stream });
-    expect(result).toMatchObject({ model, calibrated: true, totals: { cases: 3, matched: 3, stopped: false, overBudget: false } });
+    const result = await calibrateWith(suite, fakeJudge().caller, { only: "notes" }, log);
+    expect(result).toMatchObject({ model, calibrated: true, totals: { cases: 3, matched: 3, mismatched: 0, errors: 0, stopped: false, overBudget: false } });
     expect(result.totals.spentUSD).toBeCloseTo(0.003);
     expect(result.results.map(({ caseId, verdict }) => [caseId, verdict.kind])).toEqual([["good", "matched"], ["imprecise", "matched"], ["incomplete", "matched"]]);
     expect(log.lines.filter((line) => line.msg === "case judged").map((line) => line.caseId)).toEqual(expect.arrayContaining(["good", "imprecise", "incomplete"]));
@@ -194,26 +137,69 @@ describe("runCalibration", () => {
 
   test("runs at most `concurrency` judgments at once", async () => {
     const judge = fakeJudge(0, () => new Promise<void>((resolve) => { setImmediate(resolve); }));
-    await runCalibration(model, expandCases(suite, {}), limits({ concurrency: 2 }), { judge: judge.caller, progress: progress().stream });
+    await calibrateWith(suite, judge.caller, { concurrency: 2 });
     expect(judge.prompts).toHaveLength(4);
     expect(judge.maxRunning()).toBe(2);
   });
 
-  test("once the recorded cost passes the budget, no new case is judged", async () => {
+  test("once the recorded cost passes the budget, no new case is judged and the judge is not calibrated", async () => {
     const judge = fakeJudge(0.003);
-    const result = await runCalibration(model, expandCases(suite, {}), limits({ budgetUSD: 0.004, concurrency: 1 }), { judge: judge.caller, progress: progress().stream });
+    const result = await calibrateWith(suite, judge.caller, { budgetUSD: 0.004, concurrency: 1 });
     expect(judge.prompts).toHaveLength(2);
     expect(result.results.map(({ verdict }) => verdict.kind)).toEqual(["matched", "matched", "error", "error"]);
     expect(result).toMatchObject({ calibrated: false, totals: { errors: 2, overBudget: true } });
   });
 
-  test("an aborted signal judges no case", async () => {
-    const judge = fakeJudge();
+  test("a signal that already aborted fails before opening a host", async () => {
+    const host = hosts(fakeJudge().caller);
     const stop = new AbortController();
     stop.abort();
-    const result = await runCalibration(model, expandCases(suite, {}), limits({ signal: stop.signal }), { judge: judge.caller, progress: progress().stream });
-    expect(judge.prompts).toEqual([]);
-    expect(result).toMatchObject({ calibrated: false, totals: { errors: 4, stopped: true, spentUSD: 0 } });
+    await expect(calibrateSuite(suite, { budgetUSD: 1 }, stop.signal, { openModelCaller: host.open, progress: progress().stream })).rejects.toThrow();
+    expect(host.opened).toEqual([]);
+  });
+});
+
+/** A judge answering `accurate`, `complete` and `short` as given, with reasons "a", "c" and "s". */
+const answering = (accurate: boolean, complete: boolean, short = true): ModelCaller => async () => ({
+  response: JSON.stringify({ checks: { accurate: { passed: accurate, reason: "a" }, complete: { passed: complete, reason: "c" }, short: { passed: short, reason: "s" } } }),
+  model: { providerID: "azure", id: "model", variant: "" },
+  costUSD: 0,
+  tokens: { input: 0, output: 0, reasoning: 0 },
+});
+
+/** The calibration result of one case expecting `expectation`, judged by `judge`. */
+const calibrateOne = (expectation: CalibrationExpectation, judge: ModelCaller) =>
+  calibrateWith(CalibrationSuite.parse(withCases([{ id: "a", submission: note("x"), expect: expectation }])), judge);
+const verdict = async (expectation: CalibrationExpectation, judge: ModelCaller) => (await calibrateOne(expectation, judge)).results[0]?.verdict;
+
+describe("expectations", () => {
+  test.each([
+    { expect: { kind: "pass" }, matches: [answering(true, true, false)], mismatches: [answering(false, true), answering(true, false)] },
+    { expect: { kind: "fail" }, matches: [answering(false, true), answering(true, false), answering(false, false)], mismatches: [answering(true, true, false)] },
+    { expect: { kind: "fail-precision" }, matches: [answering(false, true)], mismatches: [answering(true, true), answering(true, false), answering(false, false)] },
+    { expect: { kind: "fail-recall" }, matches: [answering(true, false)], mismatches: [answering(true, true), answering(false, true), answering(false, false)] },
+    { expect: { kind: "checks", checks: { accurate: true, short: false } }, matches: [answering(true, false, false)], mismatches: [answering(true, true, true), answering(false, true, false)] },
+  ] satisfies Array<{ expect: CalibrationExpectation; matches: Array<ModelCaller>; mismatches: Array<ModelCaller> }>)("$expect.kind matches only the judgments that meet it", async ({ expect: expectation, matches, mismatches }) => {
+    const kinds = (judges: Array<ModelCaller>) => Promise.all(judges.map(async (judge) => (await verdict(expectation, judge))?.kind));
+    expect(await kinds(matches)).toEqual(matches.map(() => "matched"));
+    expect(await kinds(mismatches)).toEqual(mismatches.map(() => "mismatched"));
+  });
+
+  test("a mismatch names each check that went the wrong way, with the judge's reason, and the judge is not calibrated", async () => {
+    const result = await calibrateOne({ kind: "fail-precision" }, answering(true, false));
+    expect(result.results[0]?.verdict).toEqual({
+      kind: "mismatched",
+      mismatches: ["expected a required precision check to fail; every one passed", "expected required recall check complete to pass; it failed: c"],
+    });
+    expect(result.calibrated).toBe(false);
+  });
+
+  test("a failed judge call is an error verdict, and the judge is not calibrated", async () => {
+    const result = await calibrateOne({ kind: "pass" }, async () => {
+      throw new Error("the provider is down");
+    });
+    expect(result.results[0]?.verdict).toEqual({ kind: "error", error: "the provider is down" });
+    expect(result).toMatchObject({ calibrated: false, totals: { errors: 1 } });
   });
 });
 
@@ -233,17 +219,6 @@ function calibrationEffects(file = JSON.stringify(suiteInput)) {
     },
   };
   return { value, interrupts, removed };
-}
-
-/** Opens `call` for every model, recording the models opened and how many were released. */
-function hosts(call: ModelCaller) {
-  const opened: Array<Model> = [];
-  let released = 0;
-  const open = async (opening: Model): Promise<SingleModelAccess> => {
-    opened.push(opening);
-    return { call, [Symbol.asyncDispose]: async () => void (released += 1) };
-  };
-  return { open, opened, released: () => released };
 }
 
 describe("calibrate", () => {
@@ -284,22 +259,26 @@ describe("calibrate", () => {
       { kind: "error", error: expect.stringMatching(/^not started/) },
       { kind: "error", error: expect.stringMatching(/^not started/) },
     ]);
-    expect(result.totals.stopped).toBe(true);
+    expect(result).toMatchObject({ calibrated: false, totals: { stopped: true } });
     expect(host.released()).toBe(1);
   });
 
   test.each([
-    { name: "an unknown task", selection: { only: "missing" }, message: /no task with id missing/ },
+    { name: "an unknown task", selection: { only: "missing" }, message: /no task with id missing; the calibration file declares notes, other/ },
     { name: "an unknown case", selection: { cases: ["missing"] }, message: /no case missing/ },
+    { name: "a case ID that is not in the selected task", selection: { only: "other", cases: ["imprecise"] }, message: /no case imprecise in task other/ },
   ])("$name fails before opening a host", async ({ selection, message }) => {
     const host = hosts(fakeJudge().caller);
     await expect(calibrate({ file: "/calibration.json", budgetUSD: 1, ...selection }, host.open, () => {}, calibrationEffects().value)).rejects.toThrow(message);
     expect(host.opened).toEqual([]);
   });
 
-  test("an invalid calibration file fails before opening a host", async () => {
+  test.each([
+    { name: "a file that is not JSON", file: "{ not json", message: /\/calibration\.json is not valid JSON/ },
+    { name: "a file that is not a calibration suite", file: JSON.stringify({ model, tasks: {} }), message: /\/calibration\.json is not a valid calibration file:[\s\S]*at least one task/ },
+  ])("$name fails before opening a host, naming the file and the problem", async ({ file, message }) => {
     const host = hosts(fakeJudge().caller);
-    await expect(calibrate({ file: "/calibration.json", budgetUSD: 1 }, host.open, () => {}, calibrationEffects("[]").value)).rejects.toThrow(/not a valid calibration file/);
+    await expect(calibrate({ file: "/calibration.json", budgetUSD: 1 }, host.open, () => {}, calibrationEffects(file).value)).rejects.toThrow(message);
     expect(host.opened).toEqual([]);
   });
 });

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { expect, test } from "vitest";
-import { dependencyDirectories, hostSandbox } from "../src/sandbox.ts";
+import { dependencyDirectories, hostSandbox } from "../src/host-paths.ts";
 
 test("a platform other than macOS and Linux is refused with the supported ones named", () => {
   expect(() => hostSandbox("win32")).toThrow(/macOS.*Linux.*win32/);

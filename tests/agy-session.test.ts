@@ -2,7 +2,7 @@ import { mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { agyArguments, agySessionRunner } from "../src/agy/session.ts";
+import { agyHarness } from "../src/agy/session.ts";
 import type { SessionJob } from "../src/environment.ts";
 import type { AgyHarness, PermissionRule, SessionReport } from "../src/models.ts";
 import { fakeAgy } from "./agy-fake.ts";
@@ -31,8 +31,12 @@ const job = (overrides: Partial<SessionJob> = {}): SessionJob => ({
 /** Runs one session on a fake agy and returns its report, or the failure it ended with. */
 function session(fake: FakeAgy = {}, options: { permissions?: Array<PermissionRule>; maxSteps?: number; env?: NodeJS.ProcessEnv } = {}) {
   const agy = fakeAgy(fake, { dataDirectory: join(dir, "home", ".gemini"), ...(options.env && { env: options.env }) });
-  const runner = agySessionRunner({ ...agy.effects, harness: harness(options.permissions), maxStepsPerSession: options.maxSteps ?? 200, sessionsRoot: dir, node: process.execPath });
-  return { agy, run: (overrides: Partial<SessionJob> = {}) => runner.run(job(overrides), async (_workspace, report) => report) };
+  const judge = { call: () => Promise.reject(new Error("no judge calls")), [Symbol.asyncDispose]: async () => {} };
+  const adapter = agyHarness(harness(options.permissions), async () => judge, agy.effects);
+  const opening = adapter.open({ providerID: "azure", id: "judge" }, new AsyncDisposableStack()).then((models) =>
+    models.openSessionRunner({ maxStepsPerSession: options.maxSteps ?? 200, entrypoint: "", repository: "", runs: "", sessionsRoot: dir, resources: new AsyncDisposableStack() }),
+  );
+  return { agy, run: async (overrides: Partial<SessionJob> = {}) => (await opening).run(job(overrides), async (_workspace, report) => report) };
 }
 
 describe("agy session", () => {
@@ -61,7 +65,7 @@ describe("agy session", () => {
     expect(agy.methods()).toEqual(["initialize", "session/new", "session/set_mode", "session/set_model", "session/prompt"]);
     expect(agy.received.slice(2, 4).map(({ params }) => params)).toEqual([{ sessionId: "s1", modeId: "accept-edits" }, { sessionId: "s1", modelId: "gemini-4-neon-high" }]);
     const [start] = agy.starts;
-    expect(start?.argv).toEqual(agyArguments);
+    expect(start?.argv).toEqual(["acp", "--sandbox", "--process-per-session", "--stdio", "--disable-telemetry"]);
     expect(start?.cwd).toMatch(/\/session-[^/]+\/workspace$/);
     expect(start?.env.PATH).toBe(`${start?.cwd}/tools/bin:/usr/bin:/bin`);
     expect(agy.inputsClosed()).toBe(1);

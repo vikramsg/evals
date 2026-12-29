@@ -2,8 +2,8 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { runGh } from "../src/gh.ts";
-import type { GhConfig, GhEffects } from "../src/gh.ts";
+import { runGh } from "../src/gh-command.ts";
+import type { GhConfig, GhEffects } from "../src/gh-command.ts";
 
 let workspace: string;
 const config: GhConfig = { repository: "octo/widgets", pullRequest: ".git/evals/pull-request.md" };

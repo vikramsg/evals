@@ -39,7 +39,7 @@ async function prepareSearch(search: SearchPlan, plan: FixturePlanner) {
 }
 
 /** Evaluates in search task order and returns scored feedback in the order requested by the optimizer. */
-export async function evaluateSearchBatch<T extends { task: { id: string } }>(
+async function evaluateSearchBatch<T extends { task: { id: string } }>(
   tasks: ReadonlyArray<T>,
   examples: ReadonlyArray<Example>,
   evaluate: (task: T, slots: ReadonlyArray<number>) => Promise<ContextScore>,

@@ -50,7 +50,7 @@ export type SessionRunner = AsyncDisposable & {
 };
 
 /** Where a run's session runner lives. */
-export type RunnerSetup = {
+type RunnerSetup = {
   maxStepsPerSession: number;
   entrypoint: string;
   repository: string;
@@ -61,7 +61,7 @@ export type RunnerSetup = {
 };
 
 /** The run's judge and optimizer calls, and how to open its sessions' runner once the run's directories exist. */
-export type RunModels = { model: ModelCaller; openSessionRunner(setup: RunnerSetup): Promise<SessionRunner> };
+type RunModels = { model: ModelCaller; openSessionRunner(setup: RunnerSetup): Promise<SessionRunner> };
 
 /** What a run needs from the harness its task sessions run in. Each harness module builds its own. */
 export type HarnessAdapter = {

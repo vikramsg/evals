@@ -23,3 +23,21 @@ test("Git finds the fixture worktree root from a nested directory", async () => 
 test("Git refuses a directory outside a worktree", async () => {
   await expect(repositoryRoot(directory, process.env)).rejects.toThrow(/rev-parse/);
 });
+
+test("Git fetches a commit missing from the clone from origin by ID, and rethrows a failure whose commits are present", async () => {
+  const origin = join(directory, "origin");
+  await mkdir(origin);
+  const author = ["-c", "user.name=Evals", "-c", "user.email=evals@example.invalid"];
+  const inOrigin = hostGit(origin, process.env);
+  await inOrigin(["init", "--quiet", "--initial-branch=main"]);
+  await inOrigin([...author, "commit", "--quiet", "--allow-empty", "--message=base"]);
+  await inOrigin(["switch", "--quiet", "--create", "pull"]);
+  await inOrigin([...author, "commit", "--quiet", "--allow-empty", "--message=pull"]);
+  const present = (await inOrigin(["rev-parse", "main"])).toString().trim();
+  const missing = (await inOrigin(["rev-parse", "pull"])).toString().trim();
+  await inOrigin(["clone", "--quiet", "--single-branch", "--branch=main", origin, join(directory, "clone")], { cwd: directory });
+
+  const git = hostGit(join(directory, "clone"), process.env);
+  expect((await git(["cat-file", "-t", missing])).toString()).toBe("commit\n");
+  await expect(git(["cat-file", "-t", `${present}:absent.txt`])).rejects.toThrow(/git cat-file failed/);
+});
