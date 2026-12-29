@@ -14,15 +14,22 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { Secret } from "../credentials.ts";
 import type { ResolveCredential } from "../credentials.ts";
-import type { SessionLaunch } from "./session.ts";
+import { safeParseJson } from "../json.ts";
+import type { ModelCaller, SingleModelAccess } from "../model-calls.ts";
 import type { Model, ModelReport, PermissionRule } from "../models.ts";
-import { StoredCredential, clientModel, modelRef } from "./schema.ts";
-import type { LaunchCredential } from "./schema.ts";
+import { clientModel, modelRef } from "./model.ts";
+import { StoredCredential } from "./schema.ts";
+import type { LaunchCredential, SessionLaunchRequest } from "./schema.ts";
 
 const execFileAsync = promisify(execFile);
 
-/** One model call outside a session: the prompt's answer, its cost and its tokens. */
-export type ModelCaller = (prompt: string, signal?: AbortSignal) => Promise<ModelReport>;
+/** How a sandboxed session signs in and which hosts it reaches. */
+export type SessionLaunch = {
+  allowedHosts: ReadonlyArray<string>;
+  extraReadPaths: ReadonlyArray<string>;
+  containsCredential(value: unknown): boolean;
+  request(agent: string, maxSteps: number): SessionLaunchRequest;
+};
 
 type Location = { location: { directory: string } };
 type SessionID = { sessionID: string };
@@ -69,15 +76,12 @@ async function activeCredential(providerID: string, effects: Pick<HostEffects, "
   } catch {
     throw new Error(`could not read ${subject}; sign in to ${providerID} with \`opencode auth login\``);
   }
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(raw);
-  } catch {
+  // Never quotes the value or the parse error: both can hold the credential.
+  const parsed = safeParseJson(raw, z.array(StoredCredential));
+  if (parsed.kind === "json") {
     throw new Error(`${subject} is not valid JSON`);
   }
-  // Never quotes the value: it holds the credential.
-  const parsed = z.array(StoredCredential).safeParse(decoded);
-  if (!parsed.success) {
+  if (parsed.kind === "schema") {
     throw new Error(`unexpected format in ${subject}`);
   }
   return parsed.data.find((credential) => credential.active);
@@ -139,16 +143,6 @@ function credentialSecrets(credential: StoredCredential | undefined): Array<Secr
 /** Whether `value` holds a secret of any credential the host stores. */
 function holdsCredential(host: Pick<Host, "credentials">, value: unknown): boolean {
   return [...host.credentials.values()].flatMap(credentialSecrets).some((secret) => secret.occursIn(value));
-}
-
-/** The closing instruction of a prompt whose answer must be one JSON value matching `schema`. */
-export function jsonReplyInstruction(schema: object): string {
-  return `# Answer format\n\nAnswer with one JSON value and nothing else, matching this JSON schema:\n\n${JSON.stringify(schema)}`;
-}
-
-/** A reply without the one markdown code fence around it, if it has one. */
-export function unfence(reply: string): string {
-  return /^\s*```[\w-]*\n([\s\S]*?)\n```\s*$/.exec(reply)?.[1] ?? reply;
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -291,9 +285,6 @@ async function configuredLaunch(host: Pick<Host, "client" | "directory" | "crede
     }),
   };
 }
-
-/** Calls to one model on a host opened for it alone. Dispose it to stop OpenCode. */
-export type SingleModelAccess = AsyncDisposable & { call: ModelCaller };
 
 /** Opens the host for `model` and binds calls to it. */
 export async function openModelCaller(model: Model, effects: HostEffects): Promise<SingleModelAccess> {

@@ -13,13 +13,13 @@ importers:
         version: 2.16.1(@modelcontextprotocol/server@2.4.0)(zod@4.6.7)
       '@anthropic-ai/claude-agent-sdk':
         specifier: 0.3.301
-        version: 0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7)
+        version: 0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7)
       '@anthropic-ai/sandbox-runtime':
         specifier: 0.0.83
         version: 0.0.83
       '@opencode/sdk':
         specifier: 2.6.4
-        version: 2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(typescript@5.9.3)(web-tree-sitter@0.25.10)(ws@8.23.2)
+        version: 2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)(typescript@5.9.3)(web-tree-sitter@0.25.10)(ws@8.23.2)
       commander:
         specifier: 12.1.0
         version: 12.1.0
@@ -39,6 +39,9 @@ importers:
       '@types/node':
         specifier: 26.6.12
         version: 26.6.12
+      dependency-cruiser:
+        specifier: 18.9.1
+        version: 18.9.1
       node:
         specifier: runtime:26.8.1
         version: runtime:26.8.1
@@ -1388,6 +1391,22 @@ packages:
     resolution: {integrity: sha512-5cvg6CtKwfgdmVqY1WIiXKc3Q1bkRqGLi+2W/6ao+6Y7gu/RCwRuAhGEzh5B4KlszSuTLgZYuqFqo5bImjNKng==}
     engines: {node: '>= 0.6'}
 
+  acorn-jsx-walk@2.0.0:
+    resolution: {integrity: sha512-uuo6iJj4D4ygkdzd6jPtcxs8vZgDX9YFIkqczGImoypX2fQ4dVImmu3UzA4ynixCIMTrEOWW+95M2HuBaCEOVA==}
+
+  acorn-jsx@5.3.2:
+    resolution: {integrity: sha512-rq9s+JNhf0IChjtDXxllJ7g41oZk5SlXtp0LHwyA5cejwn7vKmKp4pPri6YEePv2PU65sAsegbXtIinmDFDXgQ==}
+    peerDependencies:
+      acorn: ^6.0.0 || ^7.0.0 || ^8.0.0
+
+  acorn-loose@8.5.2:
+    resolution: {integrity: sha512-PPvV6g8UGMGgjrMu+n/f9E/tCSkNQ2Y97eFvuVdJfG11+xdIeDcLyNdC8SHcrHbRqkfwLASdplyR6B6sKM1U4A==}
+    engines: {node: '>=0.4.0'}
+
+  acorn-walk@8.3.5:
+    resolution: {integrity: sha512-HEHNfbars9v4pgpW6SO1KSPkfoS0xVOM/9UzkJltjlsHZmJasxg8aXkuZa7SMf8vKGIBhpUsPluQSqhJFCqebw==}
+    engines: {node: '>=0.4.0'}
+
   acorn@8.15.0:
     resolution: {integrity: sha512-NZyJarBfL7nWwIq+FDL6Zp/yHEhePMNnnJ0y3qfieCrmNvYct8uvtiV41UvlSe6apAfk0fY1FbWx+NwfmpvtTg==}
     engines: {node: '>=0.4.0'}
@@ -1395,6 +1414,11 @@ packages:
 
   acorn@8.16.0:
     resolution: {integrity: sha512-UVJyE9MttOsBQIDKw1skb9nAwQuR5wuGD3+82K6JgJlm/Y+KI92oNsMNGZCYdDsVtRHSak0pcV5Dno5+4jh9sw==}
+    engines: {node: '>=0.4.0'}
+    hasBin: true
+
+  acorn@8.19.0:
+    resolution: {integrity: sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==}
     engines: {node: '>=0.4.0'}
     hasBin: true
 
@@ -1416,6 +1440,10 @@ packages:
   ansi-regex@6.6.0:
     resolution: {integrity: sha512-XZ5apbzreCbXSKwPjJstu8R0zOi247w3XYwWxtwBXgpZrCyc1Ka7p9/xY0A9/diMewmHbEKz+FIraWaEWjlN5g==}
     engines: {node: '>=12'}
+
+  ansi-styles@4.3.0:
+    resolution: {integrity: sha512-zbB9rCJAT1rbjiVDb2hqKFHNYLxgtk8NURxZ3IZwD3F6NtxbXZQCnnSi1Lkx+IDohdPlFp222wVALIheZJQSEg==}
+    engines: {node: '>=8'}
 
   argparse@1.0.10:
     resolution: {integrity: sha512-o5Roy6tNG4SL/FOkCAN6RzjiakZS25RLYFrcMttJqbdd8BWrnA+fGz57iN5Pb06pvBGvl5gQ0B48dJlslXvoTg==}
@@ -1496,6 +1524,10 @@ packages:
     resolution: {integrity: sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==}
     engines: {node: '>=18'}
 
+  chalk@4.1.2:
+    resolution: {integrity: sha512-oKnbhFyRIXpUuez8iBMmyEa4nbj4IOQyuhc/wy9kY7/WVPcwIO9VA668Pu8RkO7+0G76SLROeyw9CpQ061i4mA==}
+    engines: {node: '>=10'}
+
   chownr@3.0.0:
     resolution: {integrity: sha512-+IxzY9BZOQd/XuYPRmrvEVjF/nqj5kgT4kEq7VofrDoM1MxoRjEWkrCC3EtLi59TVawxTAn+orJwFQcrqEN1+g==}
     engines: {node: '>=18'}
@@ -1508,9 +1540,20 @@ packages:
     resolution: {integrity: sha512-Jk/BK6NCapZ58BKUxlSI+ouKRbjH1NLZCgJkYoab+vEHUY3f6OzpNBN9u7HFSv9J6TRDGs4PLOHezoKGaFRSCA==}
     engines: {node: ^20.17.0 || >=22.9.0}
 
+  color-convert@2.0.1:
+    resolution: {integrity: sha512-RRECPsj7iu/xb5oKYcsFHSppFNnsj/52OVTRKb4zP5onXwVF3zVmmToNcOfGC+CRDpfK/U584fMg38ZHCaElKQ==}
+    engines: {node: '>=7.0.0'}
+
+  color-name@1.1.4:
+    resolution: {integrity: sha512-dOy+3AuW3a2wNbZHIuMZpTcgjGuLU/uBL/ubcZF9OXbDo8ff4O8yVp5Bf0efS8uEoYo5q4Fx7dY9OgQGXgAsQA==}
+
   commander@12.1.0:
     resolution: {integrity: sha512-Vw8qHK3bZM9y/P10u3Vib8o/DdkvA2OtPtZvD871QKjy74Wj1WSKFILMPRPSdUSx5RFK1arlJzEtA4PkFgnbuA==}
     engines: {node: '>=18'}
+
+  commander@15.1.0:
+    resolution: {integrity: sha512-cgnQ88TRrWcC7pVq46RzJVRMktu3W2RcbnoidnfBsl1bmDCBwJS/udcIZpKoCrbAYYaCqsz1yZCVIgbIaU3ddQ==}
+    engines: {node: '>=22.12.0'}
 
   common-ancestor-path@2.0.0:
     resolution: {integrity: sha512-dnN3ibLeoRf2HNC+OlCiNc5d2zxbLJXOtiZUudNFSXZrNSydxcCsSpRzXwfu7BBWCIfHPw+xTayeBvJCP/D8Ng==}
@@ -1575,6 +1618,11 @@ packages:
   depd@2.0.0:
     resolution: {integrity: sha512-g7nH6P6dyDioJogAAGprGpCtVImJhpPk/roCzdb3fIh61/s/nPsfR6onyMwkCAR/OlC3yBC0lESvUoQEAssIrw==}
     engines: {node: '>= 0.8'}
+
+  dependency-cruiser@18.9.1:
+    resolution: {integrity: sha512-lZMYHa2KCOL5HH6meS+MDiyhfjQmx2eDh3zx//QEjkiAEwbmS4lu0gfklRuHy1vUXMR2/IqfaZ+6FFuGC5gU6Q==}
+    engines: {node: ^22||^24||>=26}
+    hasBin: true
 
   detect-libc@1.0.3:
     resolution: {integrity: sha512-pGjwhsmsp4kL2RTz08wcOlGN83otlqHeD/Z5T8GXZB+/YcpQ/dgo+lbU8ZsGxV0HIvqqxo9l7mqYwyYMD9bKDg==}
@@ -1782,6 +1830,10 @@ packages:
     resolution: {integrity: sha512-HqD3yTBfnBxIrbnM1DoD6Pcq8NECnh8d4As1Qgh0z5Gg3jRRIqijury0CL3ghu/edArpUYiYqQiDUQBIs4np3Q==}
     engines: {node: '>=10.0.0'}
 
+  enhanced-resolve@5.27.2:
+    resolution: {integrity: sha512-Cpp3nuaI7ZdgEsvVP6zzk08uxrfGTSUnDwijv6PZfe8qHjcUYv5X9bJF71WTt5HwOeaeVandf9zACK4jcWroNw==}
+    engines: {node: '>=10.13.0'}
+
   entities@4.5.0:
     resolution: {integrity: sha512-V0hjH4dGPh9Ao5p0MoRY6BVqtwCjhz6vI5LT8AJ55H+4g9/4vbHx1I54fS0XuclLhDHArPQCiMjDxjaL8fPxhw==}
     engines: {node: '>=0.12'}
@@ -1948,6 +2000,10 @@ packages:
     engines: {node: 20 || >=22}
     deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
+  global-directory@4.0.1:
+    resolution: {integrity: sha512-wHTUcDUoZ1H5/0iVqEudYW4/kAlN5cZ3j/bXn0Dpbizl9iaUVeWSHqiOjsgk6OW2bkLclbBjzewBz6weQ1zA2Q==}
+    engines: {node: '>=18'}
+
   google-auth-library@10.9.1:
     resolution: {integrity: sha512-i1ydyHrqcIxXkWh/uBmVkzCvIuq5yiK2ATndIe5XxKholrG/MTYP9xGYka4sQhrbIAgGjL2B6NOE7rFaiF3fXw==}
     engines: {node: '>=18'}
@@ -1975,6 +2031,10 @@ packages:
   gray-matter@4.0.3:
     resolution: {integrity: sha512-5v6yZd4JK3eMI3FqqCouswVqwugaA9r4dNZB1wwcmrD02QkV5H0y7XBQW8QwQqEaZY1pM9aqORSORhJRdNK44Q==}
     engines: {node: '>=6.0'}
+
+  has-flag@4.0.0:
+    resolution: {integrity: sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ==}
+    engines: {node: '>=8'}
 
   has-symbols@1.1.0:
     resolution: {integrity: sha512-1cDNdwJ2Jaohmb3sg4OmKaMBwuC48sYni5HUw2DvsC8LjGTLK9h+eb1X6RyuOHe4hT0ULCW68iomhjUoKUqlPQ==}
@@ -2018,15 +2078,27 @@ packages:
     resolution: {integrity: sha512-FCeMZT4NiRQGh+YkeKMtWrOmBgWjHjMJ26WQWrRQyoyzqevdaGSakUaJW5xQYmjLlUVk2qUnCjYVBax9EKKg8A==}
     engines: {node: ^20.17.0 || >=22.9.0}
 
+  ignore@7.0.17:
+    resolution: {integrity: sha512-0c3zcBRlWmcKhcIQWckzkYncJRv5HHB8O32wO/FcWL8DDXWDJgiEF6SX9ThbTv5h/eZ+xJK+VvDjjQ+cQJhp3Q==}
+    engines: {node: '>= 4'}
+
   immer@11.1.4:
     resolution: {integrity: sha512-XREFCPo6ksxVzP4E0ekD5aMdf8WMwmdNaz6vuvxgI40UaEiu6q3p8X52aU6GdyvLY3XXX/8R7JOTXStz/nBbRw==}
 
   inherits@2.0.4:
     resolution: {integrity: sha512-k/vGaX4/Yla3WzyMCvTQOXYeIHvqOKtnqBduzTHpzpQZzAskKMhZ2K+EnBiSM9zGSoIFeMpXKxa4dYeZIQqewQ==}
 
+  ini@4.1.1:
+    resolution: {integrity: sha512-QQnnxNyfvmHFIsj7gkPcYymR8Jdw/o7mp5ZFihxn6h8Ci6fh3Dx4E1gPjpQEpIuPo9XVNY/ZUwh4BPMjGyL01g==}
+    engines: {node: ^14.17.0 || ^16.13.0 || >=18.0.0}
+
   ini@6.0.0:
     resolution: {integrity: sha512-IBTdIkzZNOpqm7q3dRqJvMaldXjDHWkEDfrwGEQTs5eaQMWV+djAhR+wahyNNMAa+qpbDUhBMVt4ZKNwpPm7xQ==}
     engines: {node: ^20.17.0 || >=22.9.0}
+
+  interpret@3.1.1:
+    resolution: {integrity: sha512-6xwYfHbajpoF0xLW+iwLkhwgvLoZDfjYfoFNu8ftMoXINzwuymNLd9u/KmwtdT2GbR+/Cz66otEGEVVUHX9QLQ==}
+    engines: {node: '>=10.13.0'}
 
   ip-address@10.7.7:
     resolution: {integrity: sha512-He15rAs4jip5AEAz7XM9L+S6Y8LBMIDj6YewbYuJfmDnOCKWb+3TLOGnHFBTAIW7wpm5ohtZ+Xyo5PEaG+O2vQ==}
@@ -2035,6 +2107,10 @@ packages:
   ipaddr.js@1.9.1:
     resolution: {integrity: sha512-0KI/607xoxSToH7GjN1FfSbLoU0+btTicjsQSWQlh/hZykN8KpmMf7uYwPW3R+akZ6R/w18ZlXSHBYXiYUPO3g==}
     engines: {node: '>= 0.10'}
+
+  is-core-module@2.19.0:
+    resolution: {integrity: sha512-9RFA8t3DI4yJRmG7MC+rbUmT7pRwW+YdIUdHqSmXgsjNdFNRqqWmlZm8iVxqL6SvuGXFK+MUhGZVPa68KUbZHw==}
+    engines: {node: '>= 0.4'}
 
   is-docker@3.0.0:
     resolution: {integrity: sha512-eljcgEDlEns/7AXFosB5K/2nCM4P7FQPkGc/DWLy5rmFEWvZayGrik1d9/QIY5nJ4f9YsVvBkA6kJpHn9rISdQ==}
@@ -2062,9 +2138,17 @@ packages:
     engines: {node: '>=14.16'}
     hasBin: true
 
+  is-installed-globally@1.0.1:
+    resolution: {integrity: sha512-li88H4QGRoNMX27jEmY8nR515oJVspAgC/WFMlhHfFV8RJ4QyGpHhXnwAe9gH5RIgKmdYRUmrOhQobcgEjIdSw==}
+    engines: {node: '>=18'}
+
   is-number@7.0.0:
     resolution: {integrity: sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==}
     engines: {node: '>=0.12.0'}
+
+  is-path-inside@4.0.0:
+    resolution: {integrity: sha512-lJJV/5dYS+RcL8uQdBDW9c9uWFLLBNRyFhnAKXw5tVqLlKZ4RMGZKv+YQ/IA3OhD+RpbJa1LLFM1FQPGyIXvOA==}
+    engines: {node: '>=12'}
 
   is-promise@4.0.0:
     resolution: {integrity: sha512-hvpoI6korhJMnej285dSg6nu1+e6uxs7zG3BYAm5byqDsgJNWwxzM6z6iZiAgQR4TJ30JmBTOwqZUw3WlyH3AQ==}
@@ -2118,6 +2202,11 @@ packages:
   json-stringify-nice@1.1.4:
     resolution: {integrity: sha512-5Z5RFW63yxReJ7vANgW6eZFGWaQvnPE3WNmZoOJrSkGju2etKA2L5rrOa1sm877TVTFt57A80BH1bArcmlLfPw==}
 
+  json5@2.2.3:
+    resolution: {integrity: sha512-XmOWe7eyHYH14cLdVPoyg+GOH3rYX++KpzrylJwSW98t3Nk+U8XOl8FWKOgwtzdb8lXGf6zYwDUzeHMWfxasyg==}
+    engines: {node: '>=6'}
+    hasBin: true
+
   jsonc-parser@3.3.1:
     resolution: {integrity: sha512-HUgH65KyejrUFPvHFPbqOY0rsFip3Bo5wb4ngvdi1EpCYWUQDC5V+Y7mZws+DLkr4M//zQJoanu1SP+87Dv1oQ==}
 
@@ -2139,6 +2228,10 @@ packages:
   kind-of@6.0.3:
     resolution: {integrity: sha512-dcS1ul+9tmeD95T+x28/ehLgd9mENa3LsvDTtzm3vyBEO7RPptvAD+t44WVXaUjTBRcrpFeFlC8WCruUR456hw==}
     engines: {node: '>=0.10.0'}
+
+  kleur@3.0.3:
+    resolution: {integrity: sha512-eTIzlVOSUR+JxdDFepEYcBMtZ9Qqdef+rnzWdRZuMbOywu5tO2w2N7rqjoANZ5k9vywhL6Br1VRjUIgTQx4E8w==}
+    engines: {node: '>=6'}
 
   lightningcss-android-arm64@1.33.0:
     resolution: {integrity: sha512-gEpRTalKdosp4Bb8qWtc2iOgE5SeIHlpS1up9bFq2wAyYhl1UdTObYiHe98zEM9SQvSoqQZ1IQD0JNpg3Ml5pg==}
@@ -2252,6 +2345,9 @@ packages:
   minimatch@10.2.5:
     resolution: {integrity: sha512-MULkVLfKGYDFYejP07QOurDLLQpcjk7Fw+7jXS2R2czRQzR56yHRveU5NDJEOviH+hETZKSkIk5c+T23GjFUMg==}
     engines: {node: 18 || 20 || >=22}
+
+  minimist@1.2.8:
+    resolution: {integrity: sha512-2yyAR8qBkN3YuheJanUpWC5U3bb5osDywNB8RzDVlDwDHbocAJveqqj1u8+SVD7jkWT4yvsHCpWqqWqAxb0zCA==}
 
   minipass-collect@2.0.1:
     resolution: {integrity: sha512-D7V8PO9oaz7PWGLbCACuI1qEOsq7UKfLotx/C0Aet43fCUB/wfQ7DYeq2oR/svFJGYDHPr38SHATeaj/ZoKHKw==}
@@ -2583,6 +2679,9 @@ packages:
     resolution: {integrity: sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==}
     engines: {node: '>=8'}
 
+  path-parse@1.0.7:
+    resolution: {integrity: sha512-LDJzPVEEEPR+y48z93A0Ed0yXb8pAByGWo/k5YYdYgpY2/2EsOsksJrq7lOHxryrVOn1ejG6oAp8ahvOIQD8sw==}
+
   path-scurry@2.0.2:
     resolution: {integrity: sha512-3O/iVVsJAPsOnpwWIeD+d6z/7PmqApyQePUtCndjatj/9I5LylHvt5qluFaBT3I5h3r1ejfR056c+FCv+NnNXg==}
     engines: {node: 18 || 20 || >=22}
@@ -2644,6 +2743,10 @@ packages:
   promise-call-limit@3.0.2:
     resolution: {integrity: sha512-mRPQO2T1QQVw11E7+UdCJu7S61eJVWknzml9sC1heAdj1jxl0fWMBypIt9ZOcLFf8FkG995ZD7RnVk7HH72fZw==}
 
+  prompts@2.4.2:
+    resolution: {integrity: sha512-NxNv/kLguCA7p3jE8oL2aEBsrJWgAakBpgmgK6lpPWV+WuOmY6r2/zbAVnP+T8bQlA0nzHXSJSJW0Hq7ylaD2Q==}
+    engines: {node: '>= 6'}
+
   proper-lockfile@4.1.2:
     resolution: {integrity: sha512-TjNPblN4BwAWMXU8s9AEz4JmQxnD1NNL7bNOY/AKUzyamc379FWASUhc/K1pL2noVb+XmZKLL68cjzLsiOAMaA==}
 
@@ -2682,13 +2785,26 @@ packages:
   real-require@1.0.0:
     resolution: {integrity: sha512-P4nbQYQfePJxRSmY+v/KINxVucm4NF3p3s7pJveMTtom52FR4YGltUQLB8idDXwDDWW+eYrWDFbuzUnjoWHF7g==}
 
+  rechoir@0.8.0:
+    resolution: {integrity: sha512-/vxpCXddiX8NGfGO/mTafwjq4aFa/71pvamip0++IQk3zG8cbCj0fifNPrjjF1XMXUne91jL9OoxmdykoEtifQ==}
+    engines: {node: '>= 10.13.0'}
+
   redis@6.4.0:
     resolution: {integrity: sha512-8Xk9zRovBNDzIO3xRi036QFgijIZKeIPjQJ5VhgxV8nxkxDP5GlE5se71G1I4TnUTojbCtmfKzXpioxlDhHJvg==}
     engines: {node: '>= 20.0.0'}
 
+  regexp-tree@0.1.27:
+    resolution: {integrity: sha512-iETxpjK6YoRWJG5o6hXLwvjYAoW+FEZn9os0PD/b6AP6xQwsa/Y7lCVgIixBbUPMfhu+i2LtdeAqVTgGlQarfA==}
+    hasBin: true
+
   require-from-string@2.0.2:
     resolution: {integrity: sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw==}
     engines: {node: '>=0.10.0'}
+
+  resolve@1.22.14:
+    resolution: {integrity: sha512-1ZjYvR9sbkiwC5+9QHetqW5HmA2pHRMaoupD01t2HlYnV/vydC2zPwLixhsMieSWVZt0JJRg5LVIk0Ow1D/TrA==}
+    engines: {node: '>= 0.4'}
+    hasBin: true
 
   retry@0.12.0:
     resolution: {integrity: sha512-9LkiTwjUh6rT555DtE9rTX+BKByPfrMzEAtnlEtdEwr3Nkffwiihqe2bWADg+OQRjt9gl6ICdmB/ZFDCGAtSow==}
@@ -2709,6 +2825,9 @@ packages:
 
   safe-buffer@5.2.1:
     resolution: {integrity: sha512-rp3So07KcdmmKbGvgaNxQSJr7bGVSVk5S9Eq1F+ppbRo70+YeaDxkw5Dd8NPN+GD6bjnYm2VuPuCXmpuYvmCXQ==}
+
+  safe-regex@2.1.1:
+    resolution: {integrity: sha512-rx+x8AMzKb5Q5lQ95Zoi6ZbJqwCLkqi3XuJXp5P3rT8OEc6sZCJG5AE5dU3lsgRr/F4Bs31jSlVN+j5KrsGu9A==}
 
   safe-stable-stringify@2.5.0:
     resolution: {integrity: sha512-b3rppTKm9T+PsVCBEOUR46GWI7fdOs00VKZ1+9c1EWDaDMvjQc6tUwuFyIprgGgTcWoVHSKrU8H31ZHA2e0RHA==}
@@ -2771,6 +2890,9 @@ packages:
   sigstore@4.1.1:
     resolution: {integrity: sha512-endqECJkfhozrXMK5ngu/UAA0xVcVEFdnHJCElGaExypjW+HK5i6zu3NteLoaX/iFbRUbC3+DjttQs0GARr+5w==}
     engines: {node: ^20.17.0 || >=22.9.0}
+
+  sisteransi@1.0.5:
+    resolution: {integrity: sha512-bLGGlR1QxBcynn2d5YmDX4MGjlZvy2MRBDRNHLJ8VI6l6+9FUiyTFNJ0IveOSP0bcXgVDPRcfGqA0pjaqUpfVg==}
 
   smart-buffer@4.2.0:
     resolution: {integrity: sha512-94hK0Hh8rPqQl2xXc3HsaBoOXKV20MToPkcXvwbISWLEs+64sBq5kFgn2kJDHb1Pry9yrP0dxrCI9RRci7RXKg==}
@@ -2841,6 +2963,22 @@ packages:
     resolution: {integrity: sha512-uCC2VHvQRYu+lMh4My/sFNmF2klFymLX1wHJeXnbEJERpV/ZsVuonzerjfrGpIGF7LBVa1O7i9kjiWvJiFck8g==}
     engines: {node: '>=0.10.0'}
 
+  strip-bom@3.0.0:
+    resolution: {integrity: sha512-vavAMRXOgBVNF6nyEEmL3DBK19iRpDcoIwW+swQ+CbGiu7lju6t+JklA1MHweoWtadgt4ISVUsXLyDq34ddcwA==}
+    engines: {node: '>=4'}
+
+  supports-color@7.2.0:
+    resolution: {integrity: sha512-qpCAvRl9stuOHveKsn7HncJRvv501qIacKzQlO/+Lwxc9+0q2wLyv4Dfvt80/DPn2pqOBsJdDiogXGR9+OvwRw==}
+    engines: {node: '>=8'}
+
+  supports-preserve-symlinks-flag@1.0.0:
+    resolution: {integrity: sha512-ot0WnXS9fgdkgIcePe6RHNk1WA8+muPa6cSjeR3V8K27q9BB1rTE3R1p7Hv0z1ZyAc8s6Vvv8DIyWf681MAt0w==}
+    engines: {node: '>= 0.4'}
+
+  tapable@2.3.6:
+    resolution: {integrity: sha512-PLvwBVHOkT+I3o03s88ZTNf9xid1+7kS5qGKxIXUsC8iEfpmvRYCzptLiajDcpbS8tVmMUlAFQk9NdgF1UUQWA==}
+    engines: {node: '>=6'}
+
   tar@7.5.24:
     resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
     engines: {node: '>=18'}
@@ -2878,6 +3016,14 @@ packages:
 
   ts-algebra@2.0.0:
     resolution: {integrity: sha512-FPAhNPFMrkwz76P7cdjdmiShwMynZYN6SgOujD1urY4oNm80Ou9oMdmbR45LotcKOXoy7wSmHkRFE6Mxbrhefw==}
+
+  tsconfig-paths-webpack-plugin@4.2.0:
+    resolution: {integrity: sha512-zbem3rfRS8BgeNK50Zz5SIQgXzLafiHjOwUAvk/38/o1jHn/V5QAgVUcz884or7WYcPaH3N2CIfUc2u0ul7UcA==}
+    engines: {node: '>=10.13.0'}
+
+  tsconfig-paths@4.2.0:
+    resolution: {integrity: sha512-NoZ4roiN7LnbKn9QqE1amc9DJfzvZXxF4xDavcOWt1BPkdx+m+0gJuPM+S0vCe7zTJMYUP0R8pO2XMr+Y8oLIg==}
+    engines: {node: '>=6'}
 
   tslib@2.9.1:
     resolution: {integrity: sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA==}
@@ -3018,6 +3164,11 @@ packages:
     resolution: {integrity: sha512-3hu+tD8YzSLGuFYtPRb48vdhKMi0KQV5sn+uWr8+7dMEq/2G/dtLrdDinkLjqq5TIbIBjYJ4Ax/n3YiaW7QM8A==}
     engines: {node: 20 || >=22}
 
+  watskeburt@6.0.0:
+    resolution: {integrity: sha512-jfiuDABaxSkC71T6oZ3vCS99roYkSHm/+As+G0Dz8taAHQb+SJBvLEm5RlsgG71XdfAj3rv7eudUBTgwcQUPlQ==}
+    engines: {node: ^22.13||^24||>=26}
+    hasBin: true
+
   web-streams-polyfill@3.3.3:
     resolution: {integrity: sha512-d2JWLCivmZYTSIoge9MsgFCZrt571BikcWGYkjC1khllbTeDlGqZ2D8vD8E/lJa8WGWbb7Plm8/XJYV7IJHZZw==}
     engines: {node: '>= 8'}
@@ -3156,10 +3307,10 @@ snapshots:
   '@anthropic-ai/claude-agent-sdk-win32-x64@0.3.301':
     optional: true
 
-  '@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7)':
+  '@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7)':
     dependencies:
       '@anthropic-ai/sdk': 1.21.0(zod@4.6.7)
-      '@modelcontextprotocol/sdk': 1.32.2(zod@4.6.7)
+      '@modelcontextprotocol/sdk': 1.32.2(supports-color@7.2.0)(zod@4.6.7)
       zod: 4.6.7
     optionalDependencies:
       '@anthropic-ai/claude-agent-sdk-darwin-arm64': 0.3.301
@@ -3565,7 +3716,7 @@ snapshots:
     dependencies:
       zod: 4.6.7
 
-  '@modelcontextprotocol/sdk@1.32.2(zod@4.6.7)':
+  '@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7)':
     dependencies:
       '@hono/node-server': 2.1.13(hono@4.13.27)
       ajv: 8.20.0
@@ -3575,8 +3726,8 @@ snapshots:
       cross-spawn: 7.1.2
       eventsource: 3.0.7
       eventsource-parser: 3.1.1
-      express: 5.3.0
-      express-rate-limit: 8.7.6(express@5.3.0)
+      express: 5.3.0(supports-color@7.2.0)
+      express-rate-limit: 8.7.6(express@5.3.0(supports-color@7.2.0))(supports-color@7.2.0)
       hono: 4.13.27
       jose: 6.3.1
       json-schema-typed: 8.0.2
@@ -3604,23 +3755,23 @@ snapshots:
     transitivePeerDependencies:
       - eslint
 
-  '@npmcli/agent@4.0.2':
+  '@npmcli/agent@4.0.2(supports-color@7.2.0)':
     dependencies:
       agent-base: 7.1.4
-      http-proxy-agent: 7.0.2
-      https-proxy-agent: 7.0.6
+      http-proxy-agent: 7.0.2(supports-color@7.2.0)
+      https-proxy-agent: 7.0.6(supports-color@7.2.0)
       lru-cache: 11.6.0
-      socks-proxy-agent: 8.0.5
+      socks-proxy-agent: 8.0.5(supports-color@7.2.0)
     transitivePeerDependencies:
       - supports-color
 
-  '@npmcli/arborist@9.4.0':
+  '@npmcli/arborist@9.4.0(supports-color@7.2.0)':
     dependencies:
       '@isaacs/string-locale-compare': 1.1.0
       '@npmcli/fs': 5.0.0
       '@npmcli/installed-package-contents': 4.0.0
       '@npmcli/map-workspaces': 5.0.3
-      '@npmcli/metavuln-calculator': 9.0.3
+      '@npmcli/metavuln-calculator': 9.0.3(supports-color@7.2.0)
       '@npmcli/name-from-folder': 4.0.0
       '@npmcli/node-gyp': 5.0.0
       '@npmcli/package-json': 7.0.5
@@ -3638,8 +3789,8 @@ snapshots:
       npm-install-checks: 8.0.0
       npm-package-arg: 13.0.2
       npm-pick-manifest: 11.0.3
-      npm-registry-fetch: 19.1.1
-      pacote: 21.5.1
+      npm-registry-fetch: 19.1.1(supports-color@7.2.0)
+      pacote: 21.5.1(supports-color@7.2.0)
       parse-conflict-json: 5.0.1
       proc-log: 6.1.0
       proggy: 4.0.0
@@ -3690,11 +3841,11 @@ snapshots:
       glob: 13.0.5
       minimatch: 10.2.5
 
-  '@npmcli/metavuln-calculator@9.0.3':
+  '@npmcli/metavuln-calculator@9.0.3(supports-color@7.2.0)':
     dependencies:
       cacache: 20.0.4
       json-parse-even-better-errors: 5.0.0
-      pacote: 21.5.1
+      pacote: 21.5.1(supports-color@7.2.0)
       proc-log: 6.1.0
       semver: 7.8.6
     transitivePeerDependencies:
@@ -3780,7 +3931,7 @@ snapshots:
       '@number0/iroh-win32-x64-msvc': 1.2.0
     optional: true
 
-  '@opencode/ai@2.6.4':
+  '@opencode/ai@2.6.4(supports-color@7.2.0)':
     dependencies:
       '@aws-sdk/credential-providers': 3.1057.0
       '@opencode/schema': 2.6.4
@@ -3789,7 +3940,7 @@ snapshots:
       '@standard-schema/spec': 1.1.0
       aws4fetch: 1.0.20
       effect: 4.1.0
-      google-auth-library: 10.9.1
+      google-auth-library: 10.9.1(supports-color@7.2.0)
     transitivePeerDependencies:
       - supports-color
 
@@ -3806,7 +3957,7 @@ snapshots:
       effect: 4.1.0
       psychoscript: 0.20.0(effect@4.1.0)
 
-  '@opencode/core@2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(ws@8.21.0)':
+  '@opencode/core@2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)(ws@8.21.0)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
       '@effect/platform-node': 4.1.0(effect@4.1.0)(redis@6.4.0(@opentelemetry/api@1.10.0))
@@ -3819,13 +3970,13 @@ snapshots:
       '@modelcontextprotocol/client': 2.4.0
       '@modelcontextprotocol/core': 2.4.0
       '@modelcontextprotocol/server': 2.4.0
-      '@opencode/ai': 2.6.4
+      '@opencode/ai': 2.6.4(supports-color@7.2.0)
       '@opencode/codemode': 2.6.4
-      '@opencode/plugin': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))
-      '@opencode/plugin-browser': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))
+      '@opencode/plugin': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
+      '@opencode/plugin-browser': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
       '@opencode/pty': 0.6.1
       '@opencode/schema': 2.6.4
-      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))
+      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
       '@parcel/watcher': 2.5.1
       '@silvia-odwyer/photon-node': 0.3.4
       '@standard-schema/spec': 1.1.0
@@ -3834,11 +3985,11 @@ snapshots:
       drizzle-orm: 1.0.0-rc.5-169397b(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@opentelemetry/api@1.10.0)(effect@4.1.0)(zod@4.6.7)
       effect: 4.1.0
       fuzzysort: 3.1.0
-      gitlab-ai-provider: 6.25.1(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@ai-sdk/provider@3.0.19)(@aws-sdk/credential-provider-node@3.972.102)(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(ws@8.21.0)
+      gitlab-ai-provider: 6.25.1(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@ai-sdk/provider@3.0.19)(@aws-sdk/credential-provider-node@3.972.102)(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(supports-color@7.2.0)(ws@8.21.0)
       gray-matter: 4.0.3
       htmlparser2: 8.0.2
-      http-proxy-agent: 7.0.2
-      https-proxy-agent: 7.0.6
+      http-proxy-agent: 7.0.2(supports-color@7.2.0)
+      https-proxy-agent: 7.0.6(supports-color@7.2.0)
       immer: 11.1.4
       jose: 6.0.11
       jsonc-parser: 3.3.1
@@ -3847,7 +3998,7 @@ snapshots:
       which: 6.0.1
       zod: 4.6.7
     optionalDependencies:
-      '@anthropic-ai/claude-agent-sdk': 0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7)
+      '@anthropic-ai/claude-agent-sdk': 0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7)
       '@number0/iroh': 1.2.0
     transitivePeerDependencies:
       - '@ai-sdk/provider-utils'
@@ -3910,7 +4061,7 @@ snapshots:
       - valibot
       - ws
 
-  '@opencode/core@2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(ws@8.23.2)':
+  '@opencode/core@2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)(ws@8.23.2)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
       '@effect/platform-node': 4.1.0(effect@4.1.0)(redis@6.4.0(@opentelemetry/api@1.10.0))
@@ -3923,13 +4074,13 @@ snapshots:
       '@modelcontextprotocol/client': 2.4.0
       '@modelcontextprotocol/core': 2.4.0
       '@modelcontextprotocol/server': 2.4.0
-      '@opencode/ai': 2.6.4
+      '@opencode/ai': 2.6.4(supports-color@7.2.0)
       '@opencode/codemode': 2.6.4
-      '@opencode/plugin': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))
-      '@opencode/plugin-browser': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))
+      '@opencode/plugin': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
+      '@opencode/plugin-browser': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
       '@opencode/pty': 0.6.1
       '@opencode/schema': 2.6.4
-      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))
+      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
       '@parcel/watcher': 2.5.1
       '@silvia-odwyer/photon-node': 0.3.4
       '@standard-schema/spec': 1.1.0
@@ -3938,11 +4089,11 @@ snapshots:
       drizzle-orm: 1.0.0-rc.5-169397b(@effect/sql-sqlite-bun@4.1.0(effect@4.1.0))(@effect/sql-sqlite-node@4.1.0(effect@4.1.0))(@opentelemetry/api@1.10.0)(effect@4.1.0)(zod@4.6.7)
       effect: 4.1.0
       fuzzysort: 3.1.0
-      gitlab-ai-provider: 6.25.1(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@ai-sdk/provider@3.0.19)(@aws-sdk/credential-provider-node@3.972.102)(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(ws@8.23.2)
+      gitlab-ai-provider: 6.25.1(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@ai-sdk/provider@3.0.19)(@aws-sdk/credential-provider-node@3.972.102)(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(supports-color@7.2.0)(ws@8.23.2)
       gray-matter: 4.0.3
       htmlparser2: 8.0.2
-      http-proxy-agent: 7.0.2
-      https-proxy-agent: 7.0.6
+      http-proxy-agent: 7.0.2(supports-color@7.2.0)
+      https-proxy-agent: 7.0.6(supports-color@7.2.0)
       immer: 11.1.4
       jose: 6.0.11
       jsonc-parser: 3.3.1
@@ -3951,7 +4102,7 @@ snapshots:
       which: 6.0.1
       zod: 4.6.7
     optionalDependencies:
-      '@anthropic-ai/claude-agent-sdk': 0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7)
+      '@anthropic-ai/claude-agent-sdk': 0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7)
       '@number0/iroh': 1.2.0
     transitivePeerDependencies:
       - '@ai-sdk/provider-utils'
@@ -4014,11 +4165,11 @@ snapshots:
       - valibot
       - ws
 
-  '@opencode/plugin-browser@2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))':
+  '@opencode/plugin-browser@2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)':
     dependencies:
-      '@opencode/plugin': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))
+      '@opencode/plugin': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
       '@opencode/schema': 2.6.4
-      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))
+      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
       effect: 4.1.0
     transitivePeerDependencies:
       - '@opencode/theme'
@@ -4030,14 +4181,14 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@opencode/plugin@2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))':
+  '@opencode/plugin@2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@opencode/ai': 2.6.4
+      '@opencode/ai': 2.6.4(supports-color@7.2.0)
       '@opencode/client': 2.6.4(effect@4.1.0)
       '@opencode/protocol': 2.6.4
       '@opencode/schema': 2.6.4
-      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))
+      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
       effect: 4.1.0
     optionalDependencies:
       '@opentui/core': 0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10)
@@ -4092,14 +4243,14 @@ snapshots:
       '@standard-schema/spec': 1.1.0
       effect: 4.1.0
 
-  '@opencode/sdk@2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(typescript@5.9.3)(web-tree-sitter@0.25.10)(ws@8.23.2)':
+  '@opencode/sdk@2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)(typescript@5.9.3)(web-tree-sitter@0.25.10)(ws@8.23.2)':
     dependencies:
       '@opencode/client': 2.6.4(effect@4.1.0)
-      '@opencode/core': 2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(ws@8.23.2)
-      '@opencode/plugin': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))
+      '@opencode/core': 2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)(ws@8.23.2)
+      '@opencode/plugin': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
       '@opencode/schema': 2.6.4
-      '@opencode/server': 2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(typescript@5.9.3)(web-tree-sitter@0.25.10)(ws@8.23.2)
-      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))
+      '@opencode/server': 2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)(typescript@5.9.3)(web-tree-sitter@0.25.10)(ws@8.23.2)
+      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
       effect: 4.1.0
     transitivePeerDependencies:
       - '@ai-sdk/provider-utils'
@@ -4165,15 +4316,15 @@ snapshots:
       - web-tree-sitter
       - ws
 
-  '@opencode/server@2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(typescript@5.9.3)(web-tree-sitter@0.25.10)(ws@8.23.2)':
+  '@opencode/server@2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)(typescript@5.9.3)(web-tree-sitter@0.25.10)(ws@8.23.2)':
     dependencies:
       '@effect/platform-node': 4.1.0(effect@4.1.0)(redis@6.4.0(@opentelemetry/api@1.10.0))
       '@effect/platform-node-shared': 4.1.0(effect@4.1.0)
-      '@opencode/core': 2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(ws@8.23.2)
+      '@opencode/core': 2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)(ws@8.23.2)
       '@opencode/protocol': 2.6.4
       '@opencode/schema': 2.6.4
-      '@opencode/simulation': 2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(typescript@5.9.3)(web-tree-sitter@0.25.10)
-      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))
+      '@opencode/simulation': 2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)(typescript@5.9.3)(web-tree-sitter@0.25.10)
+      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
       effect: 4.1.0
     transitivePeerDependencies:
       - '@ai-sdk/provider-utils'
@@ -4239,13 +4390,13 @@ snapshots:
       - web-tree-sitter
       - ws
 
-  '@opencode/simulation@2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(typescript@5.9.3)(web-tree-sitter@0.25.10)':
+  '@opencode/simulation@2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)(typescript@5.9.3)(web-tree-sitter@0.25.10)':
     dependencies:
-      '@opencode/ai': 2.6.4
-      '@opencode/core': 2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(ws@8.21.0)
-      '@opencode/plugin': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))
+      '@opencode/ai': 2.6.4(supports-color@7.2.0)
+      '@opencode/core': 2.6.4(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@anthropic-ai/claude-agent-sdk@0.3.301(@anthropic-ai/sdk@1.21.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@7.2.0)(zod@4.6.7))(zod@4.6.7))(@aws-sdk/credential-provider-node@3.972.102)(@opentelemetry/api@1.10.0)(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)(ws@8.21.0)
+      '@opencode/plugin': 2.6.4(@opentui/core@0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10))(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
       '@opencode/protocol': 2.6.4
-      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))
+      '@opencode/util': 2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)
       '@opentui/core': 0.9.18(typescript@5.9.3)(web-tree-sitter@0.25.10)
       effect: 4.1.0
       ws: 8.21.0
@@ -4311,11 +4462,11 @@ snapshots:
       - valibot
       - web-tree-sitter
 
-  '@opencode/util@2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))':
+  '@opencode/util@2.6.4(redis@6.4.0(@opentelemetry/api@1.10.0))(supports-color@7.2.0)':
     dependencies:
       '@effect/platform-node': 4.1.0(effect@4.1.0)(redis@6.4.0(@opentelemetry/api@1.10.0))
       '@effect/platform-node-shared': 4.1.0(effect@4.1.0)
-      '@npmcli/arborist': 9.4.0
+      '@npmcli/arborist': 9.4.0(supports-color@7.2.0)
       '@npmcli/config': 10.8.1
       cross-spawn: 7.1.2
       effect: 4.1.0
@@ -4324,7 +4475,7 @@ snapshots:
       minimatch: 10.2.5
       npm-package-arg: 13.0.2
       open: 11.0.4
-      pacote: 21.5.1
+      pacote: 21.5.1(supports-color@7.2.0)
     transitivePeerDependencies:
       - bufferutil
       - redis
@@ -4578,21 +4729,21 @@ snapshots:
 
   '@sigstore/protobuf-specs@0.5.2': {}
 
-  '@sigstore/sign@4.1.1':
+  '@sigstore/sign@4.1.1(supports-color@7.2.0)':
     dependencies:
       '@gar/promise-retry': 1.0.3
       '@sigstore/bundle': 4.0.0
       '@sigstore/core': 3.2.1
       '@sigstore/protobuf-specs': 0.5.2
-      make-fetch-happen: 15.0.6
+      make-fetch-happen: 15.0.6(supports-color@7.2.0)
       proc-log: 6.1.0
     transitivePeerDependencies:
       - supports-color
 
-  '@sigstore/tuf@4.0.2':
+  '@sigstore/tuf@4.0.2(supports-color@7.2.0)':
     dependencies:
       '@sigstore/protobuf-specs': 0.5.2
-      tuf-js: 4.1.0
+      tuf-js: 4.1.0(supports-color@7.2.0)
     transitivePeerDependencies:
       - supports-color
 
@@ -4780,9 +4931,25 @@ snapshots:
       mime-types: 3.0.2
       negotiator: 1.1.0
 
+  acorn-jsx-walk@2.0.0: {}
+
+  acorn-jsx@5.3.2(acorn@8.19.0):
+    dependencies:
+      acorn: 8.19.0
+
+  acorn-loose@8.5.2:
+    dependencies:
+      acorn: 8.19.0
+
+  acorn-walk@8.3.5:
+    dependencies:
+      acorn: 8.19.0
+
   acorn@8.15.0: {}
 
   acorn@8.16.0: {}
+
+  acorn@8.19.0: {}
 
   agent-base@7.1.4: {}
 
@@ -4798,6 +4965,10 @@ snapshots:
       require-from-string: 2.0.2
 
   ansi-regex@6.6.0: {}
+
+  ansi-styles@4.3.0:
+    dependencies:
+      color-convert: 2.0.1
 
   argparse@1.0.10:
     dependencies:
@@ -4823,11 +4994,11 @@ snapshots:
       read-cmd-shim: 6.0.0
       write-file-atomic: 7.0.1
 
-  body-parser@2.4.0:
+  body-parser@2.4.0(supports-color@7.2.0):
     dependencies:
       bytes: 3.1.2
       content-type: 2.1.0
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.2.0)
       http-errors: 2.0.1
       iconv-lite: 0.7.3
       on-finished: 2.4.2
@@ -4886,13 +5057,26 @@ snapshots:
 
   chai@6.3.0: {}
 
+  chalk@4.1.2:
+    dependencies:
+      ansi-styles: 4.3.0
+      supports-color: 7.2.0
+
   chownr@3.0.0: {}
 
   ci-info@4.5.0: {}
 
   cmd-shim@8.0.0: {}
 
+  color-convert@2.0.1:
+    dependencies:
+      color-name: 1.1.4
+
+  color-name@1.1.4: {}
+
   commander@12.1.0: {}
+
+  commander@15.1.0: {}
 
   common-ancestor-path@2.0.0: {}
 
@@ -4925,9 +5109,11 @@ snapshots:
 
   data-uri-to-buffer@4.0.1: {}
 
-  debug@4.4.3:
+  debug@4.4.3(supports-color@7.2.0):
     dependencies:
       ms: 2.1.3
+    optionalDependencies:
+      supports-color: 7.2.0
 
   default-browser-id@5.0.1: {}
 
@@ -4939,6 +5125,27 @@ snapshots:
   define-lazy-prop@3.0.0: {}
 
   depd@2.0.0: {}
+
+  dependency-cruiser@18.9.1:
+    dependencies:
+      acorn: 8.19.0
+      acorn-jsx: 5.3.2(acorn@8.19.0)
+      acorn-jsx-walk: 2.0.0
+      acorn-loose: 8.5.2
+      acorn-walk: 8.3.5
+      commander: 15.1.0
+      enhanced-resolve: 5.27.2
+      ignore: 7.0.17
+      interpret: 3.1.1
+      is-installed-globally: 1.0.1
+      json5: 2.2.3
+      picomatch: 4.0.7
+      prompts: 2.4.2
+      rechoir: 0.8.0
+      safe-regex: 2.1.1
+      semver: 7.8.6
+      tsconfig-paths-webpack-plugin: 4.2.0
+      watskeburt: 6.0.0
 
   detect-libc@1.0.3: {}
 
@@ -4992,10 +5199,10 @@ snapshots:
 
   encodeurl@2.0.3: {}
 
-  engine.io-client@6.6.9:
+  engine.io-client@6.6.9(supports-color@7.2.0):
     dependencies:
       '@socket.io/component-emitter': 3.1.2
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.2.0)
       engine.io-parser: 5.2.3
       ws: 8.23.2
       xmlhttprequest-ssl: 2.1.3
@@ -5005,6 +5212,11 @@ snapshots:
       - utf-8-validate
 
   engine.io-parser@5.2.3: {}
+
+  enhanced-resolve@5.27.2:
+    dependencies:
+      graceful-fs: 4.2.12
+      tapable: 2.3.6
 
   entities@4.5.0: {}
 
@@ -5042,28 +5254,28 @@ snapshots:
 
   exponential-backoff@3.1.3: {}
 
-  express-rate-limit@8.7.6(express@5.3.0):
+  express-rate-limit@8.7.6(express@5.3.0(supports-color@7.2.0))(supports-color@7.2.0):
     dependencies:
-      debug: 4.4.3
-      express: 5.3.0
+      debug: 4.4.3(supports-color@7.2.0)
+      express: 5.3.0(supports-color@7.2.0)
       ip-address: 10.7.7
     transitivePeerDependencies:
       - supports-color
 
-  express@5.3.0:
+  express@5.3.0(supports-color@7.2.0):
     dependencies:
       accepts: 2.0.0
-      body-parser: 2.4.0
+      body-parser: 2.4.0(supports-color@7.2.0)
       content-disposition: 2.0.1
       content-type: 2.1.0
       cookie: 0.7.2
       cookie-signature: 1.2.2
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.2.0)
       depd: 2.0.0
       encodeurl: 2.0.3
       escape-html: 1.0.3
       etag: 1.8.1
-      finalhandler: 2.1.1
+      finalhandler: 2.1.1(supports-color@7.2.0)
       fresh: 2.0.0
       http-errors: 2.0.1
       merge-descriptors: 2.0.0
@@ -5074,9 +5286,9 @@ snapshots:
       proxy-addr: 2.0.8
       qs: 6.17.2
       range-parser: 1.3.0
-      router: 2.3.0
-      send: 1.2.1
-      serve-static: 2.2.1
+      router: 2.3.0(supports-color@7.2.0)
+      send: 1.2.1(supports-color@7.2.0)
+      serve-static: 2.2.1(supports-color@7.2.0)
       statuses: 2.0.2
       type-is: 2.1.0
       vary: 1.1.2
@@ -5122,9 +5334,9 @@ snapshots:
     dependencies:
       to-regex-range: 5.0.1
 
-  finalhandler@2.1.1:
+  finalhandler@2.1.1(supports-color@7.2.0):
     dependencies:
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.2.0)
       encodeurl: 2.0.3
       escape-html: 1.0.3
       on-finished: 2.4.2
@@ -5152,17 +5364,17 @@ snapshots:
 
   fuzzysort@3.1.0: {}
 
-  gaxios@7.3.1:
+  gaxios@7.3.1(supports-color@7.2.0):
     dependencies:
       extend: 3.0.2
-      https-proxy-agent: 7.0.6
+      https-proxy-agent: 7.0.6(supports-color@7.2.0)
       node-fetch: 3.3.2
     transitivePeerDependencies:
       - supports-color
 
-  gcp-metadata@8.1.2:
+  gcp-metadata@8.1.2(supports-color@7.2.0):
     dependencies:
-      gaxios: 7.3.1
+      gaxios: 7.3.1(supports-color@7.2.0)
       google-logging-utils: 1.1.3
       json-bigint: 1.0.0
     transitivePeerDependencies:
@@ -5188,7 +5400,7 @@ snapshots:
       dunder-proto: 1.0.1
       es-object-atoms: 1.1.2
 
-  gitlab-ai-provider@6.25.1(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@ai-sdk/provider@3.0.19)(@aws-sdk/credential-provider-node@3.972.102)(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(ws@8.21.0):
+  gitlab-ai-provider@6.25.1(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@ai-sdk/provider@3.0.19)(@aws-sdk/credential-provider-node@3.972.102)(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(supports-color@7.2.0)(ws@8.21.0):
     dependencies:
       '@ai-sdk/provider': 3.0.19
       '@ai-sdk/provider-utils': 5.0.91(zod@4.6.7)
@@ -5198,7 +5410,7 @@ snapshots:
       isomorphic-ws: 5.0.0(ws@8.21.0)
       openai: 6.49.0(@aws-sdk/credential-provider-node@3.972.102)(@smithy/signature-v4@5.7.6)(ws@8.21.0)(zod@3.25.76)
       proper-lockfile: 4.1.2
-      socket.io-client: 4.8.4
+      socket.io-client: 4.8.4(supports-color@7.2.0)
       vscode-jsonrpc: 8.2.1
       zod: 3.25.76
     transitivePeerDependencies:
@@ -5212,7 +5424,7 @@ snapshots:
       - utf-8-validate
       - ws
 
-  gitlab-ai-provider@6.25.1(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@ai-sdk/provider@3.0.19)(@aws-sdk/credential-provider-node@3.972.102)(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(ws@8.23.2):
+  gitlab-ai-provider@6.25.1(@ai-sdk/provider-utils@5.0.91(zod@4.6.7))(@ai-sdk/provider@3.0.19)(@aws-sdk/credential-provider-node@3.972.102)(@smithy/signature-v4@5.7.6)(graphql@16.15.0)(supports-color@7.2.0)(ws@8.23.2):
     dependencies:
       '@ai-sdk/provider': 3.0.19
       '@ai-sdk/provider-utils': 5.0.91(zod@4.6.7)
@@ -5222,7 +5434,7 @@ snapshots:
       isomorphic-ws: 5.0.0(ws@8.23.2)
       openai: 6.49.0(@aws-sdk/credential-provider-node@3.972.102)(@smithy/signature-v4@5.7.6)(ws@8.23.2)(zod@3.25.76)
       proper-lockfile: 4.1.2
-      socket.io-client: 4.8.4
+      socket.io-client: 4.8.4(supports-color@7.2.0)
       vscode-jsonrpc: 8.2.1
       zod: 3.25.76
     transitivePeerDependencies:
@@ -5242,12 +5454,16 @@ snapshots:
       minipass: 7.1.3
       path-scurry: 2.0.2
 
-  google-auth-library@10.9.1:
+  global-directory@4.0.1:
+    dependencies:
+      ini: 4.1.1
+
+  google-auth-library@10.9.1(supports-color@7.2.0):
     dependencies:
       base64-js: 1.5.1
       ecdsa-sig-formatter: 1.0.11
-      gaxios: 7.3.1
-      gcp-metadata: 8.1.2
+      gaxios: 7.3.1(supports-color@7.2.0)
+      gcp-metadata: 8.1.2(supports-color@7.2.0)
       google-logging-utils: 1.1.3
       jws: 4.0.1
     transitivePeerDependencies:
@@ -5275,6 +5491,8 @@ snapshots:
       kind-of: 6.0.3
       section-matter: 1.0.0
       strip-bom-string: 1.0.0
+
+  has-flag@4.0.0: {}
 
   has-symbols@1.1.0: {}
 
@@ -5305,17 +5523,17 @@ snapshots:
       statuses: 2.0.2
       toidentifier: 1.0.1
 
-  http-proxy-agent@7.0.2:
+  http-proxy-agent@7.0.2(supports-color@7.2.0):
     dependencies:
       agent-base: 7.1.4
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.2.0)
     transitivePeerDependencies:
       - supports-color
 
-  https-proxy-agent@7.0.6:
+  https-proxy-agent@7.0.6(supports-color@7.2.0):
     dependencies:
       agent-base: 7.1.4
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.2.0)
     transitivePeerDependencies:
       - supports-color
 
@@ -5327,15 +5545,25 @@ snapshots:
     dependencies:
       minimatch: 10.2.5
 
+  ignore@7.0.17: {}
+
   immer@11.1.4: {}
 
   inherits@2.0.4: {}
 
+  ini@4.1.1: {}
+
   ini@6.0.0: {}
+
+  interpret@3.1.1: {}
 
   ip-address@10.7.7: {}
 
   ipaddr.js@1.9.1: {}
+
+  is-core-module@2.19.0:
+    dependencies:
+      hasown: 2.0.4
 
   is-docker@3.0.0: {}
 
@@ -5353,7 +5581,14 @@ snapshots:
     dependencies:
       is-docker: 3.0.0
 
+  is-installed-globally@1.0.1:
+    dependencies:
+      global-directory: 4.0.1
+      is-path-inside: 4.0.0
+
   is-number@7.0.0: {}
+
+  is-path-inside@4.0.0: {}
 
   is-promise@4.0.0: {}
 
@@ -5401,6 +5636,8 @@ snapshots:
 
   json-stringify-nice@1.1.4: {}
 
+  json5@2.2.3: {}
+
   jsonc-parser@3.3.1: {}
 
   jsonparse@1.3.1: {}
@@ -5421,6 +5658,8 @@ snapshots:
       safe-buffer: 5.2.1
 
   kind-of@6.0.3: {}
+
+  kleur@3.0.3: {}
 
   lightningcss-android-arm64@1.33.0:
     optional: true
@@ -5477,10 +5716,10 @@ snapshots:
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  make-fetch-happen@15.0.6:
+  make-fetch-happen@15.0.6(supports-color@7.2.0):
     dependencies:
       '@gar/promise-retry': 1.0.3
-      '@npmcli/agent': 4.0.2
+      '@npmcli/agent': 4.0.2(supports-color@7.2.0)
       '@npmcli/redact': 4.0.0
       cacache: 20.0.4
       http-cache-semantics: 4.3.0
@@ -5514,6 +5753,8 @@ snapshots:
   minimatch@10.2.5:
     dependencies:
       brace-expansion: 5.1.4
+
+  minimist@1.2.8: {}
 
   minipass-collect@2.0.1:
     dependencies:
@@ -5626,11 +5867,11 @@ snapshots:
       npm-package-arg: 13.0.2
       semver: 7.8.6
 
-  npm-registry-fetch@19.1.1:
+  npm-registry-fetch@19.1.1(supports-color@7.2.0):
     dependencies:
       '@npmcli/redact': 4.0.0
       jsonparse: 1.3.1
-      make-fetch-happen: 15.0.6
+      make-fetch-happen: 15.0.6(supports-color@7.2.0)
       minipass: 7.1.3
       minipass-fetch: 5.0.2
       minizlib: 3.1.0
@@ -5702,7 +5943,7 @@ snapshots:
 
   p-map@7.1.2: {}
 
-  pacote@21.5.1:
+  pacote@21.5.1(supports-color@7.2.0):
     dependencies:
       '@gar/promise-retry': 1.0.3
       '@npmcli/git': 7.0.2
@@ -5716,9 +5957,9 @@ snapshots:
       npm-package-arg: 13.0.2
       npm-packlist: 10.0.4
       npm-pick-manifest: 11.0.3
-      npm-registry-fetch: 19.1.1
+      npm-registry-fetch: 19.1.1(supports-color@7.2.0)
       proc-log: 6.1.0
-      sigstore: 4.1.1
+      sigstore: 4.1.1(supports-color@7.2.0)
       ssri: 13.0.1
       tar: 7.5.24
     transitivePeerDependencies:
@@ -5733,6 +5974,8 @@ snapshots:
   parseurl@1.3.3: {}
 
   path-key@3.1.1: {}
+
+  path-parse@1.0.7: {}
 
   path-scurry@2.0.2:
     dependencies:
@@ -5791,6 +6034,11 @@ snapshots:
 
   promise-call-limit@3.0.2: {}
 
+  prompts@2.4.2:
+    dependencies:
+      kleur: 3.0.3
+      sisteransi: 1.0.5
+
   proper-lockfile@4.1.2:
     dependencies:
       graceful-fs: 4.2.12
@@ -5828,6 +6076,10 @@ snapshots:
 
   real-require@1.0.0: {}
 
+  rechoir@0.8.0:
+    dependencies:
+      resolve: 1.22.14
+
   redis@6.4.0(@opentelemetry/api@1.10.0):
     dependencies:
       '@redis/bloom': 6.4.0(@redis/client@6.4.0(@opentelemetry/api@1.10.0))
@@ -5839,7 +6091,16 @@ snapshots:
       - '@node-rs/xxhash'
       - '@opentelemetry/api'
 
+  regexp-tree@0.1.27: {}
+
   require-from-string@2.0.2: {}
+
+  resolve@1.22.14:
+    dependencies:
+      es-errors: 1.3.0
+      is-core-module: 2.19.0
+      path-parse: 1.0.7
+      supports-preserve-symlinks-flag: 1.0.0
 
   retry@0.12.0: {}
 
@@ -5865,9 +6126,9 @@ snapshots:
       '@rolldown/binding-win32-arm64-msvc': 1.4.0
       '@rolldown/binding-win32-x64-msvc': 1.4.0
 
-  router@2.3.0:
+  router@2.3.0(supports-color@7.2.0):
     dependencies:
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.2.0)
       depd: 2.0.0
       is-promise: 4.0.0
       parseurl: 1.3.3
@@ -5878,6 +6139,10 @@ snapshots:
   run-applescript@7.1.0: {}
 
   safe-buffer@5.2.1: {}
+
+  safe-regex@2.1.1:
+    dependencies:
+      regexp-tree: 0.1.27
 
   safe-stable-stringify@2.5.0: {}
 
@@ -5890,9 +6155,9 @@ snapshots:
 
   semver@7.8.6: {}
 
-  send@1.2.1:
+  send@1.2.1(supports-color@7.2.0):
     dependencies:
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.2.0)
       encodeurl: 2.0.3
       escape-html: 1.0.3
       etag: 1.8.1
@@ -5906,12 +6171,12 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  serve-static@2.2.1:
+  serve-static@2.2.1(supports-color@7.2.0):
     dependencies:
       encodeurl: 2.0.3
       escape-html: 1.0.3
       parseurl: 1.3.3
-      send: 1.2.1
+      send: 1.2.1(supports-color@7.2.0)
     transitivePeerDependencies:
       - supports-color
 
@@ -5955,41 +6220,43 @@ snapshots:
 
   signal-exit@4.1.0: {}
 
-  sigstore@4.1.1:
+  sigstore@4.1.1(supports-color@7.2.0):
     dependencies:
       '@sigstore/bundle': 4.0.0
       '@sigstore/core': 3.2.1
       '@sigstore/protobuf-specs': 0.5.2
-      '@sigstore/sign': 4.1.1
-      '@sigstore/tuf': 4.0.2
+      '@sigstore/sign': 4.1.1(supports-color@7.2.0)
+      '@sigstore/tuf': 4.0.2(supports-color@7.2.0)
       '@sigstore/verify': 3.1.1
     transitivePeerDependencies:
       - supports-color
 
+  sisteransi@1.0.5: {}
+
   smart-buffer@4.2.0: {}
 
-  socket.io-client@4.8.4:
+  socket.io-client@4.8.4(supports-color@7.2.0):
     dependencies:
       '@socket.io/component-emitter': 3.1.2
-      debug: 4.4.3
-      engine.io-client: 6.6.9
-      socket.io-parser: 4.2.7
+      debug: 4.4.3(supports-color@7.2.0)
+      engine.io-client: 6.6.9(supports-color@7.2.0)
+      socket.io-parser: 4.2.7(supports-color@7.2.0)
     transitivePeerDependencies:
       - bufferutil
       - supports-color
       - utf-8-validate
 
-  socket.io-parser@4.2.7:
+  socket.io-parser@4.2.7(supports-color@7.2.0):
     dependencies:
       '@socket.io/component-emitter': 3.1.2
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.2.0)
     transitivePeerDependencies:
       - supports-color
 
-  socks-proxy-agent@8.0.5:
+  socks-proxy-agent@8.0.5(supports-color@7.2.0):
     dependencies:
       agent-base: 7.1.4
-      debug: 4.4.3
+      debug: 4.4.3(supports-color@7.2.0)
       socks: 2.8.11
     transitivePeerDependencies:
       - supports-color
@@ -6043,6 +6310,16 @@ snapshots:
 
   strip-bom-string@1.0.0: {}
 
+  strip-bom@3.0.0: {}
+
+  supports-color@7.2.0:
+    dependencies:
+      has-flag: 4.0.0
+
+  supports-preserve-symlinks-flag@1.0.0: {}
+
+  tapable@2.3.6: {}
+
   tar@7.5.24:
     dependencies:
       '@isaacs/fs-minipass': 4.0.1
@@ -6076,6 +6353,19 @@ snapshots:
 
   ts-algebra@2.0.0: {}
 
+  tsconfig-paths-webpack-plugin@4.2.0:
+    dependencies:
+      chalk: 4.1.2
+      enhanced-resolve: 5.27.2
+      tapable: 2.3.6
+      tsconfig-paths: 4.2.0
+
+  tsconfig-paths@4.2.0:
+    dependencies:
+      json5: 2.2.3
+      minimist: 1.2.8
+      strip-bom: 3.0.0
+
   tslib@2.9.1: {}
 
   tsrs@7.1.0-rc.3:
@@ -6089,11 +6379,11 @@ snapshots:
       '@tsrs/win32-arm64': 7.1.0-rc.3
       '@tsrs/win32-x64': 7.1.0-rc.3
 
-  tuf-js@4.1.0:
+  tuf-js@4.1.0(supports-color@7.2.0):
     dependencies:
       '@tufjs/models': 4.1.0
-      debug: 4.4.3
-      make-fetch-happen: 15.0.6
+      debug: 4.4.3(supports-color@7.2.0)
+      make-fetch-happen: 15.0.6(supports-color@7.2.0)
     transitivePeerDependencies:
       - supports-color
 
@@ -6156,6 +6446,8 @@ snapshots:
   vscode-jsonrpc@8.2.1: {}
 
   walk-up-path@4.0.0: {}
+
+  watskeburt@6.0.0: {}
 
   web-streams-polyfill@3.3.3: {}
 

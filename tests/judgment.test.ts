@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { z } from "zod";
 import { caseOf, judgeCase, judgeCaseUnderBudget, judgePrompt, judgmentCostUSD, parseVerdict, requiredCheckScore, verdictSchema } from "../src/judgment.ts";
 import type { Judgment, ModelReport, Outcome, Rubric, SessionReport } from "../src/models.ts";
-import type { ModelCaller } from "../src/opencode/host.ts";
+import type { ModelCaller } from "../src/model-calls.ts";
 import { trackBudget } from "../src/orchestration.ts";
 import type { Budget } from "../src/orchestration.ts";
 
@@ -73,12 +73,12 @@ describe("parseVerdict", () => {
 
   test("accepts a JSON verdict that answers exactly the rubric's checks", () => {
     const parsed = parseVerdict(rubric, JSON.stringify({ checks: { good: answer, short: { passed: false, reason: "r" } } }));
-    expect(parsed.success && parsed.data.checks.good?.passed).toBe(true);
+    expect(parsed.kind === "ok" && parsed.data.checks.good?.passed).toBe(true);
   });
 
   test("accepts a verdict in one markdown code fence", () => {
     const parsed = parseVerdict(rubric, "```json\n" + JSON.stringify({ checks: { good: answer, short: answer } }) + "\n```");
-    expect(parsed.success).toBe(true);
+    expect(parsed.kind).toBe("ok");
   });
 
   test("refuses a missing or unknown check and malformed JSON without throwing", () => {
@@ -87,7 +87,7 @@ describe("parseVerdict", () => {
       JSON.stringify({ checks: { good: answer, short: answer, extra: answer } }),
       '{"checks": {"good": {"passed": true "reason": "r"}}}',
     ]) {
-      expect(parseVerdict(rubric, reply).success).toBe(false);
+      expect(parseVerdict(rubric, reply).kind).not.toBe("ok");
     }
   });
 });

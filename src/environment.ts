@@ -1,13 +1,15 @@
 /**
  * The environment every task session shares, and running one session in it on the host side: a fresh directory tree
  * per session, the harness's session in it, and a plain-file capture afterwards. The host never runs git or any other
- * program in a directory a session has written to.
+ * program in a directory a session has written to. It also holds the harness-neutral contract each harness implements:
+ * `HarnessAdapter`, `RunModels` and `RunnerSetup`.
  */
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { SandboxEnvironment, SeedTurn, SessionReport, StandIn, StopCondition } from "./models.ts";
+import type { ModelCaller } from "./model-calls.ts";
+import type { Model, SandboxEnvironment, SeedTurn, SessionReport, StandIn, StopCondition } from "./models.ts";
 
 export type SessionJob = {
   /** Earlier turns the session continues, imported before `prompt`. */
@@ -45,6 +47,30 @@ export type SessionRunner = AsyncDisposable & {
   run<T>(job: SessionJob, capture: (workspace: string, report: SessionReport) => Promise<T>): Promise<SessionOutcome<T>>;
   /** Whether `value` holds a credential the sessions sign in with, which must reach neither the judge nor the run's files. */
   containsCredential(value: unknown): boolean;
+};
+
+/** Where a run's session runner lives. */
+export type RunnerSetup = {
+  maxStepsPerSession: number;
+  entrypoint: string;
+  repository: string;
+  runs: string;
+  sessionsRoot: string;
+  /** Owns the runner, which is disposed with it. */
+  resources: AsyncDisposableStack;
+};
+
+/** The run's judge and optimizer calls, and how to open its sessions' runner once the run's directories exist. */
+export type RunModels = { model: ModelCaller; openSessionRunner(setup: RunnerSetup): Promise<SessionRunner> };
+
+/** What a run needs from the harness its task sessions run in. Each harness module builds its own. */
+export type HarnessAdapter = {
+  /** How many sessions run at once unless the run says otherwise. */
+  defaultConcurrency: number;
+  /** Whether sessions can continue a task's seeded conversation. */
+  supportsSeed: boolean;
+  /** Opens the judge and optimizer `model` on `resources`, and how to open the sessions' runner. */
+  open(model: Model, resources: AsyncDisposableStack): Promise<RunModels>;
 };
 
 /** Where a runner's sessions live: `sessionsRoot` holds one fresh subdirectory per session; `node` runs stand-ins. */

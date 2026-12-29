@@ -147,16 +147,10 @@ function addSkillCommands(program: Command, handlers: CliHandlers, paths: Paths)
     });
 }
 
-/** Effects that start the user's OpenCode. */
-async function hostEffects() {
-  const host = await import("./opencode/host.ts");
-  return { host, effects: host.userHostEffects(process.env, await host.userConfigFile(process.env, homedir())) };
-}
-
 /** Opens the user's OpenCode for calls to `model`, reading its config only when called. */
 async function openUserModelCaller(model: Model) {
-  const { host, effects } = await hostEffects();
-  return host.openModelCaller(model, effects);
+  const { userModelCaller } = await import("./harness.ts");
+  return userModelCaller(process.env, homedir())(model);
 }
 
 /**
@@ -164,22 +158,18 @@ async function openUserModelCaller(model: Model) {
  * overrides out of the environment first, so no program started afterwards, agy included, inherits them.
  */
 async function runAccessOpener() {
-  const credentials = await import("./credentials.ts");
+  const [credentials, { userRunAccess }] = await Promise.all([import("./credentials.ts"), import("./harness.ts")]);
   const overrides = credentials.takeCredentialOverrides(process.env);
   const resolveCredential = credentials.credentialResolver(overrides, credentials.hostCredentialSources(process.env, process.platform, homedir()));
-  const { host, effects } = await hostEffects();
-  return {
-    openRunAccess: (model: Model, sessionModel: Model) => host.openRunAccess(model, sessionModel, { ...effects, resolveCredential, executable: host.claudeCodeExecutable }),
-    openModelCaller: (model: Model) => host.openModelCaller(model, effects),
-  };
+  return userRunAccess(process.env, homedir(), resolveCredential);
 }
 
 if (import.meta.main) {
   const configOptions = (cwd: string) => ({ file: program.opts<{ config?: string }>().config, cwd, home: homedir(), env: process.env });
   const program = createProgram({
     async run({ repo, out, ...options }) {
-      const [{ run }, { hostGit, repositoryRoot }, { linePrinter }, { loadConfig, resolveRunsDir }] = await Promise.all([
-        import("./run.ts"), import("./fixture.ts"), import("./print.ts"), import("./config.ts"),
+      const [{ run, processRunEffects }, { hostGit, repositoryRoot }, { linePrinter }, { loadConfig, resolveRunsDir }, { hostSessionEffects }] = await Promise.all([
+        import("./run.ts"), import("./fixture.ts"), import("./print.ts"), import("./config.ts"), import("./harness.ts"),
       ]);
       // Taken before the repository lookup, so no git command inherits the credentials.
       const openRunAccess = await runAccessOpener();
@@ -189,7 +179,8 @@ if (import.meta.main) {
       const git = hostGit(repository, process.env);
       const runsDir = await resolveRunsDir(config, cwd, out, async () => repository);
       const stdout = linePrinter(process.stdout);
-      await run({ ...options, definition: resolve(cwd, options.definition), repository, git, runsDir }, openRunAccess, import.meta.filename, stdout.print);
+      const effects = processRunEffects(await hostSessionEffects(process.env, homedir()));
+      await run({ ...options, definition: resolve(cwd, options.definition), repository, git, runsDir }, openRunAccess, import.meta.filename, stdout.print, effects);
       await stdout.flushed();
     },
     async calibrate(selection) {
@@ -203,8 +194,8 @@ if (import.meta.main) {
       }
     },
     async sessionRunner(requestPath) {
-      const { runSessionFile } = await import("./opencode/runner.ts");
-      await runSessionFile(requestPath);
+      const { runSessionRequest } = await import("./harness.ts");
+      await runSessionRequest(requestPath, process.env);
     },
     async api(options) {
       const [{ api }, { repositoryRoot }, { linePrinter }, { pino }] = await Promise.all([

@@ -7,8 +7,9 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { AskedQuestion, Case, InvalidReply, Judgment, ModelReport, Outcome, OutcomeSpec, Rubric, Submission } from "./models.ts";
-import { jsonReplyInstruction, unfence } from "./opencode/host.ts";
-import type { ModelCaller } from "./opencode/host.ts";
+import { safeParseJson } from "./json.ts";
+import { jsonReplyInstruction, unfence } from "./model-calls.ts";
+import type { ModelCaller } from "./model-calls.ts";
 import { notStarted } from "./orchestration.ts";
 import type { Budget } from "./orchestration.ts";
 
@@ -64,26 +65,12 @@ export function verdictSchema(rubric: Rubric) {
   return z.strictObject({ checks: z.strictObject(Object.fromEntries(rubric.checks.map((check) => [check.id, CheckAnswer]))) });
 }
 
-/** A JSON string decoded into its value; malformed JSON is a validation issue, not a thrown `SyntaxError`. */
-const JsonString = z.codec(z.string(), z.unknown(), {
-  decode: (text, context) => {
-    try {
-      const parsed: unknown = JSON.parse(text);
-      return parsed;
-    } catch (error) {
-      context.issues.push({ code: "invalid_format", format: "json", input: text, message: message(error) });
-      return z.NEVER;
-    }
-  },
-  encode: (value) => JSON.stringify(value),
-});
-
 /**
  * Parses the judge's reply. Fails unless it is one JSON object, optionally in one markdown code fence, that answers
  * exactly the rubric's checks.
  */
 export function parseVerdict(rubric: Rubric, reply: string) {
-  return JsonString.pipe(verdictSchema(rubric)).safeDecode(unfence(reply));
+  return safeParseJson(unfence(reply), verdictSchema(rubric));
 }
 
 /** Whether a scored judgment passes: every required check of the rubric passed. Other checks are only reported. */
@@ -133,7 +120,10 @@ function verdictOf(rubric: Rubric, blindId: string, reply: JudgeReply): Extract<
     return { error: reply.reason, report: reply.report };
   }
   const verdict = parseVerdict(rubric, reply.report.response);
-  if (!verdict.success) {
+  if (verdict.kind === "json") {
+    return { error: `the reply is not valid JSON: ${verdict.error.message}`, report: reply.report };
+  }
+  if (verdict.kind === "schema") {
     return { error: z.prettifyError(verdict.error), report: reply.report };
   }
   return { kind: "scored", blindId, checks: verdict.data.checks, report: reply.report };

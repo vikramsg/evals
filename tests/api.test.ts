@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { api } from "../src/api.ts";
 import type { ApiContext } from "../src/api.ts";
 import { RunRecord } from "../src/models.ts";
-import type { ModelCaller } from "../src/opencode/host.ts";
+import type { ModelCaller } from "../src/model-calls.ts";
 
 const id = "2026-12-26T120000Z";
 const task = {

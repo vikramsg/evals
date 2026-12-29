@@ -5,21 +5,20 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { captureFiles, runSession } from "../environment.ts";
-import type { SessionJob, SessionRunner } from "../environment.ts";
-import type { HarnessAdapter } from "../harness.ts";
+import type { HarnessAdapter, SessionJob, SessionRunner } from "../environment.ts";
+import { parseJson } from "../json.ts";
 import { SessionReport } from "../models.ts";
-import type { OpenCodeHarness, PermissionRule, SandboxEnvironment } from "../models.ts";
+import type { Model, OpenCodeHarness, PermissionRule, SandboxEnvironment } from "../models.ts";
 import { sessionPolicy } from "../sandbox.ts";
-import type { Runtime, Sandbox } from "../sandbox.ts";
-import type { SessionLaunchRequest, SessionRequest } from "./schema.ts";
+import type { openSandbox, Runtime, Sandbox, sessionRuntime } from "../sandbox.ts";
+import type { RunModelAccess, SessionLaunch } from "./host.ts";
+import type { SessionRequest } from "./schema.ts";
 
-/** How a sandboxed session signs in and which hosts it reaches. */
-export type SessionLaunch = {
-  allowedHosts: ReadonlyArray<string>;
-  extraReadPaths: ReadonlyArray<string>;
-  containsCredential(value: unknown): boolean;
-  request(agent: string, maxSteps: number): SessionLaunchRequest;
-};
+/** Opens the host OpenCode for a run's judge and optimizer calls to `model` and its sessions' sign-in on `sessionModel`. */
+export type OpenRunAccess = (model: Model, sessionModel: Model) => Promise<RunModelAccess>;
+
+/** The host effects OpenCode sessions use: the sandbox runtime and the runner's runtime paths. */
+export type OpenCodeEffects = { openSandbox: typeof openSandbox; sessionRuntime: typeof sessionRuntime };
 
 export type OpenCodeSessions = {
   launch: SessionLaunch;
@@ -74,7 +73,7 @@ async function readSessionReport(state: string): Promise<SessionReport> {
   if (reportText === undefined || reportText === null) {
     throw new Error("the session wrote no report");
   }
-  return SessionReport.parse(JSON.parse(reportText));
+  return parseJson(reportText, SessionReport);
 }
 
 /** Runs each session as the OpenCode agent inside the sandbox. Disposing it closes the sandbox. */
@@ -91,16 +90,16 @@ export function openCodeSessionRunner(sessions: OpenCodeSessions): SessionRunner
 }
 
 /** The OpenCode harness: one OpenCode host serves judge calls and the session model's sign-in; sessions run in the sandbox. */
-export function openCodeHarness(harness: OpenCodeHarness): HarnessAdapter {
+export function openCodeHarness(harness: OpenCodeHarness, openRunAccess: OpenRunAccess, effects: OpenCodeEffects): HarnessAdapter {
   return {
     // `claude-agent` sessions share one Claude subscription and its rate limits.
     defaultConcurrency: harness.model.providerID === "claude-agent" ? 2 : 3,
     supportsSeed: true,
-    async open(model, access, resources) {
-      const opened = resources.use(await access.openRunAccess(model, harness.model));
+    async open(model, resources) {
+      const opened = resources.use(await openRunAccess(model, harness.model));
       return {
         model: opened.model,
-        async openSessionRunner({ maxStepsPerSession, entrypoint, repository, runs, sessionsRoot, resources: owner, effects }) {
+        async openSessionRunner({ maxStepsPerSession, entrypoint, repository, runs, sessionsRoot, resources: owner }) {
           const runtime = await effects.sessionRuntime(entrypoint, repository, runs);
           // Disposing the runner closes the sandbox.
           const sandbox = await effects.openSandbox(opened.session.allowedHosts);

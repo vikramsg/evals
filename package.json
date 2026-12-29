@@ -45,7 +45,9 @@
     "build": "tsc -p tsconfig.build.json",
     "prepack": "pnpm build",
     "evals": "node src/cli.ts",
-    "lint": "oxlint .",
+    "lint": "pnpm run --sequential /^lint:/",
+    "lint:code": "oxlint .",
+    "lint:modules": "depcruise src --config dependency-cruiser.config.ts",
     "typecheck": "tsrs --noEmit",
     "test": "vitest run --project unit",
     "test:real": "vitest run --project real"
@@ -63,6 +65,7 @@
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.3.0",
     "@types/node": "26.6.12",
+    "dependency-cruiser": "18.9.1",
     "oxlint": "1.97.0",
     "tsrs": "7.1.0-rc.3",
     "typescript": "5.9.3",
