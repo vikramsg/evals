@@ -1,0 +1,30 @@
+id: no-nested-functions
+language: TypeScript
+severity: error
+message: Define this helper at module level and pass in what it uses.
+note: A callback passed straight to a call, an object property or method, or a returned function stays inline.
+files:
+  - src/**/*.ts
+  - tests/**/*.ts
+ignores:
+  - tests/**/*.test.ts
+rule:
+  any:
+    - kind: function_declaration
+    - kind: generator_function_declaration
+    - kind: variable_declarator
+      has:
+        field: value
+        any:
+          - kind: arrow_function
+          - kind: function_expression
+          - kind: generator_function
+  inside:
+    stopBy: end
+    any:
+      - kind: function_declaration
+      - kind: generator_function_declaration
+      - kind: function_expression
+      - kind: generator_function
+      - kind: arrow_function
+      - kind: method_definition

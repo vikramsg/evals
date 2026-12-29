@@ -50,17 +50,19 @@ async function launchSession(sessions: OpenCodeSessions, job: SessionJob, enviro
   const home = environment.home;
   const run = await sessions.sandbox.run(
     sessionPolicy(environment, runtime, launch.allowedHosts, [...launch.extraReadPaths, ...(job.standIns ?? []).map((standIn) => standIn.module)]),
-    [runtime.node, runtime.entrypoint, "internal", "session-runner", requestPath],
     {
-      HOME: home,
-      XDG_CONFIG_HOME: join(home, ".config"),
-      XDG_DATA_HOME: join(home, ".local", "share"),
-      XDG_STATE_HOME: join(home, ".local", "state"),
-      XDG_CACHE_HOME: join(home, ".cache"),
-      LANG: "en_US.UTF-8",
+      argv: [runtime.node, runtime.entrypoint, "internal", "session-runner", requestPath],
+      env: {
+        HOME: home,
+        XDG_CONFIG_HOME: join(home, ".config"),
+        XDG_DATA_HOME: join(home, ".local", "share"),
+        XDG_STATE_HOME: join(home, ".local", "state"),
+        XDG_CACHE_HOME: join(home, ".cache"),
+        LANG: "en_US.UTF-8",
+      },
+      pathPrefix: [...(job.bin === undefined ? [] : [join(environment.workspace, job.bin)]), ...(environment.standIns === undefined ? [] : [environment.standIns])],
     },
     AbortSignal.any([job.signal, AbortSignal.timeout(job.timeoutMs)]),
-    [...(job.bin === undefined ? [] : [join(environment.workspace, job.bin)]), ...(environment.standIns === undefined ? [] : [environment.standIns])],
   );
   if (run.exitCode !== 0) {
     throw new Error(`session runner exited with ${run.exitCode}: ${run.stderr.trim()}`);

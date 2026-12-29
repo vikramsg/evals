@@ -30,8 +30,7 @@ function run(id: string) {
   // The stand-in module sits beside the entrypoint under test, so a packaged run uses the package's own `gh`.
   const gh = { ...ghStandIn({ repository: "octo/widgets", pullRequest }), module: join(dirname(entrypoint), `gh${extname(entrypoint)}`) };
   return runTrial(
-    real.host,
-    hostGit(real.repository, process.env),
+    { runner: real.host, git: hostGit(real.repository, process.env) },
     { id, experimentId: "real", variant: "baseline", index: 0 } satisfies Trial,
     { prompt: "Open the pull request.", stopCondition: { kind: "file-created", path: pullRequest }, outcome: { kind: "files", paths: [pullRequest] }, standIns: [gh], plan, timeoutMs: 120_000 },
     AbortSignal.timeout(150_000),

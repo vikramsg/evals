@@ -18,23 +18,27 @@ export type FakeOpenCode = {
 /** Every call a fake OpenCode client received, by method. */
 export type FakeCalls = Array<[string, unknown]>;
 
+/** Records that the client received `input` on `method`. */
+function record(calls: FakeCalls, method: string, input: unknown): void {
+  calls.push([method, input]);
+}
+
 /** An in-process OpenCode client serving `fake`, recording each call. */
 export function fakeHostClient(fake: FakeOpenCode = {}) {
   const calls: FakeCalls = [];
-  const record = (method: string, input: unknown) => void calls.push([method, input]);
   let sessions = 0;
   const providers = fake.providers ?? {};
   const client: HostClient = {
-    credential: { create: async (input: unknown) => record("credential.create", input) },
+    credential: { create: async (input: unknown) => record(calls, "credential.create", input) },
     model: {
       list: async (input: unknown) => {
-        record("model.list", input);
+        record(calls, "model.list", input);
         return { data: (fake.models ?? []).map(({ providerID, id }) => ({ providerID, id })) };
       },
     },
     provider: {
       get: async (input: { providerID: string }) => {
-        record("provider.get", input);
+        record(calls, "provider.get", input);
         return { data: { id: input.providerID, settings: providers[input.providerID]?.settings } };
       },
     },
@@ -43,19 +47,19 @@ export function fakeHostClient(fake: FakeOpenCode = {}) {
     },
     sessions: {
       create: async (input: unknown) => {
-        record("sessions.create", input);
+        record(calls, "sessions.create", input);
         sessions += 1;
         return { id: `ses_${sessions}` };
       },
       generate: async (input: { prompt: string }, options?: { signal?: AbortSignal }) => {
-        record("sessions.generate", input);
+        record(calls, "sessions.generate", input);
         const reply = fake.generate === undefined ? { text: "" } : await fake.generate(input.prompt, options?.signal);
         return { text: reply.text, cost: reply.cost, tokens: { input: 10, output: 5, reasoning: 1, cache: { read: 0, write: 0 } } };
       },
-      interrupt: async (input: unknown) => record("sessions.interrupt", input),
-      remove: async (input: unknown) => record("sessions.remove", input),
+      interrupt: async (input: unknown) => record(calls, "sessions.interrupt", input),
+      remove: async (input: unknown) => record(calls, "sessions.remove", input),
     },
-    [Symbol.asyncDispose]: async () => record("close", undefined),
+    [Symbol.asyncDispose]: async () => record(calls, "close", undefined),
   };
   return { client, calls };
 }

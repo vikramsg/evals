@@ -11,7 +11,7 @@ import type { Outcome, SessionReport, StopCondition, Trial, TrialExecution } fro
 type CaptureSpec = Pick<TrialExecution, "outcome" | "simulationErrorPaths">;
 
 async function captureOutcome(
-  trial: Trial, task: CaptureSpec, workspace: string, session: SessionReport, containsCredential: SessionRunner["containsCredential"],
+  { trial, task }: { trial: Trial; task: CaptureSpec }, workspace: string, session: SessionReport, containsCredential: SessionRunner["containsCredential"],
 ): Promise<Outcome> {
   const credentialError: Outcome = { kind: "error", trialId: trial.id, error: "the outcome holds the session's credential", costUSD: session.costUSD };
   const simulationErrors = Object.entries(await captureFiles(workspace, task.simulationErrorPaths ?? [])).flatMap(([path, content]) => (content === null ? [] : [{ path, content }]));
@@ -25,6 +25,11 @@ async function captureOutcome(
   }
   const outcome: Outcome = { kind: "captured", trialId: trial.id, files: await captureFiles(workspace, task.outcome.paths ?? []), session };
   return containsCredential(outcome) || containsCredential(JSON.stringify(outcome)) ? credentialError : outcome;
+}
+
+/** `message`, or a note in its place when it holds the session's credential. */
+function scrubCredential(runner: SessionRunner, message: string): string {
+  return runner.containsCredential(message) ? "the session's error holds the session's credential" : message;
 }
 
 /** What a trial's sessions cost: a captured session's cost, or an error's cost, if it has one. */
@@ -42,8 +47,7 @@ export type TrialAttempt = { outcome: Outcome; retryable: boolean };
  * holds the session's credential, which must reach neither the judge nor the run's files.
  */
 export async function runTrial(
-  runner: SessionRunner,
-  git: Git,
+  { runner, git }: { runner: SessionRunner; git: Git },
   trial: Trial,
   task: Pick<TrialExecution, "prompt" | "outcome" | "seed" | "bin" | "simulationErrorPaths" | "standIns"> & {
     stopCondition: StopCondition;
@@ -65,15 +69,14 @@ export async function runTrial(
     signal,
   };
   // The harness's stderr and errors and the start of a report that is not JSON reach the message, and any can hold the credential.
-  const scrub = (message: string) => (runner.containsCredential(message) ? "the session's error holds the session's credential" : message);
   try {
     const ended = await runner.run(job, (workspace, report) =>
-      captureOutcome(trial, task, workspace, report, (value) => runner.containsCredential(value)),
+      captureOutcome({ trial, task }, workspace, report, (value) => runner.containsCredential(value)),
     );
     return ended.kind === "ok"
       ? { outcome: ended.value, retryable: false }
-      : { outcome: { kind: "error", trialId: trial.id, error: scrub(ended.error), costUSD: ended.costUSD }, retryable: true };
+      : { outcome: { kind: "error", trialId: trial.id, error: scrubCredential(runner, ended.error), costUSD: ended.costUSD }, retryable: true };
   } catch (error) {
-    return { outcome: { kind: "error", trialId: trial.id, error: scrub(error instanceof Error ? error.message : String(error)) }, retryable: false };
+    return { outcome: { kind: "error", trialId: trial.id, error: scrubCredential(runner, error instanceof Error ? error.message : String(error)) }, retryable: false };
   }
 }

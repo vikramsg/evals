@@ -2,6 +2,12 @@ import type { OpenCode } from "@opencode/sdk";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { SessionLaunchRequest } from "./schema.ts";
 
+/** Whether OpenCode in `directory` lists `model`. */
+async function modelListed(opencode: Pick<OpenCode.Interface, "model">, directory: string, model: SessionLaunchRequest["model"]): Promise<boolean> {
+  const { data } = await opencode.model.list({ location: { directory } });
+  return data.some((info) => info.providerID === model.providerID && info.id === model.id);
+}
+
 export function prepareSessionAuth(launch: SessionLaunchRequest, env: NodeJS.ProcessEnv, temporary: string): void {
   if (launch.kind === "subscription") {
     env.CLAUDE_CODE_OAUTH_TOKEN = launch.token;
@@ -27,8 +33,7 @@ export async function connectSessionAuth(
   } else {
     await opencode.credential.create({ ...launch.credential, activate: true });
   }
-  const listed = async () => (await opencode.model.list({ location: { directory } })).data.some((info) => info.providerID === model.providerID && info.id === model.id);
-  while (!(await listed())) {
+  while (!(await modelListed(opencode, directory, model))) {
     await sleep(250);
   }
 }

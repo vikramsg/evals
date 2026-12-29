@@ -78,15 +78,21 @@ function changeOf(contexts: ReadonlyArray<Context>, texts: ReadonlyArray<string>
   return edits.length === 0 ? null : { description, edits };
 }
 
+/** Halts the search as failed with `error`, unless it already failed, and throws the failure. */
+function failSearch(progress: SearchProgress, error: Error): never {
+  progress.halt ??= { kind: "failed", error };
+  throw progress.halt.kind === "failed" ? progress.halt.error : error;
+}
+
 /** The record of `texts`, made on first sight; texts that change the contexts count as the next proposal. */
-function entryFor({ evaluated, texts, contexts, maxProposals, fail, description }: {
-  evaluated: SearchProgress["evaluated"];
+function entryFor({ progress, texts, contexts, maxProposals, description }: {
+  progress: SearchProgress;
   texts: ReadonlyArray<string>;
   contexts: ReadonlyArray<Context>;
   maxProposals: number;
-  fail: (error: Error) => never;
   description: string;
 }): Evaluation {
+  const { evaluated } = progress;
   const key = JSON.stringify(texts);
   const known = evaluated.get(key);
   if (known) {
@@ -95,11 +101,40 @@ function entryFor({ evaluated, texts, contexts, maxProposals, fail, description 
   const change = changeOf(contexts, texts, description);
   const proposals = [...evaluated.values()].filter((value) => value.proposal !== null).length;
   if (change && proposals >= maxProposals) {
-    fail(new Error(`the optimizer asked to evaluate more than ${maxProposals} proposals`));
+    failSearch(progress, new Error(`the optimizer asked to evaluate more than ${maxProposals} proposals`));
   }
   const entry: Evaluation = { proposal: change ? { id: `p${proposals + 1}`, contextChange: change } : null, examples: new Map() };
   evaluated.set(key, entry);
   return entry;
+}
+
+/** What scoring a search's texts runs under: its optimization, how many examples it has, its trials and budget, and its progress. */
+type SearchScoring = {
+  optimization: ContextOptimization;
+  exampleCount: number;
+  deps: Pick<SearchDeps, "admit" | "evaluate">;
+  progress: SearchProgress;
+};
+
+/** Runs trials of `entry` on `missing` and records their feedback and cost, halting on a perfect score or ACE's cap. */
+async function scoreMissing({ optimization, exampleCount, deps, progress }: SearchScoring, entry: Evaluation, missing: ReadonlyArray<Example>): Promise<void> {
+  if (!deps.admit()) {
+    failSearch(progress, new Error("not started: the run was stopped or the budget was spent"));
+  }
+  const score = await deps.evaluate(entry.proposal, missing).catch((error: unknown) => failSearch(progress, error instanceof Error ? error : new Error(String(error))));
+  progress.cost.searchUSD += score.costUSD;
+  progress.cost.trials += missing.length;
+  if (score.kind === "incomplete") {
+    failSearch(progress, new Error(`search trials are incomplete: ${score.errors.join("; ")}`));
+  }
+  missing.forEach((example, index) => {
+    entry.examples.set(exampleKey(example), score.feedback[index] ?? failSearch(progress, new Error(`no feedback for ${exampleKey(example)}`)));
+  });
+  if (entry.examples.size === exampleCount && [...entry.examples.values()].every((feedback) => feedback.passed)) {
+    progress.halt ??= { kind: "perfect" };
+  } else if (optimization.optimizer === "ace" && progress.evaluated.size === optimization.maxProposals + 1) {
+    progress.halt ??= { kind: "capped" };
+  }
 }
 
 /**
@@ -108,36 +143,12 @@ function entryFor({ evaluated, texts, contexts, maxProposals, fail, description 
  */
 function proposalEvaluator(
   optimization: ContextOptimization,
-  contexts: ReadonlyArray<Context>,
-  exampleCount: number,
+  { contexts, exampleCount, description }: { contexts: ReadonlyArray<Context>; exampleCount: number; description: string },
   deps: Pick<SearchDeps, "admit" | "evaluate">,
   progress: SearchProgress,
-  fail: (error: Error) => never,
-  description: string,
 ): EvaluateTexts {
-  const { evaluated, cost } = progress;
-
-  /** Runs trials of `entry` on `missing` and records their feedback and cost, halting on a perfect score or ACE's cap. */
-  const scoreMissing = async (entry: Evaluation, missing: ReadonlyArray<Example>): Promise<void> => {
-    if (!deps.admit()) {
-      fail(new Error("not started: the run was stopped or the budget was spent"));
-    }
-    const score = await deps.evaluate(entry.proposal, missing).catch((error: unknown) => fail(error instanceof Error ? error : new Error(String(error))));
-    cost.searchUSD += score.costUSD;
-    cost.trials += missing.length;
-    if (score.kind === "incomplete") {
-      fail(new Error(`search trials are incomplete: ${score.errors.join("; ")}`));
-    }
-    missing.forEach((example, index) => {
-      entry.examples.set(exampleKey(example), score.feedback[index] ?? fail(new Error(`no feedback for ${exampleKey(example)}`)));
-    });
-    if (entry.examples.size === exampleCount && [...entry.examples.values()].every((feedback) => feedback.passed)) {
-      progress.halt ??= { kind: "perfect" };
-    } else if (optimization.optimizer === "ace" && evaluated.size === optimization.maxProposals + 1) {
-      progress.halt ??= { kind: "capped" };
-    }
-  };
-
+  const { evaluated } = progress;
+  const scoring: SearchScoring = { optimization, exampleCount, deps, progress };
   return async (texts, batch) => {
     if (progress.halt?.kind === "failed") {
       throw progress.halt.error;
@@ -147,11 +158,11 @@ function proposalEvaluator(
     if (missing.length > 0 && progress.halt) {
       throw new Error("not started: the search already ended");
     }
-    const entry = entryFor({ evaluated, texts, contexts, maxProposals: optimization.maxProposals, fail, description });
+    const entry = entryFor({ progress, texts, contexts, maxProposals: optimization.maxProposals, description });
     if (missing.length > 0) {
-      await scoreMissing(entry, missing);
+      await scoreMissing(scoring, entry, missing);
     }
-    return batch.map((example) => entry.examples.get(exampleKey(example)) ?? fail(new Error(`no feedback for ${exampleKey(example)}`)));
+    return batch.map((example) => entry.examples.get(exampleKey(example)) ?? failSearch(progress, new Error(`no feedback for ${exampleKey(example)}`)));
   };
 }
 
@@ -179,13 +190,13 @@ function collectScores({ evaluated, cost }: SearchProgress, rejected: Array<stri
  * One optimizer model call per question, billed at the cost it reports before its answer is checked. A call refused
  * because the search ended, a failed call and an answer that does not match the schema each end the search.
  */
-function structuredCaller(deps: Pick<SearchDeps, "model" | "admit" | "spend">, progress: SearchProgress, fail: (error: Error) => never): StructuredCaller {
+function structuredCaller(deps: Pick<SearchDeps, "model" | "admit" | "spend">, progress: SearchProgress): StructuredCaller {
   return async (prompt, schema, jsonSchema) => {
     if (progress.halt) {
       throw new Error("not started: the search already ended");
     }
     if (!deps.admit()) {
-      fail(new Error("not started: the run was stopped or the budget was spent"));
+      failSearch(progress, new Error("not started: the run was stopped or the budget was spent"));
     }
     progress.cost.optimizerCalls += 1;
     try {
@@ -198,8 +209,19 @@ function structuredCaller(deps: Pick<SearchDeps, "model" | "admit" | "spend">, p
       }
       return parseJson(text, schema);
     } catch (error) {
-      return fail(new Error(`the optimizer model call failed: ${error instanceof Error ? error.message : String(error)}`));
+      return failSearch(progress, new Error(`the optimizer model call failed: ${error instanceof Error ? error.message : String(error)}`));
     }
+  };
+}
+
+/** A validator of proposed texts that records each text it refuses in `rejected`. */
+function proposalValidator(taskPaths: SearchDeps["taskPaths"], rejected: Array<string>): (text: string) => string | undefined {
+  return (text) => {
+    const problem = proposalProblem(text, taskPaths);
+    if (problem !== undefined) {
+      rejected.push(text);
+    }
+    return problem;
   };
 }
 
@@ -211,32 +233,23 @@ export async function optimizeContext(
   deps: SearchDeps,
 ): Promise<OptimizationResult> {
   const progress: SearchProgress = { evaluated: new Map(), cost: { searchUSD: 0, optimizerUSD: 0, trials: 0, optimizerCalls: 0 } };
-  const fail = (error: Error): never => {
-    progress.halt ??= { kind: "failed", error };
-    throw progress.halt.kind === "failed" ? progress.halt.error : error;
-  };
   const examples = search.tasks.flatMap(({ id, prompt }) =>
     Array.from({ length: optimization.trialsPerProposal }, (_, slot) => ({ task: id, slot, prompt })),
   );
-  const evaluate = proposalEvaluator(optimization, contexts, examples.length, deps, progress, fail, optimization.optimizer === "ace" ? "Generated by ACE" : "Generated by GEPA");
-  const call = structuredCaller(deps, progress, fail);
+  const description = optimization.optimizer === "ace" ? "Generated by ACE" : "Generated by GEPA";
+  const evaluate = proposalEvaluator(optimization, { contexts, exampleCount: examples.length, description }, deps, progress);
+  const call = structuredCaller(deps, progress);
   const rejected: Array<string> = [];
-  const validate = (text: string) => {
-    const problem = proposalProblem(text, deps.taskPaths);
-    if (problem !== undefined) {
-      rejected.push(text);
-    }
-    return problem;
-  };
+  const validate = proposalValidator(deps.taskPaths, rejected);
   try {
     if (optimization.optimizer === "ace") {
       const [context] = contexts;
       if (contexts.length !== 1 || context?.path !== optimization.editablePaths[0]) {
         throw new Error(`ACE needs the starting content of ${optimization.editablePaths[0]}`);
       }
-      await optimizeWithAce(optimization.ace, call, examples, context, evaluate, validate, () => progress.halt !== undefined);
+      await optimizeWithAce(optimization.ace, call, examples, { context, evaluate, validate, stopped: () => progress.halt !== undefined });
     } else {
-      await optimizeWithGepa(optimization.maxProposals, call, examples.map(({ task, slot }) => ({ task, slot })), contexts, search.tasks, evaluate, validate);
+      await optimizeWithGepa(optimization.maxProposals, call, examples.map(({ task, slot }) => ({ task, slot })), { contexts, tasks: search.tasks, evaluate, validate });
     }
   } catch (error) {
     // A halted search rejects any later trial or model call; what was scored before it stands.

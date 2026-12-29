@@ -1,0 +1,18 @@
+id: no-shell-option
+language: TypeScript
+severity: error
+message: Start programs with an argument array, never through a shell.
+files:
+  - "**/*.ts"
+rule:
+  any:
+    - kind: pair
+      has:
+        field: key
+        regex: ^["']?shell["']?$
+      not:
+        has:
+          field: value
+          kind: "false"
+    - kind: shorthand_property_identifier
+      regex: ^shell$

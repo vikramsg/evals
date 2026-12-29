@@ -1,5 +1,20 @@
 import type { Writable } from "node:stream";
 
+/** A printer's stream, its first failure and its last queued write. */
+type PrinterState = { stream: Writable; failure: NodeJS.ErrnoException | undefined; written: Promise<void> };
+
+/** Queues `text` on the printer's stream, or drops it once a write has failed. */
+function queueWrite(state: PrinterState, text: string): void {
+  if (!state.failure) {
+    state.written = new Promise((resolve) => {
+      state.stream.write(text, (error) => {
+        state.failure ??= error ?? undefined;
+        resolve();
+      });
+    });
+  }
+}
+
 /**
  * Writes lines to `stream` for a reader such as `jq` or `head` on the other end of a pipe, without waiting for it.
  *
@@ -8,31 +23,20 @@ import type { Writable } from "node:stream";
  * the pipe early is not an error. A listener stays on `stream` for its lifetime.
  */
 export function linePrinter(stream: Writable): { print: (line: string) => void; write: (text: string) => void; flushed: () => Promise<void> } {
-  let failure: NodeJS.ErrnoException | undefined;
-  let written = Promise.resolve();
+  const state: PrinterState = { stream, failure: undefined, written: Promise.resolve() };
   // Node reports a failed write both to the write's callback and as an 'error' event, which ends the process when
   // nothing listens; the event can come before or after the callback.
   stream.on("error", (error) => {
-    failure ??= error;
+    state.failure ??= error;
   });
-  const write = (text: string) => {
-    if (!failure) {
-      written = new Promise((resolve) => {
-        stream.write(text, (error) => {
-          failure ??= error ?? undefined;
-          resolve();
-        });
-      });
-    }
-  };
   return {
-    print: (line) => write(`${line}\n`),
-    write,
+    print: (line) => queueWrite(state, `${line}\n`),
+    write: (text) => queueWrite(state, text),
     flushed: async () => {
       // A stream completes writes in order, so the last one settling means all have.
-      await written;
-      if (failure && failure.code !== "EPIPE") {
-        throw failure;
+      await state.written;
+      if (state.failure && state.failure.code !== "EPIPE") {
+        throw state.failure;
       }
     },
   };

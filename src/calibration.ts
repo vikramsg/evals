@@ -53,24 +53,33 @@ function answered(judgment: Extract<Judgment, { kind: "scored" }>, id: string): 
   return answer === undefined ? "was not answered" : `${answer.passed ? "passed" : "failed"}: ${answer.reason}`;
 }
 
+type CheckKind = "precision" | "recall";
+
+/** The checks of `required` that `judgment` did not pass, only those of `kind` when it is given. */
+function failedRequired(required: Rubric["checks"], judgment: Extract<Judgment, { kind: "scored" }>, kind?: CheckKind): Rubric["checks"] {
+  return required.filter((check) => (kind === undefined || check.kind === kind) && judgment.checks[check.id]?.passed !== true);
+}
+
+/** How `judgment` differs from failing only on `failing` checks: no required `failing` check failed, or a `passing` one did. */
+function onlyFailsMismatches(required: Rubric["checks"], judgment: Extract<Judgment, { kind: "scored" }>, failing: CheckKind, passing: CheckKind): Array<string> {
+  return [
+    ...(failedRequired(required, judgment, failing).length === 0 ? [`expected a required ${failing} check to fail; every one passed`] : []),
+    ...failedRequired(required, judgment, passing).map((check) => `expected required ${passing} check ${check.id} to pass; it ${answered(judgment, check.id)}`),
+  ];
+}
+
 /** Each way a scored judgment differs from `expect`; empty when it meets it. */
 function mismatchesOf(rubric: Rubric, expect: CalibrationExpectation, judgment: Extract<Judgment, { kind: "scored" }>): Array<string> {
   const required = rubric.checks.filter((check) => check.required);
-  const failed = (kind?: "precision" | "recall") =>
-    required.filter((check) => (kind === undefined || check.kind === kind) && judgment.checks[check.id]?.passed !== true);
-  const onlyFails = (failing: "precision" | "recall", passing: "precision" | "recall") => [
-    ...(failed(failing).length === 0 ? [`expected a required ${failing} check to fail; every one passed`] : []),
-    ...failed(passing).map((check) => `expected required ${passing} check ${check.id} to pass; it ${answered(judgment, check.id)}`),
-  ];
   switch (expect.kind) {
     case "pass":
-      return failed().map((check) => `expected required check ${check.id} to pass; it ${answered(judgment, check.id)}`);
+      return failedRequired(required, judgment).map((check) => `expected required check ${check.id} to pass; it ${answered(judgment, check.id)}`);
     case "fail":
-      return failed().length === 0 ? ["expected a required check to fail; every one passed"] : [];
+      return failedRequired(required, judgment).length === 0 ? ["expected a required check to fail; every one passed"] : [];
     case "fail-precision":
-      return onlyFails("precision", "recall");
+      return onlyFailsMismatches(required, judgment, "precision", "recall");
     case "fail-recall":
-      return onlyFails("recall", "precision");
+      return onlyFailsMismatches(required, judgment, "recall", "precision");
     case "checks":
       return Object.entries(expect.checks).flatMap(([id, passed]) =>
         (judgment.checks[id]?.passed === true) === passed ? [] : [`expected check ${id} to ${passed ? "pass" : "fail"}; it ${answered(judgment, id)}`],
@@ -94,6 +103,14 @@ export function evaluateExpectation(rubric: Rubric, expect: CalibrationExpectati
   }
 }
 
+/** How many of `results` have a verdict of `kind`. */
+function countVerdicts(results: ReadonlyArray<CalibrationCaseResult>, kind: CalibrationVerdict["kind"]): number {
+  return results.filter((result) => result.verdict.kind === kind).length;
+}
+
+/** How a calibration run ended: its budget, what it spent and whether it was stopped. */
+export type CalibrationSpend = { budgetUSD: number; spentUSD: number; stopped: boolean };
+
 /**
  * Counts the case results. The judge is calibrated when at least one case ran and every case matched, and the run was
  * neither stopped nor over budget.
@@ -101,16 +118,13 @@ export function evaluateExpectation(rubric: Rubric, expect: CalibrationExpectati
 export function summarizeCalibration(
   model: Model,
   results: ReadonlyArray<CalibrationCaseResult>,
-  budgetUSD: number,
-  spentUSD: number,
-  stopped: boolean,
+  { budgetUSD, spentUSD, stopped }: CalibrationSpend,
 ): CalibrationResult {
-  const count = (kind: CalibrationVerdict["kind"]) => results.filter((result) => result.verdict.kind === kind).length;
   const totals = {
     cases: results.length,
-    matched: count("matched"),
-    mismatched: count("mismatched"),
-    errors: count("error"),
+    matched: countVerdicts(results, "matched"),
+    mismatched: countVerdicts(results, "mismatched"),
+    errors: countVerdicts(results, "error"),
     spentUSD,
     stopped,
     overBudget: spentUSD > budgetUSD,
@@ -135,7 +149,7 @@ export async function loadCalibrationSuite(file: string, read: (path: string) =>
 export type CalibrationLimits = Pick<CalibrationSelection, "budgetUSD" | "concurrency"> & { signal: AbortSignal };
 
 /**
- * Judges `cases` with `judge`, the judge model `model`, at most `limits.concurrency` at a time (default 3), and
+ * Judges `cases` with `effects.judge`, the judge model `model`, at most `limits.concurrency` at a time (default 3), and
  * compares each judgment with its case's expectation. Each judgment gets 15 minutes. Logs each case's verdict to
  * `effects.progress`.
  *
@@ -148,10 +162,9 @@ export async function runCalibration(
   model: Model,
   cases: ReadonlyArray<CalibrationCase>,
   limits: CalibrationLimits,
-  judge: ModelCaller,
-  effects: { progress: DestinationStream },
+  { judge, progress }: { judge: ModelCaller; progress: DestinationStream },
 ): Promise<CalibrationResult> {
-  const log = pino({}, effects.progress);
+  const log = pino({}, progress);
   const budget = trackBudget(limits.budgetUSD, limits.signal);
   // The same limit a run gives each judgment.
   const timeoutMs = 15 * 60_000;
@@ -163,7 +176,7 @@ export async function runCalibration(
     log.info({ taskId: item.taskId, caseId: item.id, verdict, costUSD }, "case judged");
     return { taskId: item.taskId, caseId: item.id, expect: item.expect, verdict, judgment, costUSD };
   });
-  return summarizeCalibration(model, results, limits.budgetUSD, budget.spent(), limits.signal.aborted);
+  return summarizeCalibration(model, results, { budgetUSD: limits.budgetUSD, spentUSD: budget.spent(), stopped: limits.signal.aborted });
 }
 
 export type CalibrationEffects = {
@@ -185,22 +198,22 @@ function processCalibrationEffects(): CalibrationEffects {
 }
 
 /**
- * Judges the cases of `suite` that `options` selects through one model host opened for the suite's model. An unknown
+ * Judges the cases of `suite` that `options` selects through one model host, opened with `effects.openModelCaller` for
+ * the suite's model. An unknown
  * task or case fails before the host opens, and so does a `signal` that already aborted. When `signal` aborts later,
  * running judgments are cancelled and no new case starts. The host is released after every judgment ends.
  */
 export async function calibrateSuite(
   suite: CalibrationSuite,
   options: Omit<CalibrationSelection, "file">,
-  openModelCaller: (model: Model) => Promise<SingleModelAccess>,
   signal: AbortSignal,
-  effects: { progress: DestinationStream },
+  { openModelCaller, progress }: { openModelCaller: (model: Model) => Promise<SingleModelAccess>; progress: DestinationStream },
 ): Promise<CalibrationResult> {
   const cases = expandCases(suite, options);
   signal.throwIfAborted();
   await using access = await openModelCaller(suite.model);
   signal.throwIfAborted();
-  return await runCalibration(suite.model, cases, { budgetUSD: options.budgetUSD, concurrency: options.concurrency, signal }, access.call, effects);
+  return await runCalibration(suite.model, cases, { budgetUSD: options.budgetUSD, concurrency: options.concurrency, signal }, { judge: access.call, progress });
 }
 
 /**
@@ -217,7 +230,7 @@ export async function calibrate(
   const stop = new AbortController();
   using interrupts = new DisposableStack();
   interrupts.defer(effects.onInterrupt(() => stop.abort()));
-  const result = await calibrateSuite(suite, options, openModelCaller, stop.signal, effects);
+  const result = await calibrateSuite(suite, options, stop.signal, { openModelCaller, progress: effects.progress });
   print(JSON.stringify(result));
   return result;
 }

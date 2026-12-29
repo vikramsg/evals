@@ -1,0 +1,41 @@
+id: no-boolean-parameters
+language: TypeScript
+severity: error
+message: An exported function takes no boolean flag; pass a named mode or an options object, or split the function.
+files:
+  - src/**/*.ts
+utils:
+  boolean-type:
+    any:
+      - kind: predefined_type
+        regex: ^boolean$
+      - kind: union_type
+        has:
+          kind: predefined_type
+          regex: ^boolean$
+  exported-function:
+    any:
+      - kind: function_declaration
+        inside:
+          kind: export_statement
+      - any:
+          - kind: arrow_function
+          - kind: function_expression
+        inside:
+          kind: variable_declarator
+          inside:
+            kind: lexical_declaration
+            inside:
+              kind: export_statement
+rule:
+  any:
+    - kind: required_parameter
+    - kind: optional_parameter
+  has:
+    field: type
+    has:
+      matches: boolean-type
+  inside:
+    kind: formal_parameters
+    inside:
+      matches: exported-function

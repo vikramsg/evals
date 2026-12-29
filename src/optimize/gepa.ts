@@ -52,10 +52,14 @@ function xorshift(): () => number {
   };
 }
 
+/** The bandit state of file `id`; a fresh, unrecorded one for a file the picker does not track. */
+function banditState(states: ReadonlyMap<string, BanditState>, id: string): BanditState {
+  return states.get(id) ?? { proposals: 0, accepts: 0, lastAcceptIter: -1, stagnation: 0 };
+}
+
 /** Picks the file to rewrite: the only one, or by Ax's bandit over each file's proposals, accepts and staleness. */
 function componentPicker(targets: ReadonlyArray<Target>) {
   const states = new Map(targets.map((target): [string, BanditState] => [target.id, { proposals: 0, accepts: 0, lastAcceptIter: -1, stagnation: 0 }]));
-  const stateOf = (id: string) => states.get(id) ?? { proposals: 0, accepts: 0, lastAcceptIter: -1, stagnation: 0 };
   return {
     pick(iteration: number, rand: () => number): Target {
       const [only] = targets;
@@ -71,7 +75,7 @@ function componentPicker(targets: ReadonlyArray<Target>) {
       }
       const totalProposals = Math.max(1, [...states.values()].reduce((sum, state) => sum + state.proposals, 0));
       const weights = targets.map((target) => {
-        const state = stateOf(target.id);
+        const state = banditState(states, target.id);
         const acceptRate = state.proposals === 0 ? 0 : state.accepts / state.proposals;
         const staleBoost = state.lastAcceptIter < 0 ? Math.min(iteration + 1, 10) : Math.min(iteration - state.lastAcceptIter, 10);
         return 1.4 * (1 - acceptRate) + 0.8 * state.stagnation + 0.2 * staleBoost - 0.7 * (state.proposals / totalProposals);
@@ -88,10 +92,10 @@ function componentPicker(targets: ReadonlyArray<Target>) {
       return last;
     },
     recordProposal(id: string) {
-      stateOf(id).proposals += 1;
+      banditState(states, id).proposals += 1;
     },
     recordResult(id: string, accepted: boolean, iteration: number) {
-      const state = stateOf(id);
+      const state = banditState(states, id);
       if (accepted) {
         state.accepts += 1;
         state.lastAcceptIter = iteration;
@@ -103,6 +107,11 @@ function componentPicker(targets: ReadonlyArray<Target>) {
   };
 }
 
+/** Whether every front that holds `program` also holds one of `others`. */
+function isDominated(fronts: ReadonlyArray<Set<number>>, program: number, others: ReadonlySet<number>): boolean {
+  return fronts.every((front) => !front.has(program) || [...others].some((other) => front.has(other)));
+}
+
 /**
  * Keeps only programs that some example's front needs: a program is dropped, lowest aggregate score first, while every
  * front that holds it also holds another remaining program.
@@ -110,13 +119,11 @@ function componentPicker(targets: ReadonlyArray<Target>) {
 function removeDominated(fronts: ReadonlyArray<Set<number>>, scores: ReadonlyArray<number>): Array<Set<number>> {
   const sorted = [...new Set(fronts.flatMap((front) => [...front]))].sort((a, b) => (scores[a] ?? 0) - (scores[b] ?? 0));
   const dominated = new Set<number>();
-  const isDominated = (program: number, others: ReadonlySet<number>) =>
-    fronts.every((front) => !front.has(program) || [...others].some((other) => front.has(other)));
   let progress = true;
   while (progress) {
     progress = false;
     for (const program of sorted) {
-      if (!dominated.has(program) && isDominated(program, new Set(sorted.filter((other) => other !== program && !dominated.has(other))))) {
+      if (!dominated.has(program) && isDominated(fronts, program, new Set(sorted.filter((other) => other !== program && !dominated.has(other))))) {
         dominated.add(program);
         progress = true;
         break;
@@ -260,19 +267,23 @@ function instanceFronts(perInstanceScores: ReadonlyArray<ReadonlyArray<number>>)
   });
 }
 
+/** One of `values` drawn uniformly with `rand`; undefined when there are none. */
+function pickOf<T>(values: ReadonlyArray<T>, rand: () => number): T | undefined {
+  return values.length > 0 ? values[Math.floor(rand() * values.length)] : undefined;
+}
+
 /**
  * Picks, in up to 10 draws, two candidates on the reduced fronts where neither descends from the other, and a common
  * ancestor that one of them changed a file from, weighted by the ancestors' scores.
  */
 function pickMergePair(candidates: ReadonlyArray<Candidate>, fronts: ReadonlyArray<Set<number>>, scores: ReadonlyArray<number>, rand: () => number): { i: number; j: number; a: number } | undefined {
-  const pickOf = <T>(values: ReadonlyArray<T>): T | undefined => (values.length > 0 ? values[Math.floor(rand() * values.length)] : undefined);
   const mergeCandidates = [...new Set(removeDominated(fronts, scores).flatMap((front) => [...front]))];
   if (mergeCandidates.length < 2) {
     return undefined;
   }
   for (let attempts = 0; attempts < 10; attempts++) {
-    let i = pickOf(mergeCandidates) ?? 0;
-    let j = pickOf(mergeCandidates) ?? 0;
+    let i = pickOf(mergeCandidates, rand) ?? 0;
+    let j = pickOf(mergeCandidates, rand) ?? 0;
     if (i === j) {
       continue;
     }
@@ -313,6 +324,26 @@ function weightedPick(indices: ReadonlyArray<number>, scores: ReadonlyArray<numb
   return indices.at(-1) ?? 0;
 }
 
+/** `k` of `values` drawn without repeats with `rand`, or all of them when there are no more than `k`. */
+function pickSome(values: ReadonlyArray<number>, k: number, rand: () => number): Array<number> {
+  if (k <= 0 || values.length === 0) {
+    return [];
+  }
+  if (values.length <= k) {
+    return [...values];
+  }
+  const out: Array<number> = [];
+  const used = new Set<number>();
+  while (out.length < k) {
+    const index = Math.floor(rand() * values.length);
+    if (!used.has(index)) {
+      used.add(index);
+      out.push(values[index] ?? 0);
+    }
+  }
+  return out;
+}
+
 /**
  * The Pareto-set indices a merge is first scored on: up to 5, drawn evenly from where the first parent leads, where
  * the second leads and where they tie, then from the rest.
@@ -324,29 +355,11 @@ function pickMergeSubsample(scoresI: ReadonlyArray<number>, scoresJ: ReadonlyArr
   const p2 = all.filter((z) => (scoresJ[z] ?? 0) > (scoresI[z] ?? 0));
   const p3 = all.filter((z) => !(p1.includes(z) || p2.includes(z)));
   const each = Math.ceil(subsampleSize / 3);
-  const pickSome = (values: ReadonlyArray<number>, k: number): Array<number> => {
-    if (k <= 0 || values.length === 0) {
-      return [];
-    }
-    if (values.length <= k) {
-      return [...values];
-    }
-    const out: Array<number> = [];
-    const used = new Set<number>();
-    while (out.length < k) {
-      const index = Math.floor(rand() * values.length);
-      if (!used.has(index)) {
-        used.add(index);
-        out.push(values[index] ?? 0);
-      }
-    }
-    return out;
-  };
-  const chosen = [...pickSome(p1, Math.min(each, p1.length)), ...pickSome(p2, Math.min(each, p2.length))];
-  chosen.push(...pickSome(p3, Math.max(0, subsampleSize - chosen.length)));
+  const chosen = [...pickSome(p1, Math.min(each, p1.length), rand), ...pickSome(p2, Math.min(each, p2.length), rand)];
+  chosen.push(...pickSome(p3, Math.max(0, subsampleSize - chosen.length), rand));
   if (chosen.length < subsampleSize) {
     const unused = all.filter((z) => !chosen.includes(z));
-    chosen.push(...pickSome(unused, Math.min(subsampleSize - chosen.length, unused.length)));
+    chosen.push(...pickSome(unused, Math.min(subsampleSize - chosen.length, unused.length), rand));
   }
   return chosen.slice(0, Math.min(subsampleSize, all.length));
 }
@@ -391,6 +404,11 @@ function newMerge(search: Search, { i, j, a }: { i: number; j: number; a: number
   return merged.cfg;
 }
 
+/** The sum of `values` at `indices`. */
+function sumOn(values: ReadonlyArray<number>, indices: ReadonlyArray<number>): number {
+  return indices.reduce((sum, z) => sum + (values[z] ?? 0), 0);
+}
+
 /** Scores a merge on a subsample first and on the Pareto set if it holds up, adding it as a candidate. */
 async function scoreMerge(search: Search, { i, j, a }: { i: number; j: number; a: number }, cfg: Config): Promise<MergeOutcome> {
   const scoresI = search.perInstanceScores[i] ?? [];
@@ -400,8 +418,7 @@ async function scoreMerge(search: Search, { i, j, a }: { i: number; j: number; a
   if (!subsample) {
     return "exhausted";
   }
-  const sumOn = (values: ReadonlyArray<number>) => indices.reduce((sum, z) => sum + (values[z] ?? 0), 0);
-  if (subsample.sum < Math.max(sumOn(scoresI), sumOn(scoresJ))) {
+  if (subsample.sum < Math.max(sumOn(scoresI, indices), sumOn(scoresJ, indices))) {
     return "declined";
   }
   const full = await search.budget.evaluate(cfg, search.paretoSet);
@@ -460,15 +477,20 @@ async function tryReflect(search: Search, round: number, fronts: ReadonlyArray<S
   return "accepted";
 }
 
-/** Runs GEPA over `contexts`, scoring every text through `evaluate`; the search's state is what `evaluate` remembers. */
+/** What GEPA searches from and through: the starting files, the tasks' prompts, and how texts are scored and validated. */
+export type GepaSearch = {
+  contexts: ReadonlyArray<Context>;
+  tasks: ReadonlyArray<{ prompt: string }>;
+  evaluate: EvaluateTexts;
+  validate: (value: string) => string | undefined;
+};
+
+/** Runs GEPA over `search.contexts`, scoring every text through `evaluate`; the search's state is what `evaluate` remembers. */
 export async function optimizeWithGepa(
   maxProposals: number,
   call: StructuredCaller,
   examples: ReadonlyArray<Example>,
-  contexts: ReadonlyArray<Context>,
-  tasks: ReadonlyArray<{ prompt: string }>,
-  evaluate: EvaluateTexts,
-  validate: (value: string) => string | undefined,
+  { contexts, tasks, evaluate, validate }: GepaSearch,
 ): Promise<void> {
   const prompts = [...new Set(tasks.map((task) => `“${task.prompt}”`))].join(" or ");
   const targets = contexts.map((context): Target => ({

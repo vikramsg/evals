@@ -6,6 +6,8 @@
  */
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { addAbortListener } from "node:events";
 import { realpath } from "node:fs/promises";
 import { findPackageJSON } from "node:module";
 import { dirname, extname, join, sep } from "node:path";
@@ -29,20 +31,23 @@ function dependencyManifest(name: string, from: string | URL): string {
   return manifest;
 }
 
+/** The install directory of package `name` whose manifest is at `manifest`: one level up per segment of the name. */
+function installDirectory(name: string, manifest: string): string {
+  return name.split("/").reduce((parent) => dirname(parent), dirname(manifest));
+}
+
 /** The install directories holding the runner's packages and their transitive dependencies. */
 export async function dependencyDirectories(names: ReadonlyArray<string>, from: string | URL): Promise<Array<string>> {
   const directories = new Set<string>();
   for (const name of names) {
     const manifest = dependencyManifest(name, from);
-    const parts = name.split("/");
-    const installDirectory = (path: string) => parts.reduce((parent) => dirname(parent), dirname(path));
-    directories.add(installDirectory(manifest));
+    directories.add(installDirectory(name, manifest));
 
     const resolved = await realpath(manifest);
     const segments = resolved.split(sep);
     const store = segments.lastIndexOf(".pnpm");
     // pnpm's links can point at sibling packages anywhere in the virtual store, including transitively.
-    directories.add(store === -1 ? installDirectory(resolved) : segments.slice(0, store + 1).join(sep));
+    directories.add(store === -1 ? installDirectory(name, resolved) : segments.slice(0, store + 1).join(sep));
   }
   return [...directories];
 }
@@ -121,42 +126,46 @@ export function sessionPolicy(
 
 export type SandboxRun = { exitCode: number | null; stderr: string };
 
+/** What the sandbox runs: `argv` with exactly `env`, and the directories put first on its `PATH`. */
+export type SandboxCommand = { argv: ReadonlyArray<string>; env: Record<string, string>; pathPrefix?: ReadonlyArray<string> };
+
 export type Sandbox = {
   /**
-   * Runs `argv` under `policy` with exactly `env` plus SRT's proxy settings and a `PATH` of `pathPrefix` followed by
-   * the system tool directories. `argv` must hold trusted paths: SRT runs it through its own shell, so each entry is
-   * single-quoted. The abort signal kills the whole process group.
+   * Runs `command.argv` under `policy` with exactly `command.env` plus SRT's proxy settings and a `PATH` of
+   * `command.pathPrefix` followed by the system tool directories. `argv` must hold trusted paths: SRT runs it through
+   * its own shell, so each entry is single-quoted. The abort signal kills the whole process group.
    */
-  run(policy: SandboxPolicy, argv: ReadonlyArray<string>, env: Record<string, string>, signal: AbortSignal, pathPrefix?: ReadonlyArray<string>): Promise<SandboxRun>;
+  run(policy: SandboxPolicy, command: SandboxCommand, signal: AbortSignal): Promise<SandboxRun>;
   [Symbol.asyncDispose](): Promise<void>;
 };
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
+/** Kills `child`'s process group, if it is still running. */
+function killProcessGroup(child: ChildProcess): void {
+  try {
+    if (child.pid) {
+      process.kill(-child.pid, "SIGKILL");
+    }
+  } catch {
+    // The process group has already exited.
+  }
+}
+
 async function runProcess(command: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<SandboxRun> {
   const child = spawn(command, args, { env, stdio: ["ignore", "ignore", "pipe"], detached: true });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-4000)));
-  const kill = () => {
-    try {
-      if (child.pid) {
-        process.kill(-child.pid, "SIGKILL");
-      }
-    } catch {
-      // The process group has already exited.
-    }
-  };
-  signal.addEventListener("abort", kill, { once: true });
   try {
+    using _killOnAbort = addAbortListener(signal, () => killProcessGroup(child));
     const exitCode = await new Promise<number | null>((resolve, reject) => {
       child.on("error", reject);
       child.on("close", resolve);
     });
     return { exitCode, stderr };
   } finally {
-    signal.removeEventListener("abort", kill);
     // Stop descendants before the host starts reading what they wrote.
-    kill();
+    killProcessGroup(child);
   }
 }
 
@@ -177,7 +186,7 @@ export async function openSandbox(allowedHosts: ReadonlyArray<string>): Promise<
   // policy denies; on macOS there are none.
   const proxySockets = [SandboxManager.getLinuxHttpSocketPath(), SandboxManager.getLinuxSocksSocketPath()].filter((path) => path !== undefined);
   return {
-    async run(policy, argv, env, signal, pathPrefix = []) {
+    async run(policy, { argv, env, pathPrefix = [] }, signal) {
       if (policy.allowedHosts.join() !== allowedHosts.join()) {
         throw new Error("policy hosts differ from the sandbox's");
       }
