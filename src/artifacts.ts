@@ -3,8 +3,9 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import type { z } from "zod";
 import { parseJson } from "./json.ts";
 import { ExperimentResult, HoldoutResult, RunId, RunRecord } from "./models.ts";
+import type { RunSummary } from "./models.ts";
 
-/** Publishes the finalized record once it is complete, so inspection cannot read a partial JSON file. */
+/** Publishes the record whole, so inspection cannot read a partial JSON file. */
 export async function writeRun(directory: string, run: RunRecord): Promise<void> {
   const temporary = join(directory, ".run.json.tmp");
   try {
@@ -36,11 +37,11 @@ async function readArtifact<T>(root: string, path: string, schema: z.ZodType<T>)
   }
 }
 
-export async function listRuns(directory: string): Promise<Array<RunRecord["run"]>> {
+export async function listRuns(directory: string): Promise<Array<RunSummary>> {
   try {
     const root = await realpath(directory);
     const entries = await readdir(root, { withFileTypes: true });
-    const runs: Array<RunRecord["run"]> = [];
+    const runs: Array<RunSummary> = [];
     for (const entry of entries) {
       const id = RunId.safeParse(entry.name);
       if (!entry.isDirectory() || !id.success) {
@@ -48,7 +49,7 @@ export async function listRuns(directory: string): Promise<Array<RunRecord["run"
       }
       const artifact = await readArtifact(root, join(id.data, "run.json"), RunRecord);
       if (artifact !== undefined) {
-        runs.push(artifact.run);
+        runs.push({ ...artifact.run, command: artifact.command, status: artifact.status });
       }
     }
     return runs.sort((a, b) => b.started.localeCompare(a.started));

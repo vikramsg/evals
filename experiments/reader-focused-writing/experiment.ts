@@ -3,9 +3,9 @@
  * from the same `AGENTS.md`, the context a candidate may change.
  */
 import { ghStandIn } from "../../src/index.ts";
-import type { DefinitionInput, Git } from "../../src/index.ts";
+import type { Git, SuiteInput } from "../../src/index.ts";
 
-type TaskInput = DefinitionInput["tasks"][string];
+type TaskInput = SuiteInput["tasks"][string];
 type FixtureInput = NonNullable<TaskInput["execution"]["fixture"]>;
 
 /** What every task is built from: the host repository and the starting context every fixture shares. */
@@ -19,29 +19,8 @@ const pullRequest = ".git/evals/pull-request.md";
 
 const gh = ghStandIn({ repository: "vikramsg/evals", pullRequest });
 
-const experiment = { trialsPerVariant: 5, target: 0.8 };
-
-/** A hand-written rule set for the problem, added to the starting `AGENTS.md` without touching its existing rules. */
-const readerRules = `## Writing for the reader
-
-Write only what the reader of the text needs. Notes, logs and command output you are given are source material, not text to copy.
-
-- READMEs and user docs: say what users install, configure, run and observe. Leave out internal implementation details (source modules, internal architecture, plumbing or runtime mechanics users cannot act on), and point to \`--help\`, API docs or schemas instead of duplicating reference tables or internal file layouts.
-- Pull request descriptions: state what changes, why, and any decisions or assumptions a reviewer must weigh, then summarize each meaningful check and its result in one short line. Leave out raw command output, API dumps, opaque IDs, trivial checks, notes about untouched code, private helper lists and function-by-function diff walks.
-- Docs describe the system as it is: no change history ("now", "no longer", what was replaced), PR or review references, or build/test logs.
-- Never narrate your process, abandoned attempts, or the notes you were given.
-
-`;
-
-const candidates = {
-  gepa: { search: "definition" as const },
-  manual: {
-    contextChange: {
-      description: "Reader-focused writing rules for docs and pull request descriptions",
-      edits: [{ kind: "modify" as const, path: "AGENTS.md", find: "## Ideal Reviewer agent", replace: `${readerRules}## Ideal Reviewer agent` }],
-    },
-  },
-};
+/** The pass rate a candidate must reach and the trials per variant of a comparison, the same for every task. */
+const experiment = { target: 0.8, trialsPerVariant: 5 };
 
 async function show(git: Git, commit: string, path: string): Promise<string> {
   return (await git(["show", `${commit}:${path}`])).toString();
@@ -164,7 +143,6 @@ async function readmeOpencodeAuth(source: TaskSource): Promise<TaskInput> {
       prompt: "The working tree has my finished change that routes every model call and task-session sign-in through OpenCode. Update README.md so it matches.",
       withheld: ["README.md"],
       outcome: { kind: "files", paths: ["README.md"] },
-      candidates,
     },
     judgment: {
       task: "Update README.md, the user guide of the `evals` CLI, for an uncommitted change, writing only what its users need to set up and run the tool.",
@@ -215,7 +193,7 @@ async function readmeOpencodeAuth(source: TaskSource): Promise<TaskInput> {
       ],
       example: accepted,
     },
-    experiment,
+    ...experiment,
   };
 }
 
@@ -263,7 +241,6 @@ $ pnpm typecheck && pnpm lint && pnpm test
       outcome: { kind: "files", paths: [pullRequest] },
       stopCondition: { kind: "file-created", path: pullRequest },
       standIns: [gh],
-      candidates,
     },
     judgment: {
       task: "Write the pull request title and description for a CI change, for the reviewer who decides whether to merge it.",
@@ -308,7 +285,7 @@ $ pnpm typecheck && pnpm lint && pnpm test
       ],
       example: good,
     },
-    experiment,
+    ...experiment,
   };
 }
 
@@ -323,7 +300,6 @@ async function readmeCalibrate(source: TaskSource): Promise<TaskInput> {
       prompt: "The working tree has my finished change that adds `evals calibrate`, which judges known submissions and checks that each verdict is the one expected. Update README.md so it matches.",
       withheld: ["README.md"],
       outcome: { kind: "files", paths: ["README.md"] },
-      candidates,
     },
     judgment: {
       task: "Update README.md, the user guide of the `evals` CLI, for an uncommitted change that adds a command, writing only what its users need to use it.",
@@ -376,7 +352,7 @@ async function readmeCalibrate(source: TaskSource): Promise<TaskInput> {
       ],
       example: accepted,
     },
-    experiment,
+    ...experiment,
   };
 }
 
@@ -433,7 +409,6 @@ live end-to-end evals run main (dc0ab0f, Ax) vs stack head (#19, 852c928): both 
       outcome: { kind: "files", paths: [pullRequest] },
       stopCondition: { kind: "file-created", path: pullRequest },
       standIns: [gh],
-      candidates,
     },
     judgment: {
       task: "Write the pull request title and description for a large change that replaces a dependency's optimizers with native ones, for the reviewer who decides whether to merge it.",
@@ -484,7 +459,7 @@ live end-to-end evals run main (dc0ab0f, Ax) vs stack head (#19, 852c928): both 
       ],
       example: good,
     },
-    experiment,
+    ...experiment,
   };
 }
 
@@ -499,7 +474,6 @@ async function readmeConciseOverhaul(source: TaskSource): Promise<TaskInput> {
       prompt: "README.md has grown to 153 lines. Make it a concise user guide for people who install and run `evals`, without dropping anything they need.",
       withheld: ["README.md"],
       outcome: { kind: "files", paths: ["README.md"] },
-      candidates,
     },
     judgment: {
       task: "Rewrite README.md, the user guide of the `evals` CLI, as a concise guide for people who install and run it, keeping everything they need and nothing else.",
@@ -554,11 +528,11 @@ async function readmeConciseOverhaul(source: TaskSource): Promise<TaskInput> {
       ],
       example: accepted,
     },
-    experiment,
+    ...experiment,
   };
 }
 
-export default async function definition(git: Git): Promise<DefinitionInput> {
+export default async function suite(git: Git): Promise<SuiteInput> {
   const source: TaskSource = { git, agents: await show(git, startingContext, "AGENTS.md") };
   const tasks = {
     "readme-opencode-auth": await readmeOpencodeAuth(source),
@@ -567,24 +541,12 @@ export default async function definition(git: Git): Promise<DefinitionInput> {
     "pr-native-optimizers": await prNativeOptimizers(source),
     "readme-concise-overhaul": await readmeConciseOverhaul(source),
   };
-  const fixture = tasks["readme-opencode-auth"].execution.fixture;
-  if (fixture === undefined) {
-    throw new Error("every task names its own fixture");
-  }
   return {
     problem:
       "Agents dump implementation details and build notes into docs and PR descriptions instead of writing only what the intended reader needs.",
-    environment: { model: { providerID: "azure", id: "gpt-6.2-sol", variant: "high" } },
-    // Every task overrides this fixture; the definition still needs one.
-    execution: {
-      harness: { kind: "opencode", model: { providerID: "claude-agent", id: "opus" }, agent: "build", permissions: [{ action: "question", resource: "*", effect: "deny" }] },
-      fixture,
-    },
-    judgment: {},
-    search: {
-      tasks: ["readme-opencode-auth", "pr-skills-title-ci", "readme-calibrate"],
-      optimization: { editablePaths: ["AGENTS.md"], maxProposals: 10, trialsPerProposal: 2 },
-    },
+    permissions: [{ action: "question", resource: "*", effect: "deny" }],
+    // Every task names its own fixture. Search runs on the three tasks outside the holdout.
+    search: { editablePaths: ["AGENTS.md"], maxProposals: 10, trialsPerProposal: 2 },
     holdout: ["pr-native-optimizers", "readme-concise-overhaul"],
     tasks,
   };

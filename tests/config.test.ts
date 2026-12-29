@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { loadConfig, resolveRunsDir } from "../src/config.ts";
+import { loadConfig, resolveHarness, resolveJudge, resolveRunsDir } from "../src/config.ts";
 
 const cwd = "/caller";
 const home = "/home/evals";
@@ -63,7 +63,39 @@ test.each(["ENOENT", "EACCES"])("an explicit file that fails with %s is reported
     .rejects.toThrow(/cannot read evals config .*bad\.json/);
 });
 
-test.each(["[]}", '{"unexpected":true}', '{"runsDir":42}'])("reports invalid file data even if an override is present: %s", async (raw) => {
+test.each(["[]}", '{"unexpected":true}', '{"runsDir":42}', '{"harnesses":{"a":{"kind":"agy","model":"m"}},"defaultHarness":"b"}'])("reports invalid file data even if an override is present: %s", async (raw) => {
   await expect(loadConfig({ cwd, home, file: "bad.json", env: { EVALS_RUNS_DIR: "env" } }, async () => raw))
     .rejects.toThrow(/invalid evals config .*bad\.json/);
+});
+
+const opencode = { kind: "opencode" as const, model: { providerID: "claude-agent", id: "opus" }, agent: "build" };
+const agy = { kind: "agy" as const, model: "gemini-4-neon-high" };
+
+test("passes the judge model and harness profiles through, with the file's locations anchored beside it", async () => {
+  const settings = { model: { providerID: "azure", id: "gpt" }, harnesses: { claude: opencode, agy }, defaultHarness: "agy" };
+  const config = await loadConfig({ cwd, home, file: "config.json", env: {} }, async () => JSON.stringify({ ...settings, runsDir: "runs" }));
+  expect(config).toEqual({ ...settings, runsDir: join(cwd, "runs") });
+});
+
+test.each([
+  { name: "agy", config: { harnesses: { agy, claude: opencode } }, chosen: "agy", profile: agy },
+  { name: undefined, config: { harnesses: { agy, claude: opencode }, defaultHarness: "agy" }, chosen: "agy", profile: agy },
+  { name: undefined, config: { harnesses: { agy, opencode, claude: opencode } }, chosen: "opencode", profile: opencode },
+  { name: undefined, config: { harnesses: { agy, claude: opencode } }, chosen: "claude", profile: opencode },
+])("resolves the harness $chosen from --harness $name or the config", ({ name, config, chosen, profile }) => {
+  expect(resolveHarness(config, name)).toEqual({ name: chosen, profile });
+});
+
+test("refuses an unknown harness, and no harness when none resolves", () => {
+  expect(() => resolveHarness({ harnesses: { agy } }, "opencode")).toThrow(/no harness opencode in the evals config; it has agy/);
+  expect(() => resolveHarness({ harnesses: { agy } })).toThrow(/add `harnesses` to the evals config.*--harness/);
+  expect(() => resolveHarness({ harnesses: { a: opencode, b: opencode } })).toThrow(/--harness/);
+  expect(() => resolveHarness({})).toThrow(/--harness/);
+});
+
+test("takes the judge from --judge over the config, and refuses no judge at all", () => {
+  const judge = { providerID: "azure", id: "gpt", variant: "high" };
+  expect(resolveJudge({ model: { providerID: "azure", id: "other" } }, judge)).toBe(judge);
+  expect(resolveJudge({ model: judge })).toBe(judge);
+  expect(() => resolveJudge({})).toThrow(/set `model` in the evals config or pass --judge/);
 });

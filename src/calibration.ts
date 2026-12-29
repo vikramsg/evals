@@ -1,16 +1,13 @@
 /**
- * Calibrates a judge model on known submissions: judges each case of a calibration file and compares the judgment with
- * the verdict the case expects. A calibration file is JSON, a {@link CalibrationSuite}, so it needs no Git repository.
+ * Calibrates a judge model on known submissions: judges each case of a {@link CalibrationSuite}, compiled from a suite's
+ * tasks or given whole through the API, and compares the judgment with the verdict the case expects.
  */
-import { readFile } from "node:fs/promises";
 import { pino } from "pino";
 import type { DestinationStream } from "pino";
-import { z } from "zod";
-import { safeParseJson } from "./json.ts";
 import { judgeCaseUnderBudget, judgmentCostUSD, newBlindId } from "./judgment.ts";
-import { CalibrationSuite } from "./models.ts";
 import type {
   CalibrationCase,
+  CalibrationSuite,
   CalibrationCaseResult,
   CalibrationExpectation,
   CalibrationResult,
@@ -19,20 +16,22 @@ import type {
   Judgment,
   Model,
   Rubric,
+  Suite,
 } from "./models.ts";
 import type { ModelCaller, SingleModelAccess } from "./model-calls.ts";
 import { mapConcurrently, trackBudget } from "./orchestration.ts";
 
 /**
- * The cases `selection` names, each composed with its task's rubric: every case of task `only`, or of every task, and
- * of those only the cases whose ID is in `cases`. Throws when `only` names no task or a listed case ID is in none of
- * the selected tasks.
+ * The cases `selection` names, each composed with its task's rubric: every case of the tasks in `only`, or of every
+ * task, and of those only the cases whose ID is in `cases`. Throws when `only` names an unknown task or a listed case
+ * ID is in none of the selected tasks.
  */
 function expandCases(suite: CalibrationSuite, selection: Pick<CalibrationSelection, "only" | "cases">): Array<CalibrationCase> {
-  const tasks = Object.entries(suite.tasks).filter(([id]) => selection.only === undefined || id === selection.only);
-  if (tasks.length === 0) {
-    throw new Error(`no task with id ${selection.only}; the calibration file declares ${Object.keys(suite.tasks).join(", ")}`);
+  const unknown = (selection.only ?? []).filter((id) => !Object.hasOwn(suite.tasks, id));
+  if (unknown.length > 0) {
+    throw new Error(`no task ${unknown.join(", ")}; the calibration suite declares ${Object.keys(suite.tasks).join(", ")}`);
   }
+  const tasks = Object.entries(suite.tasks).filter(([id]) => selection.only === undefined || selection.only.includes(id));
   const cases = tasks.flatMap(([taskId, task]) =>
     task.cases.map((entry): CalibrationCase => ({ taskId, id: entry.id, case: { rubric: task.rubric, submission: entry.submission }, expect: entry.expect })),
   );
@@ -133,18 +132,6 @@ function summarizeCalibration(
   return { model, calibrated, totals, results: [...results] };
 }
 
-/** Reads `file` as UTF-8 JSON and parses it. Throws when it is not JSON or not a valid calibration suite. */
-async function loadCalibrationSuite(file: string, read: (path: string) => Promise<string>): Promise<CalibrationSuite> {
-  const parsed = safeParseJson(await read(file), CalibrationSuite);
-  if (parsed.kind === "json") {
-    throw new Error(`${file} is not valid JSON: ${parsed.error.message}`, { cause: parsed.error });
-  }
-  if (parsed.kind === "schema") {
-    throw new Error(`${file} is not a valid calibration file:\n${z.prettifyError(parsed.error)}`);
-  }
-  return parsed.data;
-}
-
 /** What one calibration run is limited by: the selection's budget and concurrency, and a signal that stops it. */
 type CalibrationLimits = Pick<CalibrationSelection, "budgetUSD" | "concurrency"> & { signal: AbortSignal };
 
@@ -180,7 +167,6 @@ async function runCalibration(
 }
 
 export type CalibrationEffects = {
-  read: (path: string) => Promise<string>;
   progress: DestinationStream;
   /** Calls `interrupt` when the user interrupts the command; returns what stops listening. */
   onInterrupt: (interrupt: () => void) => () => void;
@@ -188,7 +174,7 @@ export type CalibrationEffects = {
 
 /** This process's calibration effects, with `onInterrupt` listening for the user's interrupt. */
 export function processCalibrationEffects(onInterrupt: CalibrationEffects["onInterrupt"]): CalibrationEffects {
-  return { read: (path) => readFile(path, "utf8"), progress: pino.destination(2), onInterrupt };
+  return { progress: pino.destination(2), onInterrupt };
 }
 
 /**
@@ -199,7 +185,7 @@ export function processCalibrationEffects(onInterrupt: CalibrationEffects["onInt
  */
 export async function calibrateSuite(
   suite: CalibrationSuite,
-  options: Omit<CalibrationSelection, "file">,
+  options: CalibrationSelection,
   signal: AbortSignal,
   { openModelCaller, progress }: { openModelCaller: (model: Model) => Promise<SingleModelAccess>; progress: DestinationStream },
 ): Promise<CalibrationResult> {
@@ -211,16 +197,31 @@ export async function calibrateSuite(
 }
 
 /**
- * Loads the calibration file `options.file`, calibrates its selected cases with {@link calibrateSuite}, prints the
- * {@link CalibrationResult} as one JSON line and returns it. An interrupt aborts the calibration.
+ * The calibration suite of `suite`'s tasks that have calibration cases, each with the task's own rubric, judged by
+ * `model`. Throws when a task in `only` has no calibration cases, or no task has any.
+ */
+export function suiteCalibration(suite: Suite, model: Model, only?: ReadonlyArray<string>): CalibrationSuite {
+  const uncalibrated = (only ?? []).filter((id) => Object.hasOwn(suite.tasks, id) && suite.tasks[id]?.calibration === undefined);
+  if (uncalibrated.length > 0) {
+    throw new Error(`task ${uncalibrated.join(", ")} has no calibration cases`);
+  }
+  const tasks = Object.entries(suite.tasks).flatMap(([id, task]) => (task.calibration ? [[id, { rubric: task.judgment, cases: task.calibration }] as const] : []));
+  if (tasks.length === 0) {
+    throw new Error("no task of the suite has calibration cases");
+  }
+  return { model, tasks: Object.fromEntries(tasks) };
+}
+
+/**
+ * Calibrates the selected cases of `suite` with {@link calibrateSuite}, prints the {@link CalibrationResult} as one JSON
+ * line and returns it. An interrupt aborts the calibration.
  */
 export async function calibrate(
+  suite: CalibrationSuite,
   options: CalibrationSelection,
   openModelCaller: (model: Model) => Promise<SingleModelAccess>,
-  print: (line: string) => void,
-  effects: CalibrationEffects,
+  { print, ...effects }: CalibrationEffects & { print: (line: string) => void },
 ): Promise<CalibrationResult> {
-  const suite = await loadCalibrationSuite(options.file, effects.read);
   const stop = new AbortController();
   using interrupts = new DisposableStack();
   interrupts.defer(effects.onInterrupt(() => stop.abort()));

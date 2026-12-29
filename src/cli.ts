@@ -8,23 +8,30 @@ import { Command, CommanderError, Option } from "commander";
 import { z } from "zod";
 import manifest from "../package.json" with { type: "json" };
 import type { ApiContext } from "./api.ts";
-import { ApiRequest, CalibrationSelection, Nonblank, RunSelection, SkillRequest } from "./models.ts";
+import { ApiRequest, CalibrateCommand, ExperimentCommand, ModelSpec, Nonblank, SkillRequest } from "./models.ts";
 import type { DataSource, Model } from "./models.ts";
 
-/** What `evals run` parsed: the run's options, with the `--repo` and `--out` paths as given instead of resolved. */
-const RunCommand = RunSelection.extend({ repo: Nonblank.optional(), out: Nonblank.optional() });
-export type RunCommand = z.infer<typeof RunCommand>;
-type RunFlags = Omit<RunCommand, "definition" | "budgetUSD" | "candidates"> & {
+/** The flags of `evals pilot`, `evals compare` and `evals search`, as commander collects them. */
+type ExperimentFlags = {
   budgetUsd: number;
-  baselineOnly?: boolean;
+  harness?: string;
+  only?: Array<string>;
+  split?: string;
+  trials?: number;
+  concurrency?: number;
+  judge?: string;
+  repo?: string;
+  out?: string;
+  resume?: string;
   candidate?: Array<string>;
 };
-type CalibrateFlags = Omit<CalibrationSelection, "file" | "budgetUSD" | "cases"> & { budgetUsd: number; case?: Array<string> };
+type CalibrateFlags = { budgetUsd: number; only?: Array<string>; case?: Array<string>; concurrency?: number; judge?: string; repo?: string };
 type ApiFlags = Pick<ApiRequest, "out" | "data">;
 
 export type CliHandlers = {
-  run(command: RunCommand): Promise<void>;
-  calibrate(selection: CalibrationSelection): Promise<void>;
+  /** Runs `evals pilot`, `evals compare` or `evals search`, with the paths as given. */
+  experiment(command: ExperimentCommand): Promise<void>;
+  calibrate(command: CalibrateCommand): Promise<void>;
   sessionRunner(requestPath: string): Promise<void>;
   api(request: ApiRequest): Promise<void>;
   skill(request: SkillRequest): Promise<void>;
@@ -36,6 +43,30 @@ function parseCommand<T>(command: Command, schema: z.ZodType<T>, value: unknown)
     command.error(z.prettifyError(result.error));
   }
   return result.data;
+}
+
+/** A repeatable option's values so far, with `value` last. */
+function collect(value: string, values: Array<string> = []): Array<string> {
+  return [...values, value];
+}
+
+/** The judge `--judge` names, parsed into a model. */
+function judgeModel(command: Command, spec: string | undefined): Model | undefined {
+  return spec === undefined ? undefined : parseCommand(command, ModelSpec, spec);
+}
+
+/** The tasks `--only` or `--split` select, for {@link ExperimentCommand} to parse. */
+function taskSelection({ only, split }: { only: Array<string> | undefined; split: string | undefined }): { kind: "all" } | { kind: "only"; ids: Array<string> } | { kind: "split"; split: string } {
+  if (split !== undefined) {
+    return { kind: "split", split };
+  }
+  return only === undefined ? { kind: "all" } : { kind: "only", ids: only };
+}
+
+/** `<name>=<path>` as a candidate's name and path; a value with no `=` has no path, which parsing then refuses. */
+function candidateSource(value: string): { name: string; path: string } {
+  const at = value.indexOf("=");
+  return at === -1 ? { name: value, path: "" } : { name: value.slice(0, at), path: value.slice(at + 1) };
 }
 
 function dataSource(value: string): DataSource {
@@ -55,7 +86,7 @@ export function createProgram(handlers: CliHandlers, paths: Paths = { cwd: () =>
     .showHelpAfterError()
     .allowExcessArguments(false)
     .exitOverride();
-  addRunCommand(program, handlers);
+  addExperimentCommands(program, handlers);
   addCalibrateCommand(program, handlers);
   program.command("internal", { hidden: true })
     .command("session-runner")
@@ -66,40 +97,59 @@ export function createProgram(handlers: CliHandlers, paths: Paths = { cwd: () =>
   return program;
 }
 
-function addRunCommand(program: Command, handlers: CliHandlers): void {
-  program
-    .command("run")
-    .description("Run an experiment and write its artifacts")
-    .argument("<definition>", "path to the experiment definition")
+/** The options every command that runs task sessions takes. */
+function sessionOptions(command: Command): Command {
+  return command
     .requiredOption("--budget-usd <amount>", "stop admitting work after recording this cost in USD", Number)
-    .option("--only <task>", "run only this task")
-    .option("--trials <count>", "trials per variant", Number)
-    .option("--candidate <name>", "compare this candidate (repeatable)", (value, names: Array<string> = []) => [...names, value])
-    .addOption(new Option("--baseline-only", "run no candidates").conflicts("candidate"))
+    .option("--harness <name>", "run sessions on this harness profile of the evals config")
+    .option("--only <task>", "run only this task (repeatable)", collect)
     .option("--concurrency <count>", "maximum parallel sessions, and parallel judgments", Number)
+    .option("--judge <model>", "judge and optimizer model, as <provider>/<model>[#<variant>]")
     .option("--repo <path>", "fixture worktree (default: Git root of the current directory)")
-    .option("--out <dir>", "override the runs directory")
-    .action(async (definition: string, flags: RunFlags, command: Command) => {
-      const { candidate, baselineOnly, budgetUsd, ...options } = flags;
-      await handlers.run(parseCommand(command, RunCommand, {
-        ...options, definition, budgetUSD: budgetUsd,
-        candidates: baselineOnly ? { kind: "baseline-only" } : candidate ? { kind: "named", names: candidate } : { kind: "all" },
-      }));
-    });
+    .option("--out <dir>", "override the runs directory");
+}
+
+/** The options of the commands that run a baseline and maybe candidates, on top of {@link sessionOptions}. */
+function comparisonOptions(command: Command): Command {
+  return sessionOptions(command)
+    .addOption(new Option("--split <split>", "run only the suite's search or holdout tasks").choices(["search", "holdout"]).conflicts("only"))
+    .option("--trials <count>", "trials per variant", Number)
+    .option("--resume <run-id>", "continue this run: skip its complete tasks and run only the trials it is missing");
+}
+
+/** The parsed command, from the flags commander collected for `name` on `suite`. */
+function experimentCommand(command: Command, name: ExperimentCommand["command"], suite: string, flags: ExperimentFlags): ExperimentCommand {
+  const { budgetUsd, only, split, judge, candidate, ...options } = flags;
+  return parseCommand(command, ExperimentCommand, {
+    ...options, command: name, suite, budgetUSD: budgetUsd, judge: judgeModel(command, judge), tasks: taskSelection({ only, split }),
+    ...(candidate && { candidates: candidate.map(candidateSource) }),
+  });
+}
+
+function addExperimentCommands(program: Command, handlers: CliHandlers): void {
+  comparisonOptions(program.command("pilot").description("Run the baseline alone, three trials per task unless --trials says otherwise").argument("<suite>", "path to the suite module"))
+    .action((suite: string, flags: ExperimentFlags, command: Command) => handlers.experiment(experimentCommand(command, "pilot", suite, flags)));
+  comparisonOptions(program.command("compare").description("Compare the baseline with each candidate in blind, shuffled trials").argument("<suite>", "path to the suite module"))
+    .requiredOption("--candidate <name=path>", "compare the context change in this .json, .patch or .diff file (repeatable)", collect)
+    .action((suite: string, flags: ExperimentFlags, command: Command) => handlers.experiment(experimentCommand(command, "compare", suite, flags)));
+  sessionOptions(program.command("search").description("Search for a context change on the suite's non-holdout tasks and write it as a candidate").argument("<suite>", "path to the suite module"))
+    .action((suite: string, flags: ExperimentFlags, command: Command) => handlers.experiment(experimentCommand(command, "search", suite, flags)));
 }
 
 function addCalibrateCommand(program: Command, handlers: CliHandlers): void {
   program
     .command("calibrate")
-    .description("Judge known submissions and check each verdict is the one expected")
-    .argument("<file>", "path to the calibration JSON file")
+    .description("Judge the suite's calibration cases and check each verdict is the one expected")
+    .argument("<suite>", "path to the suite module")
     .requiredOption("--budget-usd <amount>", "stop admitting cases after recording this cost in USD", Number)
-    .option("--only <task>", "judge only this task's cases")
-    .option("--case <id>", "judge only cases with this ID (repeatable)", (value, ids: Array<string> = []) => [...ids, value])
-    .option("--concurrency <count>", "maximum parallel judgments", Number)
-    .action(async (file: string, flags: CalibrateFlags, command: Command) => {
-      const { budgetUsd, case: cases, ...options } = flags;
-      await handlers.calibrate(parseCommand(command, CalibrationSelection, { ...options, file, budgetUSD: budgetUsd, cases }));
+    .option("--only <task>", "judge only this task's cases (repeatable)", collect)
+    .option("--case <id>", "judge only cases with this ID (repeatable)", collect)
+    .option("--judge <model>", "judge model, as <provider>/<model>[#<variant>]")
+    .option("--concurrency <count>", "maximum parallel judgments (default: 8)", Number)
+    .option("--repo <path>", "fixture worktree (default: Git root of the current directory)")
+    .action(async (suite: string, flags: CalibrateFlags, command: Command) => {
+      const { budgetUsd, case: cases, judge, ...options } = flags;
+      await handlers.calibrate(parseCommand(command, CalibrateCommand, { ...options, suite, budgetUSD: budgetUsd, cases, judge: judgeModel(command, judge) }));
     });
 }
 
@@ -175,27 +225,37 @@ function onInterrupt(interrupt: () => void): () => void {
 if (import.meta.main) {
   const configOptions = (cwd: string) => ({ file: program.opts<{ config?: string }>().config, cwd, home: homedir(), env: process.env });
   const program = createProgram({
-    async run({ repo, out, ...options }) {
-      const [{ run, processRunEffects }, { hostGit, repositoryRoot }, { linePrinter }, { loadConfig, resolveRunsDir }, { hostSessionEffects }] = await Promise.all([
+    async experiment(command) {
+      const [{ run, processRunEffects }, { hostGit, repositoryRoot }, { linePrinter }, { loadConfig, resolveHarness, resolveJudge, resolveRunsDir }, { hostSessionEffects }] = await Promise.all([
         import("./run.ts"), import("./fixture.ts"), import("./print.ts"), import("./config.ts"), import("./harness.ts"),
       ]);
       // Taken before the repository lookup, so no git command inherits the credentials.
       const openRunAccess = await runAccessOpener();
       const cwd = process.cwd();
       const config = await loadConfig(configOptions(cwd));
-      const repository = await repositoryRoot(resolve(cwd, repo ?? config.repo ?? "."), process.env);
+      const harness = resolveHarness(config, command.harness);
+      const judge = resolveJudge(config, command.judge);
+      const repository = await repositoryRoot(resolve(cwd, command.repo ?? config.repo ?? "."), process.env);
       const git = hostGit(repository, process.env);
-      const runsDir = await resolveRunsDir(config, cwd, out, async () => repository);
+      const runsDir = await resolveRunsDir(config, cwd, command.out, async () => repository);
       const stdout = linePrinter(process.stdout);
       const effects = processRunEffects(await hostSessionEffects(process.env, homedir()), stdout.print, onInterrupt);
-      await run({ ...options, definition: resolve(cwd, options.definition), repository, git, runsDir }, openRunAccess, import.meta.filename, effects);
+      const absolute = { ...command, suite: resolve(cwd, command.suite), ...(command.command === "compare" && { candidates: command.candidates.map(({ name, path }) => ({ name, path: resolve(cwd, path) })) }) };
+      await run({ command: absolute, repository, git, runsDir, harness, judge }, openRunAccess, import.meta.filename, effects);
       await stdout.flushed();
     },
-    async calibrate(selection) {
-      const [{ calibrate, processCalibrationEffects }, { linePrinter }] = await Promise.all([import("./calibration.ts"), import("./print.ts")]);
+    async calibrate(command) {
+      const [{ calibrate, processCalibrationEffects, suiteCalibration }, { hostGit, repositoryRoot }, { linePrinter }, { loadConfig, resolveJudge }, { loadSuite }] = await Promise.all([
+        import("./calibration.ts"), import("./fixture.ts"), import("./print.ts"), import("./config.ts"), import("./suite.ts"),
+      ]);
+      const cwd = process.cwd();
+      const config = await loadConfig(configOptions(cwd));
+      const judge = resolveJudge(config, command.judge);
+      const repository = await repositoryRoot(resolve(cwd, command.repo ?? config.repo ?? "."), process.env);
+      const { suite } = await loadSuite(resolve(cwd, command.suite), hostGit(repository, process.env));
       const stdout = linePrinter(process.stdout);
-      // OpenCode's config is read only once the file and selection are valid.
-      const result = await calibrate({ ...selection, file: resolve(process.cwd(), selection.file) }, openUserModelCaller, stdout.print, processCalibrationEffects(onInterrupt));
+      // OpenCode's config is read only once the suite and selection are valid.
+      const result = await calibrate(suiteCalibration(suite, judge, command.only), command, openUserModelCaller, { print: stdout.print, ...processCalibrationEffects(onInterrupt) });
       await stdout.flushed();
       if (!result.calibrated) {
         process.exitCode = 1;

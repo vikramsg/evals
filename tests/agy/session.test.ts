@@ -20,12 +20,13 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const harness = (permissions: Array<PermissionRule> = []): AgyHarness => ({ kind: "agy", model: "gemini-4-neon-high", permissions });
+const harness: AgyHarness = { kind: "agy", model: "gemini-4-neon-high" };
 
 const job = (overrides: Partial<SessionJob> = {}): SessionJob => ({
   seed: [],
   prompt: "Do it",
   stopCondition: { kind: "completion" },
+  permissions: [],
   prepare: async () => {},
   timeoutMs: 10_000,
   signal: new AbortController().signal,
@@ -36,11 +37,12 @@ const job = (overrides: Partial<SessionJob> = {}): SessionJob => ({
 function session(fake: FakeAgy = {}, options: { permissions?: Array<PermissionRule>; maxSteps?: number; env?: NodeJS.ProcessEnv } = {}) {
   const agy = fakeAgy(fake, { dataDirectory: join(dir, "home", ".gemini"), ...(options.env && { env: options.env }) });
   const judge = { call: () => Promise.reject(new Error("no judge calls")), [Symbol.asyncDispose]: async () => {} };
-  const adapter = agyHarness(harness(options.permissions), async () => judge, agy.effects);
+  const adapter = agyHarness(harness, async () => judge, agy.effects);
   const opening = adapter.open({ providerID: "azure", id: "judge" }, resources).then((models) =>
     models.openSessionRunner({ maxStepsPerSession: options.maxSteps ?? 200, entrypoint: "", repository: "", runs: "", sessionsRoot: dir, resources }),
   );
-  return { agy, run: async (overrides: Partial<SessionJob> = {}) => (await opening).run(job(overrides), async (_workspace, report) => report) };
+  const permissions = options.permissions ?? [];
+  return { agy, run: async (overrides: Partial<SessionJob> = {}) => (await opening).run(job({ permissions, ...overrides }), async (_workspace, report) => report) };
 }
 
 describe("agy session", () => {

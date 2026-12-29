@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Model, OpenCodeHarness } from "../../src/models.ts";
+import type { Model, OpenCodeHarness, PermissionRule } from "../../src/models.ts";
 import { openRunAccess } from "../../src/opencode/host.ts";
 import type { HostEffects, RunModelAccess } from "../../src/opencode/host.ts";
 import { openCodeHarness } from "../../src/opencode/session.ts";
@@ -14,7 +14,10 @@ export const fakeRealKey = "fake-real-key-0123456789";
 const id = "gpt-6.2-sol";
 const model: Model = { providerID: "azure", id, variant: "high" };
 
-const harness: OpenCodeHarness = { kind: "opencode", model, agent: "build", permissions: [{ action: "question", resource: "*", effect: "deny" }] };
+const harness: OpenCodeHarness = { kind: "opencode", model, agent: "build" };
+
+/** The permission rules of a real task session that must not stop at a question. */
+export const denyQuestions: Array<PermissionRule> = [{ action: "question", resource: "*", effect: "deny" }];
 
 /**
  * Effects that start OpenCode on a config with only an Azure provider at `baseURL`, which stores `fakeRealKey` as its
@@ -45,10 +48,10 @@ export function fakeAzureEffects(baseURL: string, models: ReadonlyArray<string>)
  */
 type SharedSessions = { access: RunModelAccess; sandbox: Sandbox; runtime: Runtime; sessionsRoot: string; resources: AsyncDisposableStack };
 
-/** A runner with `permissions`, opened through the OpenCode harness on the shared access and sandbox, which the real host closes. */
-async function sharedRunner(shared: SharedSessions, permissions: OpenCodeHarness["permissions"]) {
+/** A runner opened through the OpenCode harness on the shared access and sandbox, which the real host closes. */
+async function sharedRunner(shared: SharedSessions) {
   const { access, sandbox, runtime, sessionsRoot, resources } = shared;
-  const adapter = openCodeHarness({ ...harness, permissions }, async () => ({ model: access.model, session: access.session, [Symbol.asyncDispose]: async () => {} }), {
+  const adapter = openCodeHarness(harness, async () => ({ model: access.model, session: access.session, [Symbol.asyncDispose]: async () => {} }), {
     sessionRuntime: async () => runtime,
     openSandbox: async () => ({ run: (policy, command, signal) => sandbox.run(policy, command, signal), [Symbol.asyncDispose]: async () => {} }),
   });
@@ -79,11 +82,9 @@ export async function startRealHost() {
   const runners = new AsyncDisposableStack();
   const shared: SharedSessions = { access: opencode, sandbox, runtime, sessionsRoot, resources: runners };
   // The task sessions' runner, with the sandbox and runtime it runs in.
-  const host = Object.assign(await sharedRunner(shared, harness.permissions), { sandbox, runtime, sessionsRoot });
+  const host = Object.assign(await sharedRunner(shared), { sandbox, runtime, sessionsRoot });
   return {
     host,
-    /** A runner on the shared sandbox with `permissions`; the real host closes the sandbox. */
-    runner: (permissions: OpenCodeHarness["permissions"]) => sharedRunner(shared, permissions),
     allowedHosts,
     upstream,
     packageRoot,

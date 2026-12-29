@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { chmod, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { applyPatch } from "diff";
 import { z } from "zod";
 import type { Context, ContextChange, FileEdit, FixtureSource, TrialExecution, UpstreamRepository } from "./models.ts";
 
@@ -128,7 +129,23 @@ export async function readTree(git: Git, commit: string): Promise<Tree> {
   return tree;
 }
 
-/** Applies edits in order. Fails when an add, delete or modify cannot match the file's starting state. */
+/** The text `edit` turns `text` into. Fails when the text to replace does not occur exactly once, or the hunks do not apply. */
+function editedText(text: string, edit: Extract<FileEdit, { kind: "modify" | "patch" }>): string {
+  if (edit.kind === "patch") {
+    const patched = applyPatch(text, edit.patch);
+    if (patched === false) {
+      throw new Error(`cannot patch ${edit.path}: its hunks do not apply`);
+    }
+    return patched;
+  }
+  const at = text.indexOf(edit.find);
+  if (edit.find === "" ? text !== "" : at === -1 || text.indexOf(edit.find, at + 1) !== -1) {
+    throw new Error(`cannot modify ${edit.path}: the text to replace must occur exactly once`);
+  }
+  return text.slice(0, at) + edit.replace + text.slice(at + edit.find.length);
+}
+
+/** Applies edits in order. Fails when an add, delete, modify or patch cannot match the file's starting state. */
 export function applyEdits(tree: Tree, edits: ReadonlyArray<FileEdit>): Tree {
   const next = new Map(tree);
   for (const edit of edits) {
@@ -147,12 +164,7 @@ export function applyEdits(tree: Tree, edits: ReadonlyArray<FileEdit>): Tree {
       next.delete(edit.path);
       continue;
     }
-    const text = current.content.toString();
-    const at = text.indexOf(edit.find);
-    if (edit.find === "" ? text !== "" : at === -1 || text.indexOf(edit.find, at + 1) !== -1) {
-      throw new Error(`cannot modify ${edit.path}: the text to replace must occur exactly once`);
-    }
-    next.set(edit.path, { ...current, content: Buffer.from(text.slice(0, at) + edit.replace + text.slice(at + edit.find.length)) });
+    next.set(edit.path, { ...current, content: Buffer.from(editedText(current.content.toString(), edit)) });
   }
   return next;
 }

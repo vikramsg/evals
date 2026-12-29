@@ -9,13 +9,15 @@ import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "nod
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ModelCaller } from "./model-calls.ts";
-import type { Model, SandboxEnvironment, SeedTurn, SessionReport, StandIn, StopCondition } from "./models.ts";
+import type { Model, PermissionRule, SandboxEnvironment, SeedTurn, SessionReport, StandIn, StopCondition } from "./models.ts";
 
 export type SessionJob = {
   /** Earlier turns the session continues, imported before `prompt`. */
   seed: ReadonlyArray<SeedTurn>;
   prompt: string;
   stopCondition: StopCondition;
+  /** What the agent may do, as OpenCode reads permission rules: the last rule matching an action and resource wins. */
+  permissions: ReadonlyArray<PermissionRule>;
   /** A workspace directory put first on the session's `PATH`. */
   bin?: string;
   /** Stand-in commands on the session's `PATH` after `bin`, whose launchers the session can read but not write. */

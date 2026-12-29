@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { ContextOptimization, Definition, FixturePath, TaskExecution, UpstreamRepository } from "../src/models.ts";
+import { ContextOptimization, FixturePath, ModelSpec, Suite, SuiteTaskExecution, UpstreamRepository } from "../src/models.ts";
 
 describe("FixturePath", () => {
   test("accepts nested relative paths", () => {
@@ -40,22 +40,10 @@ describe("ContextOptimization", () => {
 
 const turn = (role: string) => ({ role, text: `${role} text` });
 
-describe("TaskExecution", () => {
+describe("SuiteTaskExecution", () => {
   const common = { prompt: "Update the docs.", withheld: ["README.md"], outcome: { kind: "files", paths: ["README.md"] } };
-  const contextChange = { description: "guidance", edits: [{ kind: "add", path: "GUIDE.md", content: "Write for readers." }] };
 
-  test("takes named candidates, each a given context change, an optimization or the definition's search, never two of them", () => {
-    expect(TaskExecution.safeParse({ ...common, candidates: { manual: { contextChange }, gepa: { optimization: optimization(["REVIEW.md"]) } } }).success).toBe(true);
-    expect(TaskExecution.safeParse({ ...common, candidates: { manual: { contextChange, optimization: optimization(["REVIEW.md"]) } } }).success).toBe(false);
-    expect(TaskExecution.safeParse({ ...common, candidates: { baseline: { contextChange } } }).success).toBe(false);
-  });
-
-  test("refuses an optimization that may edit the task's outcome or withheld files", () => {
-    expect(TaskExecution.safeParse({ ...common, candidates: { gepa: { optimization: optimization(["README.md"]) } } }).success).toBe(false);
-    expect(TaskExecution.safeParse({ ...common, outcome: { kind: "response", paths: ["calls.log"] }, candidates: { gepa: { optimization: optimization(["calls.log"]) } } }).success).toBe(false);
-  });
-
-  const parses = (standIns: Array<object>) => TaskExecution.safeParse({ ...common, standIns, candidates: { manual: { contextChange } } }).success;
+  const parses = (standIns: Array<object>) => SuiteTaskExecution.safeParse({ ...common, standIns }).success;
 
   test("takes stand-ins with unique command names and absolute module paths", () => {
     const standIn = { name: "gh", module: "/evals/dist/gh.js", config: { repository: "octo/widgets" } };
@@ -66,9 +54,9 @@ describe("TaskExecution", () => {
   });
 
   test("takes seed turns that alternate from a user turn to an assistant turn, so the prompt is the next user turn", () => {
-    expect(TaskExecution.safeParse({ ...common, candidates: { manual: { contextChange } }, seed: [turn("user"), turn("assistant")] }).success).toBe(true);
+    expect(SuiteTaskExecution.safeParse({ ...common, seed: [turn("user"), turn("assistant")] }).success).toBe(true);
     for (const seed of [[turn("user"), turn("user")], [turn("assistant"), turn("user")], [turn("user"), turn("assistant"), turn("user")]]) {
-      expect(TaskExecution.safeParse({ ...common, candidates: { manual: { contextChange } }, seed }).success).toBe(false);
+      expect(SuiteTaskExecution.safeParse({ ...common, seed }).success).toBe(false);
     }
   });
 });
@@ -83,49 +71,50 @@ describe("UpstreamRepository", () => {
   });
 });
 
-const search = (tasks: Array<string>, trialsPerProposal = 1) => ({ tasks, optimization: { ...optimization(["REVIEW.md"]), trialsPerProposal } });
-
-describe("Definition with a search and a holdout", () => {
-  const rubric = { task: "Grade it.", materials: "", checks: [{ id: "good", question: "Is it good?", required: true }], example: "" };
-  const shared = (outcome: object = { kind: "response" }) => ({
-    execution: { prompt: "Review.", withheld: [], outcome, candidates: { gepa: { search: "definition" } } },
-    judgment: rubric,
-    experiment: { trialsPerVariant: 3, target: 2 / 3 },
+describe("ModelSpec", () => {
+  test("reads a provider, a model ID that may contain slashes and an optional variant", () => {
+    expect(ModelSpec.parse("azure/gpt-6.2-sol")).toEqual({ providerID: "azure", id: "gpt-6.2-sol" });
+    expect(ModelSpec.parse("openrouter/anthropic/opus#high")).toEqual({ providerID: "openrouter", id: "anthropic/opus", variant: "high" });
+    for (const spec of ["azure", "/m", "azure/", "azure/m#", "azure#high/m"]) {
+      expect(ModelSpec.safeParse(spec).success).toBe(false);
+    }
   });
-  const base = {
-    problem: "Agents review without naming what to cut.",
-    environment: { model: { providerID: "azure", id: "m", variant: "high" } },
-    execution: { harness: { kind: "opencode", model: { providerID: "azure", id: "m" }, agent: "build", permissions: [] }, fixture: { baseCommit: "a".repeat(40), changeCommit: "b".repeat(40), exclude: [], baseEdits: [] } },
-    judgment: {},
-  };
+});
 
-  test("accepts search tasks that run its change and holdout tasks it does not search on", () => {
-    expect(Definition.safeParse({ ...base, search: search(["a", "b"]), holdout: ["c"], tasks: { a: shared(), b: shared(), c: shared() } }).success).toBe(true);
+describe("Suite", () => {
+  const fixture = { baseCommit: "a".repeat(40), changeCommit: "b".repeat(40), exclude: [], baseEdits: [] };
+  const rubric = { task: "Grade it.", materials: "", checks: [{ id: "good", question: "Is it good?", required: true, kind: "recall" }], example: "" };
+  const task = (outcome: object = { kind: "response" }, execution: object = {}) => ({ execution: { prompt: "Review.", withheld: [], outcome, ...execution }, judgment: rubric, target: 2 / 3 });
+  const base = { problem: "Agents review without naming what to cut.", fixture, search: optimization(["REVIEW.md"]) };
+
+  test("accepts tasks on the suite's fixture or their own, with a holdout and a search", () => {
+    expect(Suite.safeParse({ ...base, holdout: ["c"], tasks: { a: task(), b: task(), c: task() } }).success).toBe(true);
+    const { fixture: _, ...unfixed } = base;
+    expect(Suite.safeParse({ ...unfixed, tasks: { a: task({ kind: "response" }, { fixture }) } }).success).toBe(true);
   });
 
-  test("refuses a task that runs no change, a search with fewer than two examples, a repeated task or an editable outcome, and a holdout task it searches on", () => {
-    for (const definition of [
-      { ...base, tasks: { a: shared() } },
-      { ...base, tasks: { a: { ...shared(), execution: { ...shared().execution, candidates: {} } } } },
-      { ...base, search: search(["a"]), tasks: { a: shared() } },
-      { ...base, search: search(["a", "a"]), tasks: { a: shared() } },
-      { ...base, search: search(["a", "b"]), tasks: { a: shared(), b: shared({ kind: "files", paths: ["REVIEW.md"] }) } },
-      { ...base, search: search(["a", "b"]), holdout: ["b"], tasks: { a: shared(), b: shared() } },
-      { ...base, search: search(["a", "missing"]), tasks: { a: shared() } },
+  test("refuses a task without a fixture, an unknown holdout task, an editable outcome or withheld file, candidates and a harness", () => {
+    const { fixture: _, ...unfixed } = base;
+    for (const suite of [
+      { ...unfixed, tasks: { a: task() } },
+      { ...base, holdout: ["missing"], tasks: { a: task() } },
+      { ...base, tasks: { a: task({ kind: "files", paths: ["REVIEW.md"] }) } },
+      { ...base, tasks: { a: task({ kind: "response" }, { withheld: ["REVIEW.md"] }) } },
+      { ...base, tasks: { a: task({ kind: "response" }, { candidates: {} }) } },
+      { ...base, harness: { kind: "opencode", model: { providerID: "azure", id: "m" }, agent: "build" }, tasks: { a: task() } },
+      { ...base, tasks: {} },
     ]) {
-      expect(Definition.safeParse(definition).success).toBe(false);
+      expect(Suite.safeParse(suite).success).toBe(false);
     }
   });
 
-  test("refuses a search that may edit the outcome of a held-out task that runs its change, a repeated holdout task, repeated editable paths and a task named `shared-search`", () => {
-    const repeated = { ...search(["a", "b"]), optimization: { ...optimization(["REVIEW.md", "REVIEW.md"]), trialsPerProposal: 1 } };
-    for (const definition of [
-      { ...base, search: search(["a", "b"]), holdout: ["c"], tasks: { a: shared(), b: shared(), c: shared({ kind: "files", paths: ["REVIEW.md"] }) } },
-      { ...base, search: search(["a", "b"]), holdout: ["c", "c"], tasks: { a: shared(), b: shared(), c: shared() } },
-      { ...base, search: repeated, tasks: { a: shared(), b: shared() } },
-      { ...base, search: search(["a", "shared-search"]), tasks: { a: shared(), "shared-search": shared() } },
-    ]) {
-      expect(Definition.safeParse(definition).success).toBe(false);
-    }
+  const calibrated = (calibration: Array<object>) => Suite.safeParse({ ...base, tasks: { a: { ...task(), calibration } } });
+
+  test("refuses calibration cases the task's rubric cannot meet or that repeat an ID", () => {
+    const submission = { files: {}, response: "Cut the intro." };
+    expect(calibrated([{ id: "good", submission, expect: { kind: "pass" } }]).success).toBe(true);
+    const unmet = calibrated([{ id: "precise", submission, expect: { kind: "fail-precision" } }]);
+    expect(unmet.success || unmet.error.issues.map(({ path }) => path)).toEqual([["tasks", "a", "calibration", 0, "expect"]]);
+    expect(calibrated([{ id: "good", submission, expect: { kind: "pass" } }, { id: "good", submission, expect: { kind: "fail" } }]).success).toBe(false);
   });
 });

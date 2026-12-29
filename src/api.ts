@@ -4,7 +4,7 @@ import { z } from "zod";
 import { getRun, listRuns, runResults } from "./artifacts.ts";
 import { calibrateSuite } from "./calibration.ts";
 import { judgeCase, newBlindId } from "./judgment.ts";
-import { CalibrationResult, CalibrationSelection, CalibrationSuite, Case, Definition, ExperimentResult, HoldoutResult, Judgment, Model, RunId, RunRecord } from "./models.ts";
+import { CalibrationResult, CalibrationSelection, CalibrationSuite, Case, ExperimentResult, HoldoutResult, Judgment, Model, RunId, RunRecord, RunSummary, Suite } from "./models.ts";
 import { safeParseJson } from "./json.ts";
 import type { SingleModelAccess } from "./model-calls.ts";
 import type { ApiMethod, ApiRequest, DataSource } from "./models.ts";
@@ -35,9 +35,9 @@ const JudgeBody = z.strictObject({
   // Node's timers cannot wait beyond a signed 32-bit count of milliseconds.
   timeoutMinutes: z.number().positive().max(2_147_483_647 / 60_000).default(15),
 });
-/** A calibration suite and which of its cases to judge, as `evals calibrate` takes them from a file and flags. */
-const CalibrateBody = CalibrationSelection.omit({ file: true }).extend({ suite: CalibrationSuite }).strict();
-type ApiOutput = z.infer<typeof RouteCatalog> | z.infer<typeof JsonSchema> | Array<RunRecord["run"]> | RunRecord | z.infer<typeof RunResults> | Judgment | CalibrationResult;
+/** A calibration suite and which of its cases to judge, as `evals calibrate` takes them from its flags. */
+const CalibrateBody = CalibrationSelection.extend({ suite: CalibrationSuite }).strict();
+type ApiOutput = z.infer<typeof RouteCatalog> | z.infer<typeof JsonSchema> | Array<RunSummary> | RunRecord | z.infer<typeof RunResults> | Judgment | CalibrationResult;
 
 type Route = {
   method: ApiMethod;
@@ -112,11 +112,11 @@ function routes() {
       })),
     }),
     route({
-      method: "GET", path: "/api/schema/definition",
+      method: "GET", path: "/api/schema/suite",
       parameters: z.strictObject({}),
       output: JsonSchema,
-      // What a definition module's default export resolves to, before defaults apply.
-      run: () => z.toJSONSchema(Definition, { io: "input" }),
+      // What a suite module's default export resolves to, before defaults apply.
+      run: () => z.toJSONSchema(Suite, { io: "input" }),
     }),
     ...runRoutes(),
     ...modelRoutes(),
@@ -131,7 +131,7 @@ function runRoutes(): Array<Route> {
   return [
     route({
       method: "GET", path: "/api/run", readsRuns: true,
-      parameters: listed, output: z.array(RunRecord.shape.run),
+      parameters: listed, output: z.array(RunSummary),
       run: async (_params, context, out) => listRuns(await context.runsDir(out)),
     }),
     route({

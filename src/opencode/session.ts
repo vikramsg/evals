@@ -8,7 +8,7 @@ import { captureFiles, runSession } from "../environment.ts";
 import type { HarnessAdapter, SessionJob, SessionRunner } from "../environment.ts";
 import { parseJson } from "../json.ts";
 import { SessionReport } from "../models.ts";
-import type { Model, OpenCodeHarness, PermissionRule, SandboxEnvironment } from "../models.ts";
+import type { Model, OpenCodeHarness, SandboxEnvironment } from "../models.ts";
 import { sessionPolicy } from "../sandbox.ts";
 import type { openSandbox, Runtime, Sandbox, sessionRuntime } from "../sandbox.ts";
 import type { RunModelAccess, SessionLaunch } from "./host.ts";
@@ -23,7 +23,6 @@ export type OpenCodeEffects = { openSandbox: typeof openSandbox; sessionRuntime:
 type OpenCodeSessions = {
   launch: SessionLaunch;
   agent: string;
-  permissions: Array<PermissionRule>;
   /** Caps the agent's model steps per prompt, so a looping session cannot run up cost without bound. */
   maxStepsPerSession: number;
   /** A sandbox opened for the launch's allowed hosts; the runner disposes it. */
@@ -40,7 +39,7 @@ async function launchSession(sessions: OpenCodeSessions, job: SessionJob, enviro
     state: environment.state,
     launch: launch.request(sessions.agent, sessions.maxStepsPerSession),
     agent: sessions.agent,
-    permissions: sessions.permissions,
+    permissions: [...job.permissions],
     seed: [...job.seed],
     prompt: job.prompt,
     stopCondition: job.stopCondition,
@@ -95,7 +94,7 @@ function openCodeSessionRunner(sessions: OpenCodeSessions): SessionRunner {
 export function openCodeHarness(harness: OpenCodeHarness, openRunAccess: OpenRunAccess, effects: OpenCodeEffects): HarnessAdapter {
   return {
     // `claude-agent` sessions share one Claude subscription and its rate limits.
-    defaultConcurrency: harness.model.providerID === "claude-agent" ? 4 : 6,
+    defaultConcurrency: harness.concurrency ?? (harness.model.providerID === "claude-agent" ? 4 : 6),
     supportsSeed: true,
     async open(model, resources) {
       const opened = resources.use(await openRunAccess(model, harness.model));
@@ -105,7 +104,7 @@ export function openCodeHarness(harness: OpenCodeHarness, openRunAccess: OpenRun
           const runtime = await effects.sessionRuntime(entrypoint, repository, runs);
           // Disposing the runner closes the sandbox.
           const sandbox = await effects.openSandbox(opened.session.allowedHosts);
-          return owner.use(openCodeSessionRunner({ launch: opened.session, agent: harness.agent, permissions: harness.permissions, maxStepsPerSession, sandbox, runtime, sessionsRoot }));
+          return owner.use(openCodeSessionRunner({ launch: opened.session, agent: harness.agent, maxStepsPerSession, sandbox, runtime, sessionsRoot }));
         },
       };
     },

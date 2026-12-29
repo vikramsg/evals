@@ -1,29 +1,34 @@
-import { access, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { z } from "zod";
-import { ExperimentResult, RunRecord } from "../src/models.ts";
-import type { ContextChange, ContextOptimization, ContextScore, DefinitionInput, Model, OptimizationResult, Task } from "../src/models.ts";
+import { loadCandidate } from "../src/candidates.ts";
+import { applyEdits } from "../src/fixture.ts";
+import { ExperimentCommand, ExperimentResult, Judgment, RunRecord } from "../src/models.ts";
+import type { ContextChange, ContextScore, HarnessProfile, Model, OptimizationResult, SuiteInput } from "../src/models.ts";
 import { SessionRequest } from "../src/opencode/schema.ts";
 import type { AgyEffects } from "../src/agy/session.ts";
 import { openModelCaller, openRunAccess } from "../src/opencode/host.ts";
 import { run } from "../src/run.ts";
-import type { RunEffects, RunOptions } from "../src/run.ts";
+import type { RunEffects } from "../src/run.ts";
 import { fakeAgy } from "./agy/fakes.ts";
 import { fakeEffects, storedKey } from "./opencode/fakes.ts";
 
 const date = "2026-12-27T12:00:00.000Z";
-const id = "2026-12-27T120000Z";
+/** The ID of a run started at `date` whose random draw is 0.99. */
+const id = "2026-12-27T120000Z-fd70";
 const fixture = { baseCommit: "a".repeat(40), changeCommit: "b".repeat(40), exclude: [], baseEdits: [] };
 const model = { providerID: "azure", id: "model", variant: "low" } as const;
+const opencode: HarnessProfile = { kind: "opencode", model, agent: "build" };
+const agyHarness: HarnessProfile = { kind: "agy", model: "gemini-4-neon-high" };
 const change: ContextChange = { description: "Change the guidance", edits: [{ kind: "modify", path: "AGENTS.md", find: "base", replace: "new" }] };
-const optimization: ContextOptimization = { editablePaths: ["AGENTS.md"], trialsPerProposal: 2, maxProposals: 1 };
-const task: Task = {
-  execution: { prompt: "Do it", withheld: [], outcome: { kind: "response" }, candidates: { manual: { contextChange: change } } },
-  judgment: { task: "Do it", materials: "", example: "", checks: [{ id: "done", kind: "recall", question: "Is it done?", required: true }] },
-  experiment: { trialsPerVariant: 1, target: 1 },
-};
+const optimization = { editablePaths: ["AGENTS.md"], trialsPerProposal: 2, maxProposals: 1 };
+const rubric = { task: "Do it", materials: "", example: "", checks: [{ id: "done", kind: "recall" as const, question: "Is it done?", required: true }] };
+type TaskInput = SuiteInput["tasks"][string];
+const task: TaskInput = { execution: { prompt: "Do it", withheld: [], outcome: { kind: "response" } }, judgment: rubric, target: 1, trialsPerVariant: 1 };
+/** `task` with its own prompt. */
+const prompted = (prompt: string, base: TaskInput = task): TaskInput => ({ ...base, execution: { ...base.execution, prompt } });
 
 let root: string;
 beforeEach(async () => {
@@ -33,13 +38,13 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-function definition(tasks: DefinitionInput["tasks"]): DefinitionInput {
-  return { tasks, problem: "Agents leave tasks undone.", environment: { model }, execution: { fixture, harness: { kind: "opencode", model, agent: "build", permissions: [] } }, judgment: {} };
+function suite(tasks: SuiteInput["tasks"], extra: Partial<SuiteInput> = {}): SuiteInput {
+  return { problem: "Agents leave tasks undone.", fixture, tasks, ...extra };
 }
 
 function optimized(selectedChange: ContextChange | null): OptimizationResult {
   return {
-    starting: { score: 0, feedback: [] }, proposals: [], rejected: [], selectedChange,
+    starting: { score: 0, feedback: [] }, proposals: selectedChange ? [{ proposal: { id: "p1", contextChange: selectedChange }, score: 1, feedback: [] }] : [], rejected: [], selectedChange,
     cost: { searchUSD: 0, optimizerUSD: 0, trials: 0, optimizerCalls: 0 },
   };
 }
@@ -49,28 +54,55 @@ const noChange = async () => optimized(null);
 type Session = number | { costUSD: number; error: string };
 const overloaded = (costUSD: number): Session => ({ costUSD, error: "api (529): upstream overloaded" });
 
-async function fakeRun(
-  label: string,
-  authored: DefinitionInput,
-  optimize: RunEffects["optimize"],
+type FakeRunOptions = {
+  optimize?: RunEffects["optimize"];
   /** The session's cost, or its cost and OpenCode's error for a session that ends failed. */
-  onSession: (request: SessionRequest, signal: AbortSignal, count: number) => Session | Promise<Session> = () => 0,
-  agy: AgyEffects = fakeAgy().effects,
-) {
+  onSession?: (request: SessionRequest, signal: AbortSignal, count: number) => Session | Promise<Session>;
+  agy?: AgyEffects;
+  /** Random draws, used in order before 0.99 for every later draw. */
+  draws?: Array<number>;
+};
+
+/** The host repository: one `AGENTS.md` reading `base` in every commit. */
+async function git([command]: ReadonlyArray<string>): Promise<Buffer> {
+  switch (command) {
+    case "ls-tree": return Buffer.from("100644 blob 1111\tAGENTS.md\0");
+    case "cat-file": return Buffer.from("1111 blob 4\nbase\n");
+    default: return Buffer.alloc(0);
+  }
+}
+
+/** What a test changes in the command it runs: a pilot of every task within $1 unless it says otherwise. */
+type CommandOverrides = {
+  command?: ExperimentCommand["command"];
+  tasks?: { kind: "only"; ids: Array<string> } | { kind: "split"; split: "search" | "holdout" };
+  trials?: number;
+  concurrency?: number;
+  budgetUSD?: number;
+  resume?: string;
+  candidates?: Array<{ name: string; path: string }>;
+};
+
+/** The trials per variant `run.json` records for each task. */
+const recordedTrials = (record: RunRecord) => Object.values(z.record(z.string(), z.object({ experiment: z.object({ trialsPerVariant: z.number() }) })).parse(record.tasks)).map(({ experiment }) => experiment.trialsPerVariant);
+
+async function fakeRun(label: string, authored: SuiteInput, { optimize = noChange, onSession = () => 0, agy = fakeAgy().effects, draws = [] }: FakeRunOptions = {}) {
   const file = join(root, `${label}.mjs`);
   await writeFile(file, `export default async () => (${JSON.stringify(authored)});`);
+  const manual = join(root, "manual.json");
+  await writeFile(manual, JSON.stringify(change));
   const runsDir = join(root, label);
-  const out = join(runsDir, id);
   const seen = {
     signals: [] as Array<AbortSignal>, removed: false, disposed: false, interrupt: () => {}, credentialsRead: [] as Array<string>, logged: [] as Array<string>,
-    sandboxes: 0, opened: [] as Array<string>, firstPrint: Promise.withResolvers<string>(),
+    sandboxes: 0, opened: [] as Array<string>, firstPrint: Promise.withResolvers<string>(), printed: [] as Array<string>, requests: [] as Array<SessionRequest>,
+    agents: [] as Array<string>, judged: 0,
   };
   const effects: RunEffects = {
     agy,
     now: () => new Date(date),
-    random: () => 0.99,
+    random: () => draws.shift() ?? 0.99,
     optimize,
-    print: (line) => seen.firstPrint.resolve(line),
+    print: (line) => { seen.printed.push(line); seen.firstPrint.resolve(line); },
     progress: { write: (line) => void seen.logged.push(z.object({ msg: z.string() }).parse(JSON.parse(line)).msg) },
     onInterrupt: (interrupt) => {
       seen.interrupt = interrupt;
@@ -81,6 +113,8 @@ async function fakeRun(
       async run(_policy, { argv }, signal) {
         const request = SessionRequest.parse(JSON.parse(await readFile(argv.at(-1) ?? "", "utf8")));
         seen.signals.push(signal);
+        seen.requests.push(request);
+        seen.agents.push(await readFile(join(request.workspace, "AGENTS.md"), "utf8"));
         const session = await onSession(request, signal, seen.signals.length);
         const { costUSD, end } = typeof session === "number"
           ? { costUSD: session, end: { kind: "finished", outcome: "succeeded" } }
@@ -94,164 +128,340 @@ async function fakeRun(
       async [Symbol.asyncDispose]() { seen.disposed = true; },
     }),
   };
-  const options: RunOptions = {
-    repository: root, runsDir, definition: file, budgetUSD: 1, candidates: { kind: "all" },
-    git: async ([command]) => {
-      switch (command) {
-        case "ls-tree": return Buffer.from("100644 blob 1111\tAGENTS.md\0");
-        case "cat-file": return Buffer.from("1111 blob 4\nbase\n");
-        default: return Buffer.alloc(0);
-      }
-    },
-  };
   // OpenCode lists only the judge model and stores only an Azure key.
-  const opencode = (judgeModel: Model) => {
+  const opencodeEffects = (judgeModel: Model) => {
     const fake = fakeEffects({
       models: [judgeModel],
       providers: { azure: { settings: { baseURL: "https://model.invalid/v1" } } },
-      generate: async () => ({ text: '{"checks":{"done":{"passed":true,"reason":"done"}}}', cost: 0 }),
+      generate: async () => (seen.judged += 1, { text: '{"checks":{"done":{"passed":true,"reason":"done"}}}', cost: 0 }),
     }, { azure: JSON.stringify([storedKey("azure", "session-key")]) });
     seen.credentialsRead = fake.reads;
     return fake.effects;
   };
+  const out = (runId = id) => join(runsDir, runId);
   return {
-    out, seen,
-    start: (overrides: Partial<RunOptions> = {}) => run({ ...options, ...overrides }, {
-      openRunAccess: (judgeModel, sessionModel) => (seen.opened.push("run access"), openRunAccess(judgeModel, sessionModel, opencode(judgeModel))),
-      openModelCaller: (judgeModel) => (seen.opened.push("model caller"), openModelCaller(judgeModel, opencode(judgeModel))),
+    out: out(), seen, manual,
+    /** Runs `command`, a pilot of every task within $1 unless it says otherwise, on `harness`. */
+    start: (command: CommandOverrides = {}, harness: HarnessProfile = opencode) => run({
+      command: ExperimentCommand.parse({ command: "pilot", suite: file, budgetUSD: 1, tasks: { kind: "all" }, ...command }),
+      repository: root, runsDir, git, judge: model, harness: { name: harness.kind, profile: harness },
+    }, {
+      openRunAccess: (judgeModel, sessionModel) => (seen.opened.push("run access"), openRunAccess(judgeModel, sessionModel, opencodeEffects(judgeModel))),
+      openModelCaller: (judgeModel) => (seen.opened.push("model caller"), openModelCaller(judgeModel, opencodeEffects(judgeModel))),
     }, "/evals/cli.js", effects),
-    record: async () => RunRecord.parse(JSON.parse(await readFile(join(out, "run.json"), "utf8"))),
-    result: async (task: string) => ExperimentResult.parse(JSON.parse(await readFile(join(out, task, "result.json"), "utf8"))),
+    record: async (runId = id) => RunRecord.parse(JSON.parse(await readFile(join(out(runId), "run.json"), "utf8"))),
+    result: async (taskId: string, runId = id) => ExperimentResult.parse(JSON.parse(await readFile(join(out(runId), taskId, "result.json"), "utf8"))),
   };
 }
 
-test("a mismatched holdout consumer stops shared search before spend and still finalizes the run", async () => {
-  const consumer = { ...task, execution: { ...task.execution, candidates: { chosen: { search: "definition" as const } } } };
-  const different = { ...consumer, execution: { ...consumer.execution, fixture: { ...fixture, baseEdits: change.edits } } };
-  const work = await fakeRun("mismatch", {
-    ...definition({ study: consumer, holdout: different }), search: { tasks: ["study"], optimization }, holdout: ["holdout"],
-  }, async () => { throw new Error("optimizer called"); });
-  await expect(work.start()).rejects.toThrow(/editable files must start the same/);
-  expect(work.seen).toMatchObject({ signals: [], removed: true, disposed: true });
-  expect((await work.record()).totals.spentUSD).toBe(0);
-  await expect(access(join(work.out, "holdout", "result.json"))).rejects.toMatchObject({ code: "ENOENT" });
+/** The totals of a finished run's record. */
+function totals(record: RunRecord) {
+  if (record.status !== "finished") {
+    throw new Error("the run did not finish");
+  }
+  return record.totals;
+}
+
+/** A comparison with the `manual` candidate. */
+const compareManual = (work: { manual: string }, extra: CommandOverrides = {}): CommandOverrides => ({ command: "compare", candidates: [{ name: "manual", path: work.manual }], ...extra });
+
+test("a compare runs the baseline and each candidate blind, each candidate's trials on its changed context", async () => {
+  const work = await fakeRun("compare", suite({ study: { ...task, trialsPerVariant: 2 } }));
+  await work.start(compareManual(work));
+  expect([...work.seen.agents].sort()).toEqual(["base", "base", "new", "new"]);
+  expect(await work.result("study")).toMatchObject({ baseline: { trials: 2, scored: 2 }, candidates: { manual: { trials: 2, scored: 2, decision: "not-accepted" } } });
+  const record = await work.record();
+  expect(record.command === "compare" && record.candidates).toEqual({ manual: { source: "manual.json", contextChange: change } });
+  const judgments = z.array(Judgment).parse(JSON.parse(await readFile(join(work.out, "study", "judgments.json"), "utf8")));
+  expect(JSON.stringify(judgments)).not.toMatch(/study-|manual|baseline/);
 });
 
-test("shared and local optimizations are frozen before any comparison uses their changes", async () => {
-  const searcher = { ...task, execution: { ...task.execution, candidates: { chosen: { search: "definition" as const }, local: { optimization } } } };
-  let checked = 0;
-  const work = await fakeRun("frozen", {
-    ...definition({ study: searcher }), search: { tasks: ["study"], optimization },
-  }, async () => optimized(change), async () => {
-    for (const file of ["shared-search/optimization.json", "study/local/optimization.json"]) {
-      expect(JSON.parse(await readFile(join(work.out, file), "utf8"))).toMatchObject({ selectedChange: change });
-    }
-    checked += 1;
-    return 0;
-  });
+test("a pilot runs three trials of each task's baseline, whatever trials per variant the task sets for a compare", async () => {
+  const work = await fakeRun("pilot", suite({ study: { ...task, trialsPerVariant: 7 }, other: { ...task, trialsPerVariant: undefined } }));
   await work.start();
-  expect(checked).toBe(3);
-  expect(Object.keys((await work.result("study")).candidates)).toEqual(["chosen", "local"]);
+  expect(recordedTrials(await work.record())).toEqual([3, 3]);
+  expect((await work.result("study")).candidates).toEqual({});
+  const compared = await fakeRun("compare-trials", suite({ study: { ...task, trialsPerVariant: 2 }, other: { ...task, trialsPerVariant: undefined } }));
+  await compared.start(compareManual(compared, { budgetUSD: 10 }));
+  expect(recordedTrials(await compared.record())).toEqual([2, 5]);
+});
+
+test("each session gets the suite's permission rules followed by its task's own", async () => {
+  const suiteRule = { action: "question", resource: "*", effect: "deny" as const };
+  const taskRule = { action: "bash", resource: "git push*", effect: "deny" as const };
+  const work = await fakeRun("permissions", suite({ study: { ...task, execution: { ...task.execution, permissions: [taskRule] } }, other: prompted("Do other.") }, { permissions: [suiteRule] }));
+  await work.start({ trials: 1 });
+  expect(Object.fromEntries(work.seen.requests.map((request) => [request.prompt, request.permissions]))).toEqual({ "Do it": [suiteRule, taskRule], "Do other.": [suiteRule] });
+});
+
+test("a run started in the same second as another draws a new ID instead of sharing its directory", async () => {
+  const work = await fakeRun("same-second", suite({ study: task }), { draws: [0.99, 0.99, 0.5] });
+  await work.start({ trials: 1 });
+  await work.start({ trials: 1 });
+  expect((await readdir(join(root, "same-second"))).sort()).toEqual(["2026-12-27T120000Z-8000", id]);
+  expect((await work.record("2026-12-27T120000Z-8000")).run.id).toBe("2026-12-27T120000Z-8000");
 });
 
 test("a claude-agent session needs no OpenCode claude-agent sign-in", async () => {
-  const input = definition({ study: task });
-  const claude = { kind: "opencode" as const, model: { providerID: "claude-agent", id: "opus", variant: "medium" }, agent: "build", permissions: [] };
-  const work = await fakeRun("claude-session", { ...input, execution: { ...input.execution, harness: claude } }, noChange);
-  await work.start();
+  const claude: HarnessProfile = { kind: "opencode", model: { providerID: "claude-agent", id: "opus", variant: "medium" }, agent: "build" };
+  const work = await fakeRun("claude-session", suite({ study: task }));
+  await work.start(compareManual(work), claude);
   expect(work.seen.credentialsRead).toEqual(["azure"]);
   expect((await work.result("study")).candidates.manual).toBeDefined();
 });
 
-test("a baseline-only run still runs trials when an unselected search would skip the entire comparison", async () => {
-  const searcher = { ...task, execution: { ...task.execution, candidates: { local: { optimization } } } };
-  const input = definition({ study: searcher });
-  const skipped = await fakeRun("skipped", input, noChange);
-  const baseline = await fakeRun("baseline", input, noChange);
-
-  await skipped.start();
-  await baseline.start({ candidates: { kind: "baseline-only" } });
-  expect(skipped.seen.signals).toHaveLength(0);
-  expect((await skipped.result("study")).candidates.local?.decision).toBe("not-accepted");
-  expect(baseline.seen.signals).toHaveLength(1);
-  expect((await baseline.result("study")).candidates).toEqual({});
-});
-
 test("spending the budget stops new work without aborting sessions already started", async () => {
   const secondStarted = Promise.withResolvers<void>();
-  const work = await fakeRun("budget", definition({ study: task }), async () => optimized(null), async (_request, _signal, count) => {
-    if (count === 2) {
-      secondStarted.resolve();
-    }
-    await secondStarted.promise;
-    return 2;
+  const work = await fakeRun("budget", suite({ study: task }), {
+    onSession: async (_request, _signal, count) => {
+      if (count === 2) {
+        secondStarted.resolve();
+      }
+      await secondStarted.promise;
+      return 2;
+    },
   });
-  await work.start({ concurrency: 2, trials: 3, candidates: { kind: "baseline-only" } });
+  await work.start({ concurrency: 2, trials: 3 });
   expect(work.seen.signals.map((signal) => signal.aborted)).toEqual([false, false]);
-  expect((await work.record()).totals).toMatchObject({ spentUSD: 4, overBudget: true, stopped: false });
+  expect(totals(await work.record())).toMatchObject({ spentUSD: 4, overBudget: true, stopped: false });
 });
 
 test("a session OpenCode reports as failed runs once more, both sessions' costs are spent, and the trial is judged when the second succeeds", async () => {
-  const work = await fakeRun("retry", definition({ study: task }), noChange, (_request, _signal, count) => (count === 1 ? overloaded(0.25) : 0.5));
-  await work.start({ concurrency: 1, candidates: { kind: "baseline-only" } });
+  const work = await fakeRun("retry", suite({ study: task }), { onSession: (_request, _signal, count) => (count === 1 ? overloaded(0.25) : 0.5) });
+  await work.start({ concurrency: 1, trials: 1 });
   expect(work.seen.signals).toHaveLength(2);
   expect(work.seen.logged).toContain("trial retrying");
   expect((await work.result("study")).baseline).toMatchObject({ trials: 1, scored: 1 });
-  expect((await work.record()).totals.spentUSD).toBe(0.75);
-});
-
-/** Scores the starting context on one study trial and reports that score's cost as the search's, as the optimizer does. */
-const scoreStarting: RunEffects["optimize"] = async (_optimization, _search, _contexts, deps) => {
-  const score = await deps.evaluate(null, [{ task: "study", slot: 0 }]);
-  return { ...optimized(null), cost: { searchUSD: score.costUSD, optimizerUSD: 0, trials: 1, optimizerCalls: 0 } };
-};
-
-test("a retried search trial's search cost includes its failed session, as the run's spending does", async () => {
-  const searcher = { ...task, execution: { ...task.execution, candidates: { local: { optimization } } } };
-  const work = await fakeRun("retry-search", definition({ study: searcher }), scoreStarting, (_request, _signal, count) => (count === 1 ? overloaded(0.25) : 0.5));
-  await work.start();
-  expect(work.seen.signals).toHaveLength(2);
-  expect((await work.record()).totals).toMatchObject({ spentUSD: 0.75, searches: { "study/local": { searchUSD: 0.75 } } });
+  expect(totals(await work.record()).spentUSD).toBe(0.75);
 });
 
 test("a failed session whose own cost spends the budget does not run again, and its cost is spent once", async () => {
-  const work = await fakeRun("retry-budget", definition({ study: task }), noChange, () => overloaded(2));
-  await work.start({ concurrency: 1, candidates: { kind: "baseline-only" } });
+  const work = await fakeRun("retry-budget", suite({ study: task }), { onSession: () => overloaded(2) });
+  await work.start({ concurrency: 1, trials: 1 });
   expect(work.seen.signals).toHaveLength(1);
   expect(work.seen.logged).not.toContain("trial retrying");
-  expect((await work.record()).totals.spentUSD).toBe(2);
+  expect(totals(await work.record()).spentUSD).toBe(2);
 });
 
 test("a session that fails after SIGINT does not run again", async () => {
-  const work = await fakeRun("retry-interrupt", definition({ study: task }), noChange, () => {
-    work.seen.interrupt();
-    return overloaded(0);
+  const work = await fakeRun("retry-interrupt", suite({ study: task }), {
+    onSession: () => {
+      work.seen.interrupt();
+      return overloaded(0);
+    },
   });
-  await work.start({ concurrency: 1, candidates: { kind: "baseline-only" } });
+  await work.start({ concurrency: 1, trials: 1 });
   expect(work.seen.signals).toHaveLength(1);
   expect(work.seen.logged).not.toContain("trial retrying");
 });
 
 test("SIGINT cancels active work without running it again, cleans up the session and records a stopped run", async () => {
   let sessionRoot = "";
-  const work = await fakeRun("interrupt", definition({ study: task }), async () => optimized(null), (request, signal) => {
-    sessionRoot = dirname(dirname(request.state));
-    work.seen.interrupt();
-    signal.throwIfAborted();
-    return 0;
+  const work = await fakeRun("interrupt", suite({ study: task }), {
+    onSession: (request, signal) => {
+      sessionRoot = dirname(dirname(request.state));
+      work.seen.interrupt();
+      signal.throwIfAborted();
+      return 0;
+    },
   });
   await work.start({ concurrency: 1 });
   expect(work.seen.signals.map((signal) => signal.aborted)).toEqual([true]);
   expect(work.seen).toMatchObject({ removed: true, disposed: true });
-  expect((await work.record()).totals.stopped).toBe(true);
+  expect(totals(await work.record()).stopped).toBe(true);
   await expect(access(sessionRoot)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-/** A search task whose only candidate takes the definition's search. */
-const searchConsumer = (id: string): Task => ({ ...task, execution: { ...task.execution, prompt: `Do ${id}.`, candidates: { chosen: { search: "definition" } } } });
-/** A run of three search tasks, whose definition's search runs on all three. */
-const searchingThree = (optimize: RunEffects["optimize"], onSession?: Parameters<typeof fakeRun>[3]) =>
-  fakeRun("search-batch", { ...definition({ a: searchConsumer("a"), b: searchConsumer("b"), c: searchConsumer("c") }), search: { tasks: ["a", "b", "c"], optimization } }, optimize, onSession);
+test("tasks share the run's session slots, and a task records and prints its result while another task's session still runs", async () => {
+  const seenBySlow: Array<unknown> = [];
+  const work = await fakeRun("pooled", suite({ slow: prompted("Do slow."), fast: task }), {
+    onSession: async (request) => {
+      if (request.prompt === "Do slow.") {
+        // The slow session ends only once the fast task has printed its result.
+        seenBySlow.push(JSON.parse(await work.seen.firstPrint.promise), await work.result("fast"), await readFile(join(work.out, "fast", "assignment.json"), "utf8"));
+      }
+      return 0;
+    },
+  });
+  await work.start({ concurrency: 2, trials: 1 });
+  expect(work.seen.signals).toHaveLength(2);
+  expect(seenBySlow).toMatchObject([{ experimentId: "fast" }, { experimentId: "fast", baseline: { trials: 1, scored: 1 } }, expect.stringContaining("blindIds")]);
+  expect((await work.result("slow")).baseline).toMatchObject({ trials: 1, scored: 1 });
+});
+
+test("a task that fails stops other tasks' queued trials from starting, and their running sessions finish before the run rejects", async () => {
+  const failed = Promise.withResolvers<void>();
+  const work = await fakeRun("task-fails", suite({ failing: prompted("Do failing."), busy: prompted("Do busy."), queued: prompted("Do queued.") }), {
+    onSession: async (request) => {
+      if (request.prompt === "Do failing.") {
+        // The failing task's directory goes away, so recording its outcome fails once its session ends.
+        await rm(join(work.out, "failing"), { recursive: true });
+        setImmediate(() => setImmediate(() => failed.resolve()));
+      } else {
+        await failed.promise;
+      }
+      return 0;
+    },
+  });
+  await expect(work.start({ concurrency: 1, trials: 1 })).rejects.toThrow(/ENOENT/);
+  expect(work.seen.requests.map(({ prompt }) => prompt)).toEqual(["Do failing.", "Do busy."]);
+  expect(await readdir(join(work.out, "busy"))).toContain("outcome-busy-baseline-0.json");
+  expect(totals(await work.record()).stopped).toBe(false);
+});
+
+test("an agy run judges on the judge model alone and runs its sessions in agy, outside the sandbox", async () => {
+  const agy = fakeAgy();
+  const work = await fakeRun("agy", suite({ study: task }), { agy: agy.effects });
+  await work.start({ trials: 1 }, agyHarness);
+  expect(work.seen).toMatchObject({ opened: ["model caller"], sandboxes: 0, signals: [] });
+  expect(agy.starts).toHaveLength(1);
+  expect((await work.result("study")).baseline).toMatchObject({ trials: 1, scored: 1, passes: 1 });
+  const record = await work.record();
+  expect(record.execution.harness).toEqual(agyHarness);
+  expect(record.run.harness).toBe("agy");
+});
+
+/** A task with checks of each kind, with its own judge materials and example. */
+const graded = (taskId: string): TaskInput => ({
+  execution: { prompt: `Do ${taskId}.`, withheld: [], outcome: { kind: "response" } },
+  judgment: {
+    task: "Grade it.",
+    materials: `materials of ${taskId}`,
+    checks: [
+      { id: "done", question: "Is it done?", required: true, kind: "recall" },
+      { id: "short", question: "Is it short?", required: false, kind: "precision" },
+      { id: "kind", question: "Is it kind?", required: false },
+    ],
+    example: `example of ${taskId}`,
+  },
+  target: 2 / 3,
+  trialsPerVariant: 3,
+});
+const twoTasks = suite({ writing: graded("writing"), review: graded("review") });
+
+/** The concurrency a pilot of `authored` on `harness` records. */
+async function recordedConcurrency(label: string, harness: HarnessProfile, command: CommandOverrides = {}) {
+  const work = await fakeRun(label, twoTasks);
+  await work.start({ trials: 1, ...command }, harness);
+  const record = await work.record();
+  expect(record.execution).toMatchObject({ harness, sessionTimeoutMinutes: 30 });
+  return record.invocations[0]?.concurrency;
+}
+
+describe("task selection and record", () => {
+  test("runs and records only the selected tasks, with the trials override, their checks and no judge materials", async () => {
+    const work = await fakeRun("only", twoTasks);
+    await work.start({ tasks: { kind: "only", ids: ["review"] }, trials: 1 });
+    const record = await work.record();
+    expect(record.run.id).toBe(id);
+    expect(record.problem).toBe(twoTasks.problem);
+    expect(Object.keys(record.tasks)).toEqual(["review"]);
+    expect(record.tasks.review?.judgment.checks).toEqual({ required: ["done"], reported: ["short", "kind"], precision: ["short"], recall: ["done"] });
+    expect(JSON.stringify(record)).not.toMatch(/materials of|example of/);
+    expect((await work.result("review")).baseline.trials).toBe(1);
+    await expect(access(join(work.out, "writing"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("selects the suite's search or holdout tasks, and refuses an unknown task, naming the suite's tasks", async () => {
+    const held = suite({ a: task, b: prompted("Do b."), c: prompted("Do c.") }, { holdout: ["c"] });
+    const search = await fakeRun("split-search", held);
+    await search.start({ tasks: { kind: "split", split: "search" }, trials: 1 });
+    expect(Object.keys((await search.record()).tasks)).toEqual(["a", "b"]);
+    const holdout = await fakeRun("split-holdout", held);
+    await holdout.start({ tasks: { kind: "split", split: "holdout" }, trials: 1 });
+    expect(Object.keys((await holdout.record()).tasks)).toEqual(["c"]);
+    await expect((await fakeRun("missing", twoTasks)).start({ tasks: { kind: "only", ids: ["missing"] } })).rejects.toThrow(/no task missing; the suite declares writing, review/);
+  });
+
+  test("pools the holdout and records it only when every holdout task runs", async () => {
+    const held = suite({ a: task, b: prompted("Do b."), c: prompted("Do c.") }, { holdout: ["b", "c"] });
+    const all = await fakeRun("holdout-all", held);
+    await all.start(compareManual(all, { budgetUSD: 10 }));
+    const record = await all.record();
+    expect(record.command !== "search" && record.experiment.holdout).toEqual(["b", "c"]);
+    expect(JSON.parse(await readFile(join(all.out, "holdout.json"), "utf8"))).toMatchObject({ tasks: ["b", "c"], baseline: { trials: 2 }, candidates: { manual: { trials: 2 } } });
+    const one = await fakeRun("holdout-one", held);
+    await one.start({ tasks: { kind: "only", ids: ["b"] }, trials: 1 });
+    const partial = await one.record();
+    expect(partial.command !== "search" && partial.experiment.holdout).toBeUndefined();
+    await expect(access(join(one.out, "holdout.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("records the harness, and runs sessions four at a time on a Claude subscription, three on agy, six otherwise, or as the profile or command says", async () => {
+    const claude: HarnessProfile = { kind: "opencode", model: { providerID: "claude-agent", id: "opus", variant: "medium" }, agent: "build" };
+    expect(await recordedConcurrency("azure", opencode)).toBe(6);
+    expect(await recordedConcurrency("claude", claude)).toBe(4);
+    expect(await recordedConcurrency("agy-default", agyHarness)).toBe(3);
+    expect(await recordedConcurrency("profile", { ...opencode, concurrency: 2 })).toBe(2);
+    expect(await recordedConcurrency("override", { ...opencode, concurrency: 2 }, { concurrency: 1 })).toBe(1);
+  });
+
+  test("refuses to run a seeded task on agy, before any harness opens", async () => {
+    const seed = [{ role: "user" as const, text: "Hi" }, { role: "assistant" as const, text: "Hello" }];
+    const review = graded("review");
+    const seeded = suite({ writing: graded("writing"), review: { ...review, execution: { ...review.execution, seed } } });
+    const refused = await fakeRun("seeded-agy", seeded);
+    await expect(refused.start({}, agyHarness)).rejects.toThrow(/agy harness cannot continue a seeded conversation, which review need/);
+    expect(refused.seen.opened).toEqual([]);
+    const writing = await fakeRun("seeded-agy-writing", seeded);
+    await writing.start({ tasks: { kind: "only", ids: ["writing"] }, trials: 1 }, agyHarness);
+    expect(Object.keys((await writing.record()).tasks)).toEqual(["writing"]);
+  });
+
+  test("refuses a candidate that edits a task's withheld or outcome file, before any harness opens", async () => {
+    const withheld = { ...task, execution: { ...task.execution, withheld: ["AGENTS.md"] } };
+    const work = await fakeRun("clash", suite({ study: withheld }));
+    await expect(work.start(compareManual(work))).rejects.toThrow(/candidate manual edits AGENTS.md, a withheld or outcome file of task study/);
+    expect(work.seen.opened).toEqual([]);
+  });
+});
+
+describe("search", () => {
+  const searching = suite({ a: prompted("Do a."), b: prompted("Do b."), c: prompted("Do c.") }, { search: optimization, holdout: ["c"] });
+
+  test("writes the selected change as candidate.json and candidate.patch, which compare reads back alike, and runs no comparison", async () => {
+    const tasks: Array<ReadonlyArray<string>> = [];
+    const work = await fakeRun("search", searching, { optimize: async (_optimization, search) => (tasks.push(search.tasks), optimized(change)) });
+    await work.start({ command: "search" });
+    expect(tasks).toEqual([["a", "b"]]);
+    expect(JSON.parse(await readFile(join(work.out, "optimization.json"), "utf8"))).toMatchObject({ selectedChange: change });
+    const starting = new Map([["AGENTS.md", { content: Buffer.from("base"), executable: false }]]);
+    const fromJson = await loadCandidate("gepa", join(work.out, "candidate.json"));
+    const fromPatch = await loadCandidate("gepa", join(work.out, "candidate.patch"));
+    expect(fromJson).toEqual(change);
+    expect(applyEdits(starting, fromPatch.edits)).toEqual(applyEdits(starting, change.edits));
+    expect(JSON.parse(work.seen.printed.at(-1) ?? "")).toEqual({
+      search: { starting: 0, proposals: [{ id: "p1", score: 1 }], selected: "p1" },
+      candidate: { json: join(work.out, "candidate.json"), patch: join(work.out, "candidate.patch") },
+    });
+    expect((await readdir(work.out)).filter((name) => ["a", "b", "c"].includes(name))).toEqual([]);
+    const record = await work.record();
+    expect(record.command === "search" && record.search).toEqual(optimization);
+    expect(totals(record).search).toMatchObject({ selected: true });
+  });
+
+  test("writes no candidate when no change is selected", async () => {
+    const work = await fakeRun("search-none", searching);
+    await work.start({ command: "search" });
+    expect(JSON.parse(work.seen.printed.at(-1) ?? "")).toMatchObject({ candidate: null });
+    await expect(access(join(work.out, "candidate.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("refuses a holdout task, a suite without a search, and too few examples, before any harness opens", async () => {
+    const work = await fakeRun("search-refused", searching);
+    await expect(work.start({ command: "search", tasks: { kind: "only", ids: ["a", "c"] } })).rejects.toThrow(/search must not run on holdout task c/);
+    await expect((await fakeRun("no-search", suite({ a: task }))).start({ command: "search" })).rejects.toThrow(/no `search`/);
+    const single = suite({ a: task }, { search: { ...optimization, trialsPerProposal: 1 } });
+    await expect((await fakeRun("one-example", single)).start({ command: "search" })).rejects.toThrow(/at least two examples/);
+    expect(work.seen.opened).toEqual([]);
+  });
+});
+
+/** Scores the starting context on one search trial of `a` and reports that score's cost as the search's, as the optimizer does. */
+const scoreStarting: RunEffects["optimize"] = async (_optimization, _search, _contexts, deps) => {
+  const score = await deps.evaluate(null, [{ task: "a", slot: 0 }]);
+  return { ...optimized(null), cost: { searchUSD: score.costUSD, optimizerUSD: 0, trials: 1, optimizerCalls: 0 } };
+};
 
 /** An optimizer that scores the starting context on `examples` once, keeping the score, and selects no change. */
 function scoringOnce(examples: Parameters<Parameters<RunEffects["optimize"]>[3]["evaluate"]>[1]) {
@@ -263,231 +473,118 @@ function scoringOnce(examples: Parameters<Parameters<RunEffects["optimize"]>[3][
   return { optimize, scores };
 }
 
-test("search batch feedback follows the input example order, not the task execution order", async () => {
-  const order: Array<string> = [];
-  const scoring = scoringOnce([{ task: "b", slot: 3 }, { task: "a", slot: 2 }, { task: "b", slot: 1 }]);
-  const work = await searchingThree(scoring.optimize, (request) => (order.push(request.prompt), 1));
-  await work.start({ concurrency: 1, budgetUSD: 10 });
-  expect(order).toEqual(["Do a.", "Do b.", "Do b."]);
-  expect(scoring.scores).toMatchObject([{ kind: "scored", costUSD: 3 }]);
-  const [score] = scoring.scores;
-  expect(score?.kind === "scored" && score.feedback.map(({ trialId }) => trialId)).toEqual(["b-search-starting-3", "a-search-starting-2", "b-search-starting-1"]);
-});
+describe("search batches", () => {
+  const three = suite({ a: prompted("Do a."), b: prompted("Do b."), c: prompted("Do c.") }, { search: optimization });
+  const searchingThree = (options: FakeRunOptions) => fakeRun("search-batch", three, options);
 
-test("an incomplete search batch preserves incurred cost and never starts later tasks", async () => {
-  const order: Array<string> = [];
-  const scoring = scoringOnce(["c", "b", "a"].map((id) => ({ task: id, slot: 0 })));
-  const work = await searchingThree(scoring.optimize, (request) => (order.push(request.prompt), request.prompt === "Do b." ? overloaded(2) : 1));
-  await work.start({ concurrency: 1, budgetUSD: 10 });
-  expect(order).toEqual(["Do a.", "Do b.", "Do b."]);
-  expect(scoring.scores).toMatchObject([{ kind: "incomplete", costUSD: 5 }]);
-});
-
-test("search tasks of one batch run their trials at the same time, sharing the run's session slots", async () => {
-  const allStarted = Promise.withResolvers<void>();
-  const scoring = scoringOnce(["c", "a", "b"].map((id) => ({ task: id, slot: 0 })));
-  const work = await searchingThree(scoring.optimize, async (_request, _signal, count) => {
-    if (count === 3) {
-      allStarted.resolve();
-    }
-    await allStarted.promise;
-    return 1;
+  test("a retried search trial's search cost includes its failed session, as the run's spending does", async () => {
+    const work = await fakeRun("retry-search", suite({ a: task }, { search: optimization }), { optimize: scoreStarting, onSession: (_request, _signal, count) => (count === 1 ? overloaded(0.25) : 0.5) });
+    await work.start({ command: "search" });
+    expect(work.seen.signals).toHaveLength(2);
+    expect(totals(await work.record())).toMatchObject({ spentUSD: 0.75, search: { searchUSD: 0.75 } });
   });
-  await work.start({ concurrency: 3, budgetUSD: 10 });
-  const [score] = scoring.scores;
-  expect(score).toMatchObject({ kind: "scored", costUSD: 3 });
-  expect(score?.kind === "scored" && score.feedback.map(({ trialId }) => trialId)).toEqual(["c-search-starting-0", "a-search-starting-0", "b-search-starting-0"]);
-});
 
-test("tasks share the run's session slots, and a task records and prints its result while another task's session still runs", async () => {
-  const seenBySlow: Array<unknown> = [];
-  const work = await fakeRun("pooled", definition({ slow: { ...task, execution: { ...task.execution, prompt: "Do slow." } }, fast: task }), noChange, async (request) => {
-    if (request.prompt === "Do slow.") {
-      // The slow session ends only once the fast task has printed its result.
-      seenBySlow.push(JSON.parse(await work.seen.firstPrint.promise), await work.result("fast"), await readFile(join(work.out, "fast", "assignment.json"), "utf8"));
-    }
-    return 0;
+  test("search batch feedback follows the input example order, not the task execution order", async () => {
+    const order: Array<string> = [];
+    const scoring = scoringOnce([{ task: "b", slot: 3 }, { task: "a", slot: 2 }, { task: "b", slot: 1 }]);
+    const work = await searchingThree({ optimize: scoring.optimize, onSession: (request) => (order.push(request.prompt), 1) });
+    await work.start({ command: "search", concurrency: 1, budgetUSD: 10 });
+    expect(order).toEqual(["Do a.", "Do b.", "Do b."]);
+    expect(scoring.scores).toMatchObject([{ kind: "scored", costUSD: 3 }]);
+    const [score] = scoring.scores;
+    expect(score?.kind === "scored" && score.feedback.map(({ trialId }) => trialId)).toEqual(["b-search-starting-3", "a-search-starting-2", "b-search-starting-1"]);
   });
-  await work.start({ concurrency: 2, candidates: { kind: "baseline-only" } });
-  expect(work.seen.signals).toHaveLength(2);
-  expect(seenBySlow).toMatchObject([{ experimentId: "fast" }, { experimentId: "fast", baseline: { trials: 1, scored: 1 } }, expect.stringContaining("blindIds")]);
-  expect((await work.result("slow")).baseline).toMatchObject({ trials: 1, scored: 1 });
-});
 
-test("a task that fails stops other tasks' queued trials from starting, and their running sessions finish before the run rejects", async () => {
-  const sessionStarted = Promise.withResolvers<void>();
-  const sessionMayEnd = Promise.withResolvers<void>();
-  const failing = { ...task, execution: { ...task.execution, prompt: "Do failing.", candidates: { local: { optimization } } } };
-  const work = await fakeRun("task-fails", definition({ busy: task, failing }), async () => {
-    await sessionStarted.promise;
-    // The session ends only after the failure has reached the run's pools.
-    setImmediate(() => sessionMayEnd.resolve());
-    throw new Error("search failed");
-  }, async () => {
-    sessionStarted.resolve();
-    await sessionMayEnd.promise;
-    return 0;
+  test("an incomplete search batch preserves incurred cost and never starts later tasks", async () => {
+    const order: Array<string> = [];
+    const scoring = scoringOnce(["c", "b", "a"].map((taskId) => ({ task: taskId, slot: 0 })));
+    const work = await searchingThree({ optimize: scoring.optimize, onSession: (request) => (order.push(request.prompt), request.prompt === "Do b." ? overloaded(2) : 1) });
+    await work.start({ command: "search", concurrency: 1, budgetUSD: 10 });
+    expect(order).toEqual(["Do a.", "Do b.", "Do b."]);
+    expect(scoring.scores).toMatchObject([{ kind: "incomplete", costUSD: 5 }]);
   });
-  await expect(work.start({ concurrency: 1 })).rejects.toThrow("search failed");
-  // The busy task's baseline and candidate trials share one slot: only the first started, and its outcome was recorded.
-  expect(work.seen.signals).toHaveLength(1);
-  expect((await readdir(join(work.out, "busy"))).filter((name) => name.startsWith("outcome-"))).toHaveLength(1);
-  expect((await work.record()).totals.stopped).toBe(false);
+
+  test("search tasks of one batch run their trials at the same time, sharing the run's session slots", async () => {
+    const allStarted = Promise.withResolvers<void>();
+    const scoring = scoringOnce(["c", "a", "b"].map((taskId) => ({ task: taskId, slot: 0 })));
+    const work = await searchingThree({
+      optimize: scoring.optimize,
+      onSession: async (_request, _signal, count) => {
+        if (count === 3) {
+          allStarted.resolve();
+        }
+        await allStarted.promise;
+        return 1;
+      },
+    });
+    await work.start({ command: "search", concurrency: 3, budgetUSD: 10 });
+    const [score] = scoring.scores;
+    expect(score).toMatchObject({ kind: "scored", costUSD: 3 });
+    expect(score?.kind === "scored" && score.feedback.map(({ trialId }) => trialId)).toEqual(["c-search-starting-0", "a-search-starting-0", "b-search-starting-0"]);
+  });
 });
 
-test("an agy run judges on the environment's model alone and runs its sessions in agy, outside the sandbox", async () => {
-  const input = definition({ study: task });
-  const agy = fakeAgy();
-  const harness = { kind: "agy" as const, model: "gemini-4-neon-high", permissions: [] };
-  const work = await fakeRun("agy", { ...input, execution: { ...input.execution, harness } }, noChange, () => 0, agy.effects);
-  await work.start({ candidates: { kind: "baseline-only" } });
-  expect(work.seen).toMatchObject({ opened: ["model caller"], sandboxes: 0, signals: [] });
-  expect(agy.starts).toHaveLength(1);
-  expect((await work.result("study")).baseline).toMatchObject({ trials: 1, scored: 1, passes: 1 });
-  const record = await work.record();
-  expect(record.execution.harness).toEqual(harness);
-  expect(record.experiment.orchestration.concurrency).toBe(3);
-});
-
-/** A task with a given and an optimized candidate, three trials, and checks of each kind. */
-const twoCandidates = (id: string): Task => ({
-  execution: { prompt: `Do ${id}.`, withheld: [], outcome: { kind: "response" }, candidates: { manual: { contextChange: change }, gepa: { optimization } } },
-  judgment: {
-    task: "Grade it.",
-    materials: `materials of ${id}`,
-    checks: [
-      { id: "done", question: "Is it done?", required: true, kind: "recall" },
-      { id: "short", question: "Is it short?", required: false, kind: "precision" },
-      { id: "kind", question: "Is it kind?", required: false },
-    ],
-    example: `example of ${id}`,
-  },
-  experiment: { trialsPerVariant: 3, target: 2 / 3 },
-});
-const twoTasks = definition({ writing: twoCandidates("writing"), review: twoCandidates("review") });
-/** `authored` running its sessions on `harness`. */
-const onHarness = (authored: DefinitionInput, harness: DefinitionInput["execution"]["harness"]): DefinitionInput => ({ ...authored, execution: { ...authored.execution, harness } });
-const agyHarness = { kind: "agy" as const, model: "gemini-4-neon-high", permissions: [] };
-
-/** The concurrency a baseline-only run of `authored` records, checking that it records the harness. */
-async function recordedConcurrency(label: string, authored: DefinitionInput, overrides: Partial<RunOptions> = {}) {
-  const work = await fakeRun(label, authored, noChange);
-  await work.start({ candidates: { kind: "baseline-only" }, ...overrides });
-  const record = await work.record();
-  expect(record.execution).toMatchObject({ harness: authored.execution.harness, sessionTimeoutMinutes: 30 });
-  return record.experiment.orchestration.concurrency;
+/** Resolves once `seen` has made `count` judge calls. */
+async function judgedAtLeast(seen: { judged: number }, count: number): Promise<void> {
+  if (seen.judged < count) {
+    await new Promise(setImmediate);
+    await judgedAtLeast(seen, count);
+  }
 }
 
-describe("run selection and record", () => {
-  test("runs and records only the selected task, with the trials override, its checks and no judge materials", async () => {
-    const work = await fakeRun("only", twoTasks, noChange);
-    await work.start({ only: "review", trials: 1, candidates: { kind: "baseline-only" } });
+describe("resume", () => {
+  test("skips a complete task and resumes a task whose result is incomplete because the budget ran out, adding the invocation to the record", async () => {
+    let costOfB = 2;
+    const work = await fakeRun("resume-budget", suite({ a: prompted("Do a."), b: prompted("Do b.") }, { holdout: ["a", "b"] }), {
+      // b's session ends only once both of a's outcomes are being judged.
+      onSession: async (request) => (request.prompt === "Do b." ? (await judgedAtLeast(work.seen, 2), costOfB) : 0),
+    });
+    // b's first session spends the budget, so its outcome is not judged, its second trial never starts and its result is incomplete.
+    await work.start({ concurrency: 1, trials: 2 });
+    expect((await work.result("a")).baseline).toMatchObject({ trials: 2, scored: 2 });
+    expect((await work.result("b")).baseline).toMatchObject({ trials: 2, scored: 0, passRate: null });
+    const before = work.seen.requests.length;
+    costOfB = 0;
+    await work.start({ concurrency: 1, trials: 2, budgetUSD: 10, resume: id });
+    expect(work.seen.requests.slice(before).map(({ prompt }) => prompt)).toEqual(["Do b."]);
+    expect((await work.result("b")).baseline).toMatchObject({ trials: 2, scored: 2, passes: 2 });
+    expect(JSON.parse(await readFile(join(work.out, "holdout.json"), "utf8"))).toMatchObject({ baseline: { trials: 4, passes: 4 } });
     const record = await work.record();
-    expect(record.run.id).toBe(id);
-    expect(Object.keys(record.tasks)).toEqual(["review"]);
-    expect(record.tasks.review?.experiment.trialsPerVariant).toBe(1);
-    expect(record.tasks.review?.judgment.checks).toEqual({ required: ["done"], reported: ["short", "kind"], precision: ["short"], recall: ["done"] });
-    expect(JSON.stringify(record)).not.toMatch(/materials of|example of/);
-    expect((await work.result("review")).baseline.trials).toBe(1);
-    await expect(access(join(work.out, "writing"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(record.invocations.map((invocation) => invocation.status === "finished" && [invocation.budgetUSD, invocation.spentUSD, invocation.overBudget])).toEqual([[1, 2, true], [10, 0, false]]);
+    expect(totals(record)).toMatchObject({ spentUSD: 2, overBudget: false });
+    expect(work.seen.logged).toContain("task already complete");
   });
 
-  test("records the definition's problem statement, and every task with its own trials when none is selected", async () => {
-    const work = await fakeRun("all", twoTasks, noChange);
-    await work.start({ candidates: { kind: "baseline-only" } });
-    const record = await work.record();
-    expect(record.problem).toBe(twoTasks.problem);
-    expect(Object.values(record.tasks).map((selected) => selected.experiment.trialsPerVariant)).toEqual([3, 3]);
+  test("keeps captured outcomes and their scored judgments, judges a captured outcome without one, and reruns a trial without an outcome", async () => {
+    const work = await fakeRun("resume-partial", suite({ a: task }));
+    await work.start({ trials: 3 });
+    const dir = join(work.out, "a");
+    const kept = z.object({ blindId: z.string() }).parse(JSON.parse(await readFile(join(dir, "judgment-a-baseline-0.json"), "utf8")));
+    // As if the run stopped before the task ended: one trial without an outcome, one outcome not yet judged.
+    await writeFile(join(dir, "outcome-a-baseline-1.json"), JSON.stringify({ kind: "error", trialId: "a-baseline-1", error: "not started: the run was stopped or the budget was spent" }));
+    await unlink(join(dir, "judgment-a-baseline-2.json"));
+    await unlink(join(dir, "result.json"));
+    const [sessions, judged] = [work.seen.requests.length, work.seen.judged];
+    await work.start({ trials: 3, resume: id });
+    expect(work.seen.requests.length - sessions).toBe(1);
+    expect(work.seen.judged - judged).toBe(2);
+    const judgments = z.array(Judgment).parse(JSON.parse(await readFile(join(dir, "judgments.json"), "utf8")));
+    expect(judgments.map(({ blindId }) => blindId)).toContain(kept.blindId);
+    expect((await work.result("a")).baseline).toMatchObject({ trials: 3, scored: 3 });
+    const assignment = z.object({ order: z.array(z.string()) }).parse(JSON.parse(await readFile(join(dir, "assignment.json"), "utf8")));
+    expect(assignment.order).toEqual(["a-baseline-0", "a-baseline-2", "a-baseline-1"]);
   });
 
-  test("refuses an unknown task, naming the definition's tasks", async () => {
-    await expect((await fakeRun("missing", twoTasks, noChange)).start({ only: "missing" })).rejects.toThrow(/writing, review/);
+  test("refuses, before any harness opens, a run that differs in its trials, harness or candidates, or does not exist", async () => {
+    const work = await fakeRun("resume-mismatch", suite({ a: task }));
+    await work.start(compareManual(work, { trials: 1 }));
+    const opened = work.seen.opened.length;
+    await expect(work.start(compareManual(work, { trials: 2, resume: id }))).rejects.toThrow(/differs from it in the trials per variant of task a/);
+    await expect(work.start(compareManual(work, { trials: 1, resume: id }), agyHarness)).rejects.toThrow(/differs from it in the harness/);
+    await writeFile(work.manual, JSON.stringify({ ...change, description: "Other guidance" }));
+    await expect(work.start(compareManual(work, { trials: 1, resume: id }))).rejects.toThrow(/differs from it in the candidates/);
+    await expect(work.start({ trials: 1, resume: id })).rejects.toThrow(/differs from it in the command \(it is a compare\), the candidates/);
+    await expect(work.start({ resume: "2026-12-27T120000Z-0000" })).rejects.toThrow(/ENOENT|no recorded run/);
+    expect(work.seen.opened.length).toBe(opened);
   });
-
-  test("runs and records only the named candidates, none for a baseline-only run, and refuses a name no task has", async () => {
-    const named = await fakeRun("named", twoTasks, noChange);
-    await named.start({ candidates: { kind: "named", names: ["manual"] } });
-    expect(Object.values((await named.record()).tasks).map((selected) => Object.keys(selected.execution.candidates))).toEqual([["manual"], ["manual"]]);
-    expect(Object.keys((await named.result("review")).candidates)).toEqual(["manual"]);
-    const baseline = await fakeRun("baseline-only", twoTasks, noChange);
-    await baseline.start({ candidates: { kind: "baseline-only" } });
-    expect(Object.values((await baseline.record()).tasks).map((selected) => selected.execution.candidates)).toEqual([{}, {}]);
-    await expect((await fakeRun("other", twoTasks, noChange)).start({ candidates: { kind: "named", names: ["other"] } })).rejects.toThrow(/none of the candidates other/);
-  });
-
-  test("records the harness, and runs sessions four at a time on a Claude subscription, three on agy by default, else six", async () => {
-    const claude = { kind: "opencode" as const, model: { providerID: "claude-agent", id: "opus", variant: "medium" }, agent: "build", permissions: [] };
-    expect(await recordedConcurrency("azure", twoTasks)).toBe(6);
-    expect(await recordedConcurrency("claude", onHarness(twoTasks, claude))).toBe(4);
-    expect(await recordedConcurrency("agy-default", onHarness(twoTasks, agyHarness))).toBe(3);
-    expect(await recordedConcurrency("override", twoTasks, { concurrency: 1 })).toBe(1);
-  });
-
-  test("refuses to run a seeded task on agy, before any session", async () => {
-    const seed = [{ role: "user" as const, text: "Hi" }, { role: "assistant" as const, text: "Hello" }];
-    const review = twoCandidates("review");
-    const seeded = definition({ writing: twoCandidates("writing"), review: { ...review, execution: { ...review.execution, seed } } });
-    const refused = await fakeRun("seeded-agy", onHarness(seeded, agyHarness), noChange);
-    await expect(refused.start()).rejects.toThrow(/agy harness cannot continue a seeded conversation, which review need/);
-    expect(refused.seen.opened).toEqual([]);
-    const writing = await fakeRun("seeded-agy-writing", onHarness(seeded, agyHarness), noChange);
-    await writing.start({ only: "writing", candidates: { kind: "baseline-only" } });
-    expect(Object.keys((await writing.record()).tasks)).toEqual(["writing"]);
-    const opencode = await fakeRun("seeded-opencode", seeded, noChange);
-    await opencode.start({ candidates: { kind: "baseline-only" } });
-    expect(Object.keys((await opencode.record()).tasks)).toEqual(["writing", "review"]);
-  });
-});
-
-/** A task whose optimized candidate takes the definition's search. */
-const sharedTask = (id: string): Task => ({ ...twoCandidates(id), execution: { prompt: `Do ${id}.`, withheld: [], outcome: { kind: "response" }, candidates: { gepa: { search: "definition" }, manual: { contextChange: change } } } });
-
-describe("run with a definition search", () => {
-  const searching: DefinitionInput = {
-    ...definition({ a: sharedTask("a"), b: sharedTask("b"), c: sharedTask("c") }),
-    search: { tasks: ["a", "b"], optimization: { ...optimization, trialsPerProposal: 1 } },
-    holdout: ["c"],
-  };
-  /** The search and holdout a run of `searching` records with `overrides`. */
-  const recorded = async (label: string, overrides: Partial<RunOptions>) => {
-    const work = await fakeRun(label, searching, noChange);
-    await work.start({ budgetUSD: 10, ...overrides });
-    const { search, holdout } = (await work.record()).experiment;
-    return { search, holdout };
-  };
-
-  test("records the search and the holdout, and refuses one task whose candidates need the search", async () => {
-    expect(await recorded("search", {})).toEqual({ search: searching.search, holdout: ["c"] });
-    await expect((await fakeRun("search-c", searching, noChange)).start({ only: "c" })).rejects.toThrow(/needs the definition's search, which runs on a, b/);
-  });
-
-  test("runs one task whose selected candidates need no search, and records the holdout only when all its tasks run", async () => {
-    expect(await recorded("one-manual", { only: "a", candidates: { kind: "named", names: ["manual"] } })).toEqual({ search: undefined, holdout: undefined });
-    expect(await recorded("one-baseline", { only: "a", candidates: { kind: "baseline-only" } })).toEqual({ search: undefined, holdout: undefined });
-    expect((await recorded("holdout-baseline", { only: "c", candidates: { kind: "baseline-only" } })).holdout).toEqual(["c"]);
-  });
-
-  test("runs no search when no selected candidate uses it", async () => {
-    expect((await recorded("no-search-manual", { candidates: { kind: "named", names: ["manual"] } })).search).toBeUndefined();
-    expect((await recorded("no-search-baseline", { candidates: { kind: "baseline-only" } })).search).toBeUndefined();
-  });
-});
-
-test("a candidate compares its optimization's or its definition search's selected change, and is not compared when the search selected none", async () => {
-  const searcher = { ...task, execution: { ...task.execution, candidates: { chosen: { search: "definition" as const }, local: { optimization }, manual: { contextChange: change } } } };
-  const authored = { ...definition({ study: searcher }), search: { tasks: ["study"], optimization } };
-  const problems: Array<string> = [];
-  const compared = await fakeRun("compared", authored, async (_optimization, search) => {
-    problems.push(search.problem);
-    return optimized(change);
-  });
-  await compared.start({ budgetUSD: 10 });
-  const selected = (await compared.result("study")).candidates;
-  expect([selected.chosen?.trials, selected.local?.trials, selected.manual?.trials]).toEqual([1, 1, 1]);
-  // Both the definition's search and the candidate's own optimization address the definition's problem.
-  expect(problems).toEqual([authored.problem, authored.problem]);
-  const none = await fakeRun("none-selected", authored, noChange);
-  await none.start({ budgetUSD: 10 });
-  const skipped = (await none.result("study")).candidates;
-  expect([skipped.chosen?.trials, skipped.local?.trials, skipped.manual?.trials]).toEqual([0, 0, 1]);
 });

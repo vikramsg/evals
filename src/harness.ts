@@ -7,7 +7,7 @@ import type { AgyEffects } from "./agy/session.ts";
 import type { ResolveCredential } from "./credentials.ts";
 import type { HarnessAdapter } from "./environment.ts";
 import type { SingleModelAccess } from "./model-calls.ts";
-import type { ExecutionHarness, Model } from "./models.ts";
+import type { HarnessProfile, Model } from "./models.ts";
 import type { OpenCodeEffects, OpenRunAccess } from "./opencode/session.ts";
 
 /** Opens the run's judge and optimizer model, with the sign-in of an OpenCode harness's session model when it has one. */
@@ -21,8 +21,8 @@ export type RunAccess = {
 /** The host effects a harness's sessions may use. */
 export type SessionEffects = OpenCodeEffects & { agy: AgyEffects };
 
-/** The adapter of the harness a definition names, opening its model through `access`. */
-export async function harnessAdapter(harness: ExecutionHarness, access: RunAccess, effects: SessionEffects): Promise<HarnessAdapter> {
+/** The adapter of the harness profile a run uses, opening its model through `access`. */
+export async function harnessAdapter(harness: HarnessProfile, access: RunAccess, effects: SessionEffects): Promise<HarnessAdapter> {
   switch (harness.kind) {
     case "opencode": {
       const { openCodeHarness } = await import("./opencode/session.ts");
