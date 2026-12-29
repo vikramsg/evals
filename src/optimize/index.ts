@@ -77,6 +77,30 @@ function changeOf(contexts: ReadonlyArray<Context>, texts: ReadonlyArray<string>
   return edits.length === 0 ? null : { description, edits };
 }
 
+/** The record of `texts`, made on first sight; texts that change the contexts count as the next proposal. */
+function entryFor({ evaluated, texts, contexts, maxProposals, fail, description }: {
+  evaluated: SearchProgress["evaluated"];
+  texts: ReadonlyArray<string>;
+  contexts: ReadonlyArray<Context>;
+  maxProposals: number;
+  fail: (error: Error) => never;
+  description: string;
+}): Evaluation {
+  const key = JSON.stringify(texts);
+  const known = evaluated.get(key);
+  if (known) {
+    return known;
+  }
+  const change = changeOf(contexts, texts, description);
+  const proposals = [...evaluated.values()].filter((value) => value.proposal !== null).length;
+  if (change && proposals >= maxProposals) {
+    fail(new Error(`the optimizer asked to evaluate more than ${maxProposals} proposals`));
+  }
+  const entry: Evaluation = { proposal: change ? { id: `p${proposals + 1}`, contextChange: change } : null, examples: new Map() };
+  evaluated.set(key, entry);
+  return entry;
+}
+
 /**
  * Scores texts on examples, running fresh trials only for (text, example) pairs not yet scored. `description` names
  * the optimizer in each proposal's change.
@@ -91,23 +115,6 @@ function proposalEvaluator(
   description: string,
 ): EvaluateTexts {
   const { evaluated, cost } = progress;
-
-  /** The record of `texts`, made on first sight; texts that change the contexts count as the next proposal. */
-  const entryFor = (texts: ReadonlyArray<string>): Evaluation => {
-    const key = JSON.stringify(texts);
-    const known = evaluated.get(key);
-    if (known) {
-      return known;
-    }
-    const change = changeOf(contexts, texts, description);
-    const proposals = [...evaluated.values()].filter((value) => value.proposal !== null).length;
-    if (change && proposals >= optimization.maxProposals) {
-      fail(new Error(`the optimizer asked to evaluate more than ${optimization.maxProposals} proposals`));
-    }
-    const entry: Evaluation = { proposal: change ? { id: `p${proposals + 1}`, contextChange: change } : null, examples: new Map() };
-    evaluated.set(key, entry);
-    return entry;
-  };
 
   /** Runs trials of `entry` on `missing` and records their feedback and cost, halting on a perfect score or ACE's cap. */
   const scoreMissing = async (entry: Evaluation, missing: ReadonlyArray<Example>): Promise<void> => {
@@ -139,7 +146,7 @@ function proposalEvaluator(
     if (missing.length > 0 && progress.halt) {
       throw new Error("not started: the search already ended");
     }
-    const entry = entryFor(texts);
+    const entry = entryFor({ evaluated, texts, contexts, maxProposals: optimization.maxProposals, fail, description });
     if (missing.length > 0) {
       await scoreMissing(entry, missing);
     }

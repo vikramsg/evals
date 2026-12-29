@@ -192,10 +192,17 @@ export function planFixture(
   const baseKept = kept(base);
   const baseEdited = applyEdits(baseKept, fixture.baseEdits);
   const committed = contextChange ? applyEdits(baseEdited, contextChange.edits) : baseEdited;
-  const changeKept = kept(change);
+  const edited = new Set([...(contextChange?.edits ?? []), ...fixture.baseEdits].map((edit) => edit.path));
+  return { committed, uncommitted: uncommittedChange(base, baseKept, kept(change), withheld, edited) };
+}
+
+/**
+ * The task's change from `base` to `changeKept`, without withheld paths: new content, or null for a deleted file. Fails
+ * on a changed path the fixture also edits.
+ */
+function uncommittedChange(base: Tree, baseKept: Tree, changeKept: Tree, withheld: ReadonlyArray<string>, edited: ReadonlySet<string>): Map<string, FileEntry | null> {
   const uncommitted = new Map<string, FileEntry | null>();
-  const changedPaths = new Set([...baseKept.keys(), ...changeKept.keys()]);
-  for (const path of changedPaths) {
+  for (const path of new Set([...baseKept.keys(), ...changeKept.keys()])) {
     if (withheld.includes(path)) {
       continue;
     }
@@ -204,12 +211,12 @@ export function planFixture(
     if (before && after && before.content.equals(after.content) && before.executable === after.executable) {
       continue;
     }
-    if (contextChange?.edits.some((edit) => edit.path === path) || fixture.baseEdits.some((edit) => edit.path === path)) {
+    if (edited.has(path)) {
       throw new Error(`${path} is both edited in the fixture and part of the task's change`);
     }
     uncommitted.set(path, after);
   }
-  return { committed, uncommitted };
+  return uncommitted;
 }
 
 /** Reads a starting context file from a plan with the starting context. Fails when the file does not exist. */

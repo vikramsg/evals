@@ -325,52 +325,51 @@ export const Environment = z.object({ model: Model, sessionModel: Model.optional
 /** Whether a task's candidate runs the definition's search. */
 const runsDefinitionSearch = (task: Task) => Object.values(task.execution.candidates).some((candidate) => "search" in candidate);
 
+/** What is wrong with how a definition's search and holdout name its tasks. */
+function definitionIssues({ search, holdout, tasks }: z.infer<typeof DefinitionObject>): Array<string> {
+  const shared = Object.entries(tasks).filter(([, task]) => runsDefinitionSearch(task));
+  return [
+    ...Object.entries(tasks).flatMap(([id, task]) => (Object.keys(task.execution.candidates).length === 0 ? [`task ${id} needs at least one candidate`] : [])),
+    ...(shared.length > 0 && !search ? ["a candidate that runs the definition's search needs the definition's search"] : []),
+    ...(search ? searchIssues(search, tasks, shared) : []),
+    ...(holdout ?? []).flatMap((id) => (!tasks[id] || search?.tasks.includes(id) ? [`holdout task ${id} must be a task the search does not run on`] : [])),
+  ];
+}
+
+function searchIssues(search: DefinitionSearch, tasks: Record<string, Task>, shared: ReadonlyArray<[string, Task]>): Array<string> {
+  return [
+    ...search.tasks.flatMap((id) => {
+      const task = tasks[id];
+      return !task || !runsDefinitionSearch(task) ? [`search task ${id} must be a task with a candidate that runs the definition's search`] : [];
+    }),
+    // The selected change runs in every task with such a candidate, not only the tasks the search runs on.
+    ...shared.flatMap(([id, task]) => (editableIsNotOutcome(search.optimization.editablePaths, task.execution) ? [] : [`editable paths must not be task ${id}'s outcome files or withheld files`])),
+  ];
+}
+
 /** What agents do wrong, the failure an experiment tests context changes against, in one or two plain sentences. */
 const Problem = z.string().trim().min(1);
+
+/** A definition's fields, before the checks across its search, holdout and tasks. */
+const DefinitionObject = z.object({
+  problem: Problem,
+  environment: Environment,
+  execution: z.object({ harness: ExecutionHarness, fixture: FixtureSource }),
+  judgment: z.object({ reference: Reference.optional() }),
+  search: DefinitionSearch.optional(),
+  holdout: Holdout.optional(),
+  tasks: z.record(TaskId, Task).refine((tasks) => Object.keys(tasks).length > 0, "a definition needs at least one task"),
+});
 
 /**
  * What an experiment definition's default export resolves to: the problem it tests, the parts every task shares, and
  * the tasks by ID.
  */
-export const Definition = z
-  .object({
-    problem: Problem,
-    environment: Environment,
-    execution: z.object({ harness: ExecutionHarness, fixture: FixtureSource }),
-    judgment: z.object({ reference: Reference.optional() }),
-    search: DefinitionSearch.optional(),
-    holdout: Holdout.optional(),
-    tasks: z.record(TaskId, Task).refine((tasks) => Object.keys(tasks).length > 0, "a definition needs at least one task"),
-  })
-  .superRefine(({ search, holdout, tasks }, context) => {
-    const issue = (message: string) => context.addIssue({ code: "custom", message });
-    for (const [id, task] of Object.entries(tasks)) {
-      if (Object.keys(task.execution.candidates).length === 0) {
-        issue(`task ${id} needs at least one candidate`);
-      }
-    }
-    const shared = Object.entries(tasks).filter(([, task]) => runsDefinitionSearch(task));
-    if (shared.length > 0 && !search) {
-      issue("a candidate that runs the definition's search needs the definition's search");
-    }
-    for (const id of search?.tasks ?? []) {
-      const task = tasks[id];
-      if (!task || !runsDefinitionSearch(task)) {
-        issue(`search task ${id} must be a task with a candidate that runs the definition's search`);
-      }
-    }
-    // The selected change runs in every task with such a candidate, not only the tasks the search runs on.
-    for (const [id, task] of shared) {
-      if (search && !editableIsNotOutcome(search.optimization.editablePaths, task.execution)) {
-        issue(`editable paths must not be task ${id}'s outcome files or withheld files`);
-      }
-    }
-    for (const id of holdout ?? []) {
-      if (!tasks[id] || search?.tasks.includes(id)) {
-        issue(`holdout task ${id} must be a task the search does not run on`);
-      }
-    }
-  });
+export const Definition = DefinitionObject.superRefine((definition, context) => {
+  for (const message of definitionIssues(definition)) {
+    context.addIssue({ code: "custom", message });
+  }
+});
 export type Definition = z.infer<typeof Definition>;
 export type DefinitionInput = z.input<typeof Definition>;
 

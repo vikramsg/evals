@@ -1,6 +1,7 @@
 /** The private request file the host sends to one sandboxed session runner, and the credentials it can carry. */
 import { z } from "zod";
 import { Model, PermissionRule, SeedTurn, StopCondition } from "../models.ts";
+import type { ModelRef } from "../models.ts";
 
 // Present on every value, so it passes as is to OpenCode, whose metadata may be absent but never undefined.
 const Metadata = z.record(z.string(), z.json()).default({});
@@ -35,6 +36,9 @@ export type SessionLaunchRequest = z.infer<typeof SessionLaunchRequest>;
 
 /** A model as OpenCode's client takes it, without an absent variant. */
 export const clientModel = ({ providerID, id, variant }: Model) => ({ providerID, id, ...(variant !== undefined && { variant }) });
+
+/** A model as reports record it, with `default` for an absent variant. */
+export const modelRef = ({ providerID, id, variant }: { providerID: string; id: string; variant?: string | undefined }): ModelRef => ({ providerID, id, variant: variant ?? "default" });
 
 /** Private request file sent from the host to one sandboxed session runner. */
 export const SessionRequest = z.strictObject({

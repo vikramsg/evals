@@ -42,11 +42,12 @@ export async function listRuns(directory: string): Promise<Array<RunRecord["run"
     const runs: Array<RunRecord["run"]> = [];
     for (const entry of entries) {
       const id = RunId.safeParse(entry.name);
-      if (entry.isDirectory() && id.success) {
-        const artifact = await readArtifact(root, join(id.data, "run.json"), RunRecord);
-        if (artifact !== undefined) {
-          runs.push(artifact.run);
-        }
+      if (!entry.isDirectory() || !id.success) {
+        continue;
+      }
+      const artifact = await readArtifact(root, join(id.data, "run.json"), RunRecord);
+      if (artifact !== undefined) {
+        runs.push(artifact.run);
       }
     }
     return runs.sort((a, b) => b.started.localeCompare(a.started));
