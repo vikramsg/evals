@@ -134,8 +134,7 @@ async function scoreMissing({ exampleCount, deps, progress }: SearchScoring, ent
 
 /** Scores texts on examples, running fresh trials only for (text, example) pairs not yet scored. */
 function proposalEvaluator(
-  optimization: ContextOptimization,
-  { contexts, exampleCount }: { contexts: ReadonlyArray<Context>; exampleCount: number },
+  { contexts, exampleCount, maxProposals }: { contexts: ReadonlyArray<Context>; exampleCount: number; maxProposals: number },
   deps: Pick<SearchDeps, "admit" | "evaluate">,
   progress: SearchProgress,
 ): EvaluateTexts {
@@ -150,7 +149,7 @@ function proposalEvaluator(
     if (missing.length > 0 && progress.halt) {
       throw new Error("not started: the search already ended");
     }
-    const entry = entryFor({ progress, texts, contexts, maxProposals: optimization.maxProposals });
+    const entry = entryFor({ progress, texts, contexts, maxProposals });
     if (missing.length > 0) {
       await scoreMissing(scoring, entry, missing);
     }
@@ -226,7 +225,7 @@ export async function optimizeContext(
 ): Promise<OptimizationResult> {
   const progress: SearchProgress = { evaluated: new Map(), cost: { searchUSD: 0, optimizerUSD: 0, trials: 0, optimizerCalls: 0 } };
   const examples = search.tasks.flatMap((task) => Array.from({ length: optimization.trialsPerProposal }, (_, slot) => ({ task, slot })));
-  const evaluate = proposalEvaluator(optimization, { contexts, exampleCount: examples.length }, deps, progress);
+  const evaluate = proposalEvaluator({ contexts, exampleCount: examples.length, maxProposals: optimization.maxProposals }, deps, progress);
   const call = structuredCaller(deps, progress);
   const rejected: Array<string> = [];
   const validate = proposalValidator(deps.taskPaths, rejected);

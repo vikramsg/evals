@@ -39,7 +39,6 @@ const proposalSchema = z.toJSONSchema(ProposalReply, { target: "draft-7" });
 const componentKey = (path: string) => `context:${path}`;
 const constraints =
   "Return the whole file. State general principles and reconcile conflicting guidance so the change helps on any task in this repository. Do not name files, features, commands, flags, numbers or wording from the change the agent worked on, and do not encode task-specific rules using synonyms.";
-// Three minibatches of 20 examples.
 const paretoSetSize = 60;
 const mergeMax = 5;
 
