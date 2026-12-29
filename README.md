@@ -27,7 +27,7 @@ evals calibrate ./calibration.json --budget-usd 1  # calibrate a judge
 
 See `evals <command> --help` for flags, and `evals api get /api/schema/definition` and `evals api get /api/doc` for the definition and calibration schemas.
 
-The [experiments](experiments/README.md) run against this repository's own `AGENTS.md` show example definitions and their recorded results.
+See [experiments](experiments/README.md) for this repository's own context evaluations and recorded runs.
 
 ## Config
 
