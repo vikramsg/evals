@@ -33,36 +33,44 @@ function movesFile(file: StructuredPatch, before: string | null, after: string |
   return file.isRename === true || file.isCopy === true || (before !== null && after !== null && before !== after);
 }
 
-/** The paths one file's patch changes from and to. Throws on a binary, empty, renamed or copied file. */
-function patchPaths(file: StructuredPatch, source: string): { before: string | null; after: string | null } {
+/** What one file's patch does to the fixture: adds, deletes or changes a file at `path`. */
+type PatchTarget = { kind: "add"; path: string } | { kind: "delete"; path: string } | { kind: "patch"; path: string };
+
+/** What one file's patch does. Throws on a binary, empty, renamed or copied file. */
+function patchTarget(file: StructuredPatch, source: string): PatchTarget {
   if (file.isBinary || file.hunks.length === 0) {
     throw new Error(`${source}: every file in the patch needs a text hunk`);
   }
   const before = patchPath(file.oldFileName, "a/", source);
   const after = patchPath(file.newFileName, "b/", source);
-  if (before === null && after === null) {
-    throw new Error(`${source}: a file in the patch goes from /dev/null to /dev/null`);
-  }
   if (movesFile(file, before, after)) {
     throw new Error(`${source}: renamed or copied files are not supported; patch ${before ?? after} as a delete and an add`);
   }
-  return { before, after };
+  if (before === null) {
+    if (after === null) {
+      throw new Error(`${source}: a file in the patch goes from /dev/null to /dev/null`);
+    }
+    return { kind: "add", path: after };
+  }
+  return after === null ? { kind: "delete", path: before } : { kind: "patch", path: after };
 }
 
 /** The edit one file's patch makes: an add from `/dev/null`, a delete to `/dev/null`, or a patch of an existing file. */
 function patchEdit(file: StructuredPatch, source: string): FileEdit {
-  const { before, after } = patchPaths(file, source);
-  if (before === null && after !== null) {
-    const content = applyPatch("", file);
-    if (content === false) {
-      throw new Error(`${source}: the patch that adds ${after} does not apply to an empty file`);
+  const target = patchTarget(file, source);
+  switch (target.kind) {
+    case "add": {
+      const content = applyPatch("", file);
+      if (content === false) {
+        throw new Error(`${source}: the patch that adds ${target.path} does not apply to an empty file`);
+      }
+      return { kind: "add", path: target.path, content, ...(file.newMode === "100755" && { executable: true }) };
     }
-    return { kind: "add", path: after, content, ...(file.newMode === "100755" && { executable: true }) };
+    case "delete":
+      return { kind: "delete", path: target.path };
+    case "patch":
+      return { kind: "patch", path: target.path, patch: formatPatch(file) };
   }
-  if (after === null && before !== null) {
-    return { kind: "delete", path: before };
-  }
-  return { kind: "patch", path: after ?? before ?? "", patch: formatPatch(file) };
 }
 
 /** The context change a unified diff makes, one edit per file. */

@@ -10,11 +10,11 @@ import { pino } from "pino";
 import type { DestinationStream, Logger } from "pino";
 import { writeRun } from "./artifacts.ts";
 import { loadCandidate } from "./candidates.ts";
-import { checkCandidatePaths, runComparison } from "./compare.ts";
+import { checkCandidatePaths, planTasks, runComparison } from "./compare.ts";
 import type { ComparisonPlan, RunOutput } from "./compare.ts";
 import type { HarnessAdapter } from "./environment.ts";
 import { fixturePlanner, prepareUpstreamCopies } from "./fixture.ts";
-import type { Git } from "./fixture.ts";
+import type { FixturePlanner, Git } from "./fixture.ts";
 import { harnessAdapter } from "./harness.ts";
 import type { RunAccess, SessionEffects } from "./harness.ts";
 import { RunId } from "./models.ts";
@@ -130,7 +130,7 @@ async function loadCandidates(command: Extract<ExperimentCommand, { command: "co
   return Object.fromEntries(loaded);
 }
 
-async function comparisonWork(suite: Suite, base: RunBase, command: Extract<ExperimentCommand, { command: "pilot" | "compare" }>, repository: string): Promise<Work> {
+async function comparisonWork(suite: Suite, base: RunBase, command: Extract<ExperimentCommand, { command: "pilot" | "compare" }>, { repository, plan }: { repository: string; plan: FixturePlanner }): Promise<Work> {
   const ids = selectTaskIds(suite, command.tasks);
   // A pilot is a quick look at the baseline; a comparison runs the suite's trials per variant.
   const tasks = ids.map((id) => resolveTask(suite, id, (task) => command.trials ?? (command.command === "pilot" ? 3 : (task.trialsPerVariant ?? 5))));
@@ -146,16 +146,19 @@ async function comparisonWork(suite: Suite, base: RunBase, command: Extract<Expe
   return {
     kind: "comparison",
     configuration: command.command === "compare" ? { command: "compare", ...comparison, candidates } : { command: "pilot", ...comparison },
-    plan: { tasks, changes, holdout, resumed: command.resume !== undefined },
+    plan: { tasks: await planTasks(tasks, changes, plan), changes, holdout, resumed: command.resume !== undefined },
   };
 }
 
-/** Plans the run before any harness opens: loads the suite and candidates, selects and resolves the tasks. */
-async function planWork(options: RunOptions, effects: RunEffects): Promise<Work> {
+/**
+ * Plans the run before any harness opens or the run directory exists: loads the suite and candidates, selects and
+ * resolves the tasks, and plans a comparison's fixtures with `plan`.
+ */
+async function planWork(options: RunOptions, plan: FixturePlanner, effects: RunEffects): Promise<Work> {
   const { suite, file } = await loadSuite(options.command.suite, options.git);
   const base = baseConfiguration(suite, relative(options.repository, file), options, effects);
   const { command } = options;
-  return command.command === "search" ? searchWork(suite, base, command.tasks) : comparisonWork(suite, base, command, options.repository);
+  return command.command === "search" ? searchWork(suite, base, command.tasks) : comparisonWork(suite, base, command, { repository: options.repository, plan });
 }
 
 /** Throws before any session when the harness cannot continue a seeded conversation that a selected task has. */
@@ -244,13 +247,13 @@ function finishedRecord(configuration: RunConfiguration, invocations: ReadonlyAr
 }
 
 /** The run's shared dependencies: its sessions' runner, judge model, fixture planner and pools. */
-async function runContext(options: RunOptions, opened: { runner: RunContext["runner"]; model: RunContext["model"]; log: Logger; root: string }, work: Work, limits: { budget: Budget; concurrency: number; signal: AbortSignal; random: () => number }): Promise<RunContext> {
+async function runContext(options: RunOptions & { plan: FixturePlanner }, opened: { runner: RunContext["runner"]; model: RunContext["model"]; log: Logger; root: string }, work: Work, limits: { budget: Budget; concurrency: number; signal: AbortSignal; random: () => number }): Promise<RunContext> {
   return {
     runner: opened.runner, git: options.git, log: opened.log, signal: limits.signal, random: limits.random, budget: limits.budget, model: opened.model,
     // Judge calls get their own slots, so judging overlaps sessions instead of waiting for one.
     sessions: workPool(limits.concurrency), judges: workPool(limits.concurrency),
     sessionTimeoutMs: work.configuration.execution.sessionTimeoutMinutes * 60_000, judgmentTimeoutMs: work.configuration.judgment.judgmentTimeoutMinutes * 60_000,
-    plan: fixturePlanner(options.git),
+    plan: options.plan,
     upstreamOf: await prepareUpstreamCopies(options.git, work.plan.tasks.map(({ fixture }) => fixture), opened.root),
   };
 }
@@ -265,7 +268,8 @@ async function execute(context: RunContext, work: Work, files: RunOutput, optimi
 
 /** Runs the command's work and publishes the run record once it has started and again after session resources are released. */
 export async function run(options: RunOptions, access: RunAccess, entrypoint: string, effects: RunEffects): Promise<void> {
-  const work = await planWork(options, effects);
+  const plan = fixturePlanner(options.git);
+  const work = await planWork(options, plan, effects);
   const adapter = await harnessAdapter(options.harness.profile, access, effects);
   refuseSeeds(adapter, options.harness.profile.kind, work.plan.tasks);
   const place = await runPlace(options, work);
@@ -284,7 +288,7 @@ export async function run(options: RunOptions, access: RunAccess, entrypoint: st
   await writeRun(out, { ...configuration, status: "started", invocations: [...invocations, start] });
   let search: Awaited<ReturnType<typeof execute>> = undefined;
   try {
-    const context = await runContext(options, { runner, model: models.model, log, root }, work, { budget, concurrency: start.concurrency, signal: stop.signal, random: effects.random });
+    const context = await runContext({ ...options, plan }, { runner, model: models.model, log, root }, work, { budget, concurrency: start.concurrency, signal: stop.signal, random: effects.random });
     search = await execute(context, work, { out, log, print: effects.print }, effects.optimize);
   } finally {
     try {

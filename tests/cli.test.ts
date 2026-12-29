@@ -86,7 +86,6 @@ describe("pilot, compare and search", () => {
     [["pilot", "suite.ts", "--budget-usd", "1", "--resume", "2026-12-29T175500Z"]],
     [["pilot", "suite.ts", "--budget-usd", "1", "--candidate", "manual=manual.json"]],
     [["compare", "suite.ts", "--budget-usd", "1"]],
-    [["compare", "suite.ts", "--budget-usd", "1", "--candidate", "manual"]],
     [["compare", "suite.ts", "--budget-usd", "1", "--candidate", "baseline=b.json"]],
     [["compare", "suite.ts", "--budget-usd", "1", "--candidate", "a=a.json", "--candidate", "a=b.json"]],
     [["search", "suite.ts", "--budget-usd", "1", "--trials", "2"]],
@@ -94,6 +93,13 @@ describe("pilot, compare and search", () => {
   ])("invalid inputs do not dispatch: %j", async (args) => {
     const cli = program();
     await expect(cli.parse(args)).rejects.toMatchObject({ exitCode: 1 });
+    expect(cli.runs).toEqual([]);
+  });
+
+  test.each(["manual", "manual=", "=manual.json"])("a --candidate other than <name>=<path> fails saying so: %s", async (value) => {
+    const cli = program();
+    await expect(cli.parse(["compare", "suite.ts", "--budget-usd", "1", "--candidate", value])).rejects.toMatchObject({ exitCode: 1 });
+    expect(cli.outputs.join("")).toContain("expected <name>=<path>");
     expect(cli.runs).toEqual([]);
   });
 });

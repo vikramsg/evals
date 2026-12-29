@@ -72,21 +72,25 @@ export function searchTaskIds(suite: Suite, selection: Extract<TaskSelection, { 
 
 /** Task `id` with the suite's fixture when it names none of its own, and the suite's permission rules before its own. */
 export function searchTask(suite: Suite, id: string): SearchTask {
-  const task = suite.tasks[id];
-  const fixture = task?.execution.fixture ?? suite.fixture;
-  if (task === undefined || fixture === undefined) {
-    throw new Error(`task ${id} has no fixture`);
-  }
-  const { permissions = [], ...execution } = task.execution;
-  return { id, execution, fixture, permissions: [...(suite.permissions ?? []), ...permissions], judgment: task.judgment };
+  return suiteTask(suite, id).resolved;
 }
 
-/** Task `id` as a comparison runs it, with `trialsOf` trials per variant. */
-export function resolveTask(suite: Suite, id: string, trialsOf: (task: SuiteTask) => number): ResolvedTask {
-  const resolved = searchTask(suite, id);
+/** The suite's task `id`, and it resolved as {@link searchTask} describes. */
+function suiteTask(suite: Suite, id: string): { task: SuiteTask; resolved: SearchTask } {
   const task = suite.tasks[id];
   if (task === undefined) {
     throw new Error(`no task ${id}`);
   }
+  const fixture = task.execution.fixture ?? suite.fixture;
+  if (fixture === undefined) {
+    throw new Error(`task ${id} has no fixture`);
+  }
+  const { permissions = [], ...execution } = task.execution;
+  return { task, resolved: { id, execution, fixture, permissions: [...(suite.permissions ?? []), ...permissions], judgment: task.judgment } };
+}
+
+/** Task `id` as a comparison runs it, with `trialsOf` trials per variant. */
+export function resolveTask(suite: Suite, id: string, trialsOf: (task: SuiteTask) => number): ResolvedTask {
+  const { task, resolved } = suiteTask(suite, id);
   return { ...resolved, target: task.target, trialsPerVariant: trialsOf(task) };
 }

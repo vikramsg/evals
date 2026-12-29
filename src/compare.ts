@@ -18,9 +18,12 @@ import type { RunContext } from "./trials.ts";
 /** Where a run writes: its directory, its log and the result lines it prints. */
 export type RunOutput = { out: string; log: Logger; print: (line: string) => void };
 
-/** What a pilot or comparison runs: its tasks, each candidate's context change, its holdout, and whether it resumes. */
+/** A selected task with the fixture each of its trials runs on. */
+type PlannedTask = ResolvedTask & { planOf: (trial: Trial) => FixturePlan };
+
+/** What a pilot or comparison runs: its planned tasks, each candidate's context change, its holdout, and whether it resumes. */
 export type ComparisonPlan = {
-  tasks: ReadonlyArray<ResolvedTask>;
+  tasks: ReadonlyArray<PlannedTask>;
   changes: ReadonlyMap<string, ContextChange>;
   holdout: ReadonlyArray<string> | undefined;
   resumed: boolean;
@@ -56,16 +59,24 @@ async function taskFixtures(task: ResolvedTask, changes: ReadonlyMap<string, Con
   };
 }
 
-type TaskRun = { task: ResolvedTask; planOf: (trial: Trial) => FixturePlan; state: TaskState };
+/**
+ * Each task with the fixture each of its trials runs on, planned before any harness opens so that a candidate whose
+ * edits do not apply fails before anything runs.
+ */
+export async function planTasks(tasks: ReadonlyArray<ResolvedTask>, changes: ReadonlyMap<string, ContextChange>, plan: FixturePlanner): Promise<Array<PlannedTask>> {
+  return Promise.all(tasks.map(async (task) => ({ ...task, planOf: await taskFixtures(task, changes, plan) })));
+}
+
+type TaskRun = { task: PlannedTask; state: TaskState };
 
 /** Runs one task's experiment unless it is already complete, then writes, logs and prints its result. */
-async function compareAndRecord(run: RunContext, { task, planOf, state }: TaskRun, files: RunOutput, names: ReadonlyArray<string>): Promise<ExperimentResult> {
+async function compareAndRecord(run: RunContext, { task, state }: TaskRun, files: RunOutput, names: ReadonlyArray<string>): Promise<ExperimentResult> {
   if (state.kind === "complete") {
     files.log.info({ taskId: task.id }, "task already complete");
     return state.result;
   }
   const dir = join(files.out, task.id);
-  const ran = await runExperiment(task.id, task, { candidates: names, preserved: state.preserved }, trialSteps(run, task, { dir, planOf }));
+  const ran = await runExperiment(task.id, task, { candidates: names, preserved: state.preserved }, trialSteps(run, task, { dir, planOf: task.planOf }));
   await writeFile(join(dir, "assignment.json"), JSON.stringify({ order: ran.order, blindIds: ran.assignment }, null, 2));
   await writeFile(join(dir, "result.json"), JSON.stringify(ran.result, null, 2));
   const decisions = Object.fromEntries(Object.entries(ran.result.candidates).map(([name, candidate]) => [name, { decision: candidate.decision, passRate: candidate.passRate }]));
@@ -74,18 +85,14 @@ async function compareAndRecord(run: RunContext, { task, planOf, state }: TaskRu
   return ran.result;
 }
 
-/**
- * Each task with its fixtures planned, its state read and its directory made, before any session starts, so the tasks'
- * trials queue for session slots in the suite's task order.
- */
-async function prepareTasks(run: RunContext, plan: ComparisonPlan, out: string): Promise<Array<TaskRun>> {
+/** Each task with its state read and its directory made, before any session starts, so the tasks' trials queue for session slots in the suite's task order. */
+async function prepareTasks(plan: ComparisonPlan, out: string): Promise<Array<TaskRun>> {
   const names = [...plan.changes.keys()];
   return Promise.all(plan.tasks.map(async (task) => {
     const dir = join(out, task.id);
-    const planOf = await taskFixtures(task, plan.changes, run.plan);
     const state = plan.resumed ? await resumeTask(dir, experimentTrials(task.id, task.trialsPerVariant, names).map(({ id }) => id)) : freshTask;
     await mkdir(dir, { recursive: true });
-    return { task, planOf, state };
+    return { task, state };
   }));
 }
 
@@ -96,7 +103,7 @@ async function prepareTasks(run: RunContext, plan: ComparisonPlan, out: string):
  */
 export async function runComparison(run: RunContext, plan: ComparisonPlan, files: RunOutput): Promise<void> {
   const names = [...plan.changes.keys()];
-  const prepared = await prepareTasks(run, plan, files.out);
+  const prepared = await prepareTasks(plan, files.out);
   const results = new Map(await settleAll(prepared.map(async (task) => {
     try {
       return [task.task.id, await compareAndRecord(run, task, files, names)] as const;

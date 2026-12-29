@@ -362,14 +362,16 @@ describe("task selection and record", () => {
     await expect(access(join(work.out, "writing"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  test("selects the suite's search or holdout tasks, and refuses an unknown task, naming the suite's tasks", async () => {
-    const held = suite({ a: task, b: prompted("Do b."), c: prompted("Do c.") }, { holdout: ["c"] });
-    const search = await fakeRun("split-search", held);
-    await search.start({ tasks: { kind: "split", split: "search" }, trials: 1 });
-    expect(Object.keys((await search.record()).tasks)).toEqual(["a", "b"]);
-    const holdout = await fakeRun("split-holdout", held);
-    await holdout.start({ tasks: { kind: "split", split: "holdout" }, trials: 1 });
-    expect(Object.keys((await holdout.record()).tasks)).toEqual(["c"]);
+  test.each([
+    { split: "search" as const, selected: ["a", "b"] },
+    { split: "holdout" as const, selected: ["c"] },
+  ])("selects the suite's $split tasks", async ({ split, selected }) => {
+    const work = await fakeRun(`split-${split}`, suite({ a: task, b: prompted("Do b."), c: prompted("Do c.") }, { holdout: ["c"] }));
+    await work.start({ tasks: { kind: "split", split }, trials: 1 });
+    expect(Object.keys((await work.record()).tasks)).toEqual(selected);
+  });
+
+  test("refuses an unknown task, naming the suite's tasks", async () => {
     await expect((await fakeRun("missing", twoTasks)).start({ tasks: { kind: "only", ids: ["missing"] } })).rejects.toThrow(/no task missing; the suite declares writing, review/);
   });
 
@@ -414,6 +416,15 @@ describe("task selection and record", () => {
     await expect(work.start(compareManual(work))).rejects.toThrow(/candidate manual edits AGENTS.md, a withheld or outcome file of task study/);
     expect(work.seen.opened).toEqual([]);
   });
+
+  test("refuses a candidate patch whose hunks do not apply, before any harness opens or the run directory exists", async () => {
+    const work = await fakeRun("stale-patch", suite({ study: task }));
+    const stale = join(root, "stale.patch");
+    await writeFile(stale, "--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-other\n+new\n");
+    await expect(work.start({ command: "compare", candidates: [{ name: "stale", path: stale }] })).rejects.toThrow(/cannot patch AGENTS.md: its hunks do not apply/);
+    expect(work.seen.opened).toEqual([]);
+    await expect(access(join(root, "stale-patch"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
 });
 
 describe("search", () => {
@@ -447,12 +458,13 @@ describe("search", () => {
     await expect(access(join(work.out, "candidate.json"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  test("refuses a holdout task, a suite without a search, and too few examples, before any harness opens", async () => {
-    const work = await fakeRun("search-refused", searching);
-    await expect(work.start({ command: "search", tasks: { kind: "only", ids: ["a", "c"] } })).rejects.toThrow(/search must not run on holdout task c/);
-    await expect((await fakeRun("no-search", suite({ a: task }))).start({ command: "search" })).rejects.toThrow(/no `search`/);
-    const single = suite({ a: task }, { search: { ...optimization, trialsPerProposal: 1 } });
-    await expect((await fakeRun("one-example", single)).start({ command: "search" })).rejects.toThrow(/at least two examples/);
+  test.each([
+    { name: "a holdout task", authored: searching, tasks: { kind: "only" as const, ids: ["a", "c"] }, message: /search must not run on holdout task c/ },
+    { name: "a suite without a search", authored: suite({ a: task }), tasks: undefined, message: /no `search`/ },
+    { name: "too few examples", authored: suite({ a: task }, { search: { ...optimization, trialsPerProposal: 1 } }), tasks: undefined, message: /at least two examples/ },
+  ])("refuses $name, before any harness opens", async ({ name, authored, tasks, message }) => {
+    const work = await fakeRun(`search-refused-${name.replaceAll(" ", "-")}`, authored);
+    await expect(work.start({ command: "search", ...(tasks && { tasks }) })).rejects.toThrow(message);
     expect(work.seen.opened).toEqual([]);
   });
 });
@@ -532,6 +544,13 @@ async function judgedAtLeast(seen: { judged: number }, count: number): Promise<v
   }
 }
 
+/** A compare of task `a` with the `manual` candidate, one trial per variant, and the number of harnesses it opened. */
+async function compared(label: string) {
+  const work = await fakeRun(label, suite({ a: task }));
+  await work.start(compareManual(work, { trials: 1 }));
+  return { work, opened: work.seen.opened.length };
+}
+
 describe("resume", () => {
   test("skips a complete task and resumes a task whose result is incomplete because the budget ran out, adding the invocation to the record", async () => {
     let costOfB = 2;
@@ -575,16 +594,45 @@ describe("resume", () => {
     expect(assignment.order).toEqual(["a-baseline-0", "a-baseline-2", "a-baseline-1"]);
   });
 
-  test("refuses, before any harness opens, a run that differs in its trials, harness or candidates, or does not exist", async () => {
-    const work = await fakeRun("resume-mismatch", suite({ a: task }));
-    await work.start(compareManual(work, { trials: 1 }));
-    const opened = work.seen.opened.length;
-    await expect(work.start(compareManual(work, { trials: 2, resume: id }))).rejects.toThrow(/differs from it in the trials per variant of task a/);
+  test.each([
+    { name: "its trials per variant", resumed: (work: { manual: string }) => compareManual(work, { trials: 2 }), message: /differs from it in the trials per variant of task a/ },
+    { name: "its command and candidates", resumed: () => ({ trials: 1 }), message: /differs from it in the command \(it is a compare\), the candidates/ },
+  ])("refuses, before any harness opens, a run that differs in $name", async ({ name, resumed, message }) => {
+    const { work, opened } = await compared(`resume-${name.replaceAll(" ", "-")}`);
+    await expect(work.start({ ...resumed(work), resume: id })).rejects.toThrow(message);
+    expect(work.seen.opened.length).toBe(opened);
+  });
+
+  test("refuses, before any harness opens, a run on another harness", async () => {
+    const { work, opened } = await compared("resume-harness");
     await expect(work.start(compareManual(work, { trials: 1, resume: id }), agyHarness)).rejects.toThrow(/differs from it in the harness/);
+    expect(work.seen.opened.length).toBe(opened);
+  });
+
+  test("refuses, before any harness opens, a run whose candidate file now holds another change", async () => {
+    const { work, opened } = await compared("resume-candidate");
     await writeFile(work.manual, JSON.stringify({ ...change, description: "Other guidance" }));
     await expect(work.start(compareManual(work, { trials: 1, resume: id }))).rejects.toThrow(/differs from it in the candidates/);
-    await expect(work.start({ trials: 1, resume: id })).rejects.toThrow(/differs from it in the command \(it is a compare\), the candidates/);
-    await expect(work.start({ resume: "2026-12-27T120000Z-0000" })).rejects.toThrow(/ENOENT|no recorded run/);
     expect(work.seen.opened.length).toBe(opened);
+  });
+
+  test("refuses a run the runs directory has no record of", async () => {
+    const { work } = await compared("resume-missing");
+    await expect(work.start({ resume: "2026-12-27T120000Z-0000" })).rejects.toThrow(/no recorded run in .*2026-12-27T120000Z-0000/);
+  });
+
+  test("a stale candidate patch fails before the resumed run records another invocation", async () => {
+    const { work } = await compared("resume-stale");
+    const stale = join(root, "stale.patch");
+    await writeFile(stale, "--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1 +1 @@\n-other\n+new\n");
+    await expect(work.start({ command: "compare", candidates: [{ name: "manual", path: stale }], trials: 1, resume: id })).rejects.toThrow(/hunks do not apply/);
+    expect((await work.record()).invocations).toHaveLength(1);
+  });
+
+  test("resumes a run whose harness profile now sets another concurrency, recording each invocation's", async () => {
+    const work = await fakeRun("resume-concurrency", suite({ a: task }));
+    await work.start({ trials: 1 }, { ...opencode, concurrency: 2 });
+    await work.start({ trials: 1, resume: id }, { ...opencode, concurrency: 3 });
+    expect((await work.record()).invocations.map(({ concurrency }) => concurrency)).toEqual([2, 3]);
   });
 });

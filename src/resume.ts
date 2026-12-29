@@ -9,7 +9,7 @@ import { z } from "zod";
 import type { PreservedTrial } from "./experiment.ts";
 import { parseJson, safeParseJson } from "./json.ts";
 import { ExperimentResult, Judgment, Outcome, RunRecord } from "./models.ts";
-import type { RunConfiguration } from "./models.ts";
+import type { HarnessProfile, RunConfiguration } from "./models.ts";
 
 /** A run configuration `--resume` can continue: a pilot's or a comparison's. */
 export type ComparisonConfiguration = Extract<RunConfiguration, { command: "pilot" | "compare" }>;
@@ -74,6 +74,11 @@ function taskDifferences(prior: ComparisonConfiguration, current: ComparisonConf
   });
 }
 
+/** `profile` without its concurrency, which a resumed run may change like `--concurrency`. */
+function withoutConcurrency({ concurrency: _, ...profile }: HarnessProfile) {
+  return profile;
+}
+
 /** Each candidate's context change, by name; none for a pilot. */
 const changes = (configuration: ComparisonConfiguration) =>
   configuration.command === "compare" ? Object.fromEntries(Object.entries(configuration.candidates).map(([name, { contextChange }]) => [name, contextChange])) : {};
@@ -81,7 +86,8 @@ const changes = (configuration: ComparisonConfiguration) =>
 /**
  * Throws, before anything runs, unless `prior`, the recorded run `id`, is a pilot or comparison that `current` would
  * run alike: the same command, harness, judge, problem, holdout, candidates and selected tasks, each with the same
- * execution, checks, trials per variant and target. The budget and concurrency may differ.
+ * execution, checks, trials per variant and target. The budget and concurrency, the command's or the harness profile's,
+ * may differ.
  */
 export function checkResumable(id: string, prior: RunRecord, current: ComparisonConfiguration): void {
   if (prior.command === "search") {
@@ -89,7 +95,7 @@ export function checkResumable(id: string, prior: RunRecord, current: Comparison
   }
   const differences = [
     ...(prior.command === current.command ? [] : [`the command (it is a ${prior.command})`]),
-    ...(same([prior.run.harness, prior.execution.harness], [current.run.harness, current.execution.harness]) ? [] : ["the harness"]),
+    ...(same([prior.run.harness, withoutConcurrency(prior.execution.harness)], [current.run.harness, withoutConcurrency(current.execution.harness)]) ? [] : ["the harness"]),
     ...(same(prior.environment.model, current.environment.model) ? [] : ["the judge model"]),
     ...(same([prior.problem, prior.judgment.reference], [current.problem, current.judgment.reference]) ? [] : ["the suite's problem or reference"]),
     ...(same(prior.experiment.holdout, current.experiment.holdout) ? [] : ["the holdout"]),

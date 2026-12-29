@@ -755,8 +755,15 @@ const OnlyTasks = z.object({ kind: z.literal("only"), ids: z.array(TaskId).min(1
 export const TaskSelection = z.discriminatedUnion("kind", [AllTasks, OnlyTasks, z.object({ kind: z.literal("split"), split: z.enum(["search", "holdout"]) })]);
 export type TaskSelection = z.infer<typeof TaskSelection>;
 
-/** A `--candidate <name>=<path>`: a candidate's name and the context change file it is read from. */
+/** A candidate's name and the context change file it is read from. */
 const CandidateSource = z.object({ name: CandidateName, path: Nonblank });
+
+/** A `--candidate <name>=<path>`, split at its first `=` into a {@link CandidateSource}. */
+export const CandidateSpec = z
+  .string()
+  .regex(/^[^=]+=.+$/, "expected <name>=<path>")
+  .transform((spec) => ({ name: spec.slice(0, spec.indexOf("=")), path: spec.slice(spec.indexOf("=") + 1) }))
+  .pipe(CandidateSource);
 
 /** What every command that runs task sessions takes, with the `--repo` and `--out` paths as given. */
 const commandShape = {

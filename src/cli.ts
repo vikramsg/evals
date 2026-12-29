@@ -8,7 +8,7 @@ import { Command, CommanderError, Option } from "commander";
 import { z } from "zod";
 import manifest from "../package.json" with { type: "json" };
 import type { ApiContext } from "./api.ts";
-import { ApiRequest, CalibrateCommand, ExperimentCommand, ModelSpec, Nonblank, SkillRequest } from "./models.ts";
+import { ApiRequest, CalibrateCommand, CandidateSpec, ExperimentCommand, ModelSpec, Nonblank, SkillRequest } from "./models.ts";
 import type { DataSource, Model } from "./models.ts";
 
 /** The flags of `evals pilot`, `evals compare` and `evals search`, as commander collects them. */
@@ -61,12 +61,6 @@ function taskSelection({ only, split }: { only: Array<string> | undefined; split
     return { kind: "split", split };
   }
   return only === undefined ? { kind: "all" } : { kind: "only", ids: only };
-}
-
-/** `<name>=<path>` as a candidate's name and path; a value with no `=` has no path, which parsing then refuses. */
-function candidateSource(value: string): { name: string; path: string } {
-  const at = value.indexOf("=");
-  return at === -1 ? { name: value, path: "" } : { name: value.slice(0, at), path: value.slice(at + 1) };
 }
 
 function dataSource(value: string): DataSource {
@@ -122,7 +116,7 @@ function experimentCommand(command: Command, name: ExperimentCommand["command"],
   const { budgetUsd, only, split, judge, candidate, ...options } = flags;
   return parseCommand(command, ExperimentCommand, {
     ...options, command: name, suite, budgetUSD: budgetUsd, judge: judgeModel(command, judge), tasks: taskSelection({ only, split }),
-    ...(candidate && { candidates: candidate.map(candidateSource) }),
+    ...(candidate && { candidates: candidate.map((spec) => parseCommand(command, CandidateSpec, spec)) }),
   });
 }
 
