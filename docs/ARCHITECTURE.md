@@ -34,7 +34,7 @@ A case is a rubric and a submission. Every judge call scores one case and return
 
 A submission holds only what the judge scores: the captured files, the final response when the task's outcome is the response, and the question the session stopped at. It has no trial ID, variant, context or session metadata, and its schema rejects any other field, so a judge cannot tell which variant produced it. Each judge call sees only `{ rubric, submission }` under a random blind ID.
 
-Each scored judgment is also written to the trial's `judgment-<trialId>.json` as soon as it is made, so `--resume` keeps it. A task's judgments are frozen in `judgments.json`, in shuffled order, before any is matched to its variant and scored; only then does `evals pilot` or `evals compare` map blind IDs back to trials.
+Each judgment is written to the trial's `judgment-<trialId>.json` as it returns, so `--resume` can keep it. A task's judgments are frozen in `judgments.json`, in shuffled order, before they are matched to variants and pass rates are computed.
 
 ## Budget and concurrency
 

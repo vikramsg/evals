@@ -4,7 +4,7 @@ Terms used across `evals/`. Each names one thing; the code's data models use the
 
 | Term | Meaning |
 | --- | --- |
-| Problem | What agents do wrong, the failure a suite tests context changes against, in one or two plain sentences. |
+| Problem | What agents do wrong, the failure a suite tests context changes against. |
 | Suite | What a context change is measured against: the problem, the tasks, and optionally a shared fixture and permissions, a holdout and a search. A suite module's default export builds it from `git`. The harness, the judge model and the candidates are not part of it. |
 | Task | One entry of a suite, keyed by its ID: how its trials run, the rubric their outcomes are judged on, its calibration cases, its target pass rate and its trials per variant. Each task has its own experiment. |
 | Environment | What every session and model call of a run shares: the runtime and the judge model. |
