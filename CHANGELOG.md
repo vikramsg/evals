@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.5.0](https://github.com/vikramsg/evals/compare/v0.4.0...v0.5.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **optimize:** `ContextOptimization` no longer accepts `optimizer` or `ace`. An `optimization` is a strict object of `maxProposals`, `trialsPerProposal` and `editablePaths`, and any other key, including `optimizer: "gepa"`, fails to parse.
+
+### Bug Fixes
+
+* **optimize:** pass problem to GEPA and bottleneck critic feedback ([#47](https://github.com/vikramsg/evals/issues/47)) ([f3278e2](https://github.com/vikramsg/evals/commit/f3278e28dc29c8f5d5551e82171de2577ade8f98))
+
+
+### Code Refactoring
+
+* **optimize:** remove ACE and Ax references ([#49](https://github.com/vikramsg/evals/issues/49)) ([0454c6f](https://github.com/vikramsg/evals/commit/0454c6fa1abd3fe552304f8f23475cfbcfd26615))
+
 ## [0.4.0](https://github.com/vikramsg/evals/compare/v0.3.0...v0.4.0) (2026-12-29)
 
 
