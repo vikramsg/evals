@@ -30,7 +30,7 @@ export type StartAgy = (argv: ReadonlyArray<string>, options: { cwd: string; env
 /** What agy sessions need from the host. */
 export type AgyEffects = {
   start: StartAgy;
-  /** The environment agy starts with; the session's `bin` and stand-ins go first on its `PATH`. */
+  /** The host environment, of which agy gets only {@link agyEnvironment}'s variables; the session's `bin` and stand-ins go first on its `PATH`. */
   env: NodeJS.ProcessEnv;
   /** agy's data directory, with its sign-in, which no session may touch. */
   dataDirectory: string;
@@ -83,6 +83,12 @@ export function startAgyProcess(argv: ReadonlyArray<string>, options: { cwd: str
 export function hostAgyEffects(env: NodeJS.ProcessEnv, home: string): AgyEffects {
   return { start: startAgyProcess, env, dataDirectory: join(home, ".gemini"), graceMs: 10_000 };
 }
+
+/**
+ * The host variables agy starts with: its home, locale, paths and the desktop session it reaches a keyring through.
+ * Nothing else, so shell secrets such as API tokens never reach agy or the commands it runs.
+ */
+const agyEnvironment = ["HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "DBUS_SESSION_BUS_ADDRESS", "GNOME_KEYRING_CONTROL"];
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -195,14 +201,14 @@ function sessionEnd(ended: TurnEnd, overSteps: boolean, stop: Awaited<ReturnType
 
 /** Runs one session's prompt in agy until its stop condition and reports it. */
 async function driveAgy(sessions: AgySessions, job: SessionJob, environment: SandboxEnvironment): Promise<SessionReport> {
-  if (job.seed.length > 0) {
-    throw new Error("agy cannot continue a seeded conversation");
-  }
   const { workspace } = environment;
   const deadline = AbortSignal.any([job.signal, AbortSignal.timeout(job.timeoutMs)]);
   deadline.throwIfAborted();
   const path = [...(job.bin === undefined ? [] : [join(workspace, job.bin)]), ...(environment.standIns === undefined ? [] : [environment.standIns]), sessions.env.PATH ?? ""];
-  const env = Object.fromEntries(Object.entries(sessions.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  const env = Object.fromEntries(agyEnvironment.flatMap((name) => {
+    const value = sessions.env[name];
+    return value === undefined ? [] : [[name, value]];
+  }));
   const child = sessions.start(agyArguments, { cwd: workspace, env: { ...env, PATH: path.filter((entry) => entry !== "").join(":") } });
   const scope: PermissionScope = {
     workspace,

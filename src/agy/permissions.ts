@@ -1,6 +1,7 @@
 /**
  * Which tool calls an agy session may make when agy asks. The workspace bound and the refusals come first; the
- * harness's permission rules decide the rest, where a matching `deny` beats any matching `allow` and no match allows.
+ * harness's permission rules decide the rest as OpenCode reads them: for each resource the last matching rule wins,
+ * a call is denied when any of its resources is, and a call no rule matches is allowed.
  */
 import { realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -23,15 +24,22 @@ export type Decision = { allow: boolean; reason: string };
 const actions: Record<string, string> = { read: "read", edit: "edit", delete: "edit", move: "edit", execute: "bash", search: "grep", fetch: "webfetch" };
 const readKinds = new Set(["read", "search"]);
 
-const glob = (pattern: string) => new RegExp(`^${pattern.replaceAll(/[.+^${}()|[\]\\]/g, String.raw`\$&`).replaceAll("*", ".*").replaceAll("?", ".")}$`, "s");
+/** OpenCode's wildcard: `*` matches anything, `?` one character, and a trailing ` *` may match nothing, so `git push *` matches `git push`. */
+function glob(pattern: string): RegExp {
+  const escaped = pattern.replaceAll(/[.+^${}()|[\]\\]/g, String.raw`\$&`).replaceAll("*", ".*").replaceAll("?", ".");
+  return new RegExp(`^${escaped.endsWith(" .*") ? `${escaped.slice(0, -3)}( .*)?` : escaped}$`, "s");
+}
 
-/** What the rules say about `action` on any of `resources`: `deny` if any matching rule denies, else `allow` if one allows. */
+/**
+ * What the rules say about `action` on `resources`: each resource takes the effect of the last rule matching it, and
+ * `deny` on any resource denies; undefined when no rule matches any resource.
+ */
 export function ruleEffect(rules: ReadonlyArray<PermissionRule>, action: string, resources: ReadonlyArray<string>): "allow" | "deny" | undefined {
-  const matching = rules.filter((rule) => glob(rule.action).test(action) && resources.some((resource) => glob(rule.resource).test(resource)));
-  if (matching.some((rule) => rule.effect === "deny")) {
+  const effects = new Set(resources.map((resource) => rules.findLast((rule) => glob(rule.action).test(action) && glob(rule.resource).test(resource))?.effect));
+  if (effects.has("deny")) {
     return "deny";
   }
-  return matching.length > 0 ? "allow" : undefined;
+  return effects.has("allow") ? "allow" : undefined;
 }
 
 /** A raw input with named fields; agy's raw inputs are JSON. */

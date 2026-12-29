@@ -29,8 +29,8 @@ const job = (overrides: Partial<SessionJob> = {}): SessionJob => ({
 });
 
 /** Runs one session on a fake agy and returns its report, or the failure it ended with. */
-function session(fake: FakeAgy = {}, options: { permissions?: Array<PermissionRule>; maxSteps?: number } = {}) {
-  const agy = fakeAgy(fake, { dataDirectory: join(dir, "home", ".gemini") });
+function session(fake: FakeAgy = {}, options: { permissions?: Array<PermissionRule>; maxSteps?: number; env?: NodeJS.ProcessEnv } = {}) {
+  const agy = fakeAgy(fake, { dataDirectory: join(dir, "home", ".gemini"), ...(options.env && { env: options.env }) });
   const runner = agySessionRunner({ ...agy.effects, harness: harness(options.permissions), maxStepsPerSession: options.maxSteps ?? 200, sessionsRoot: dir, node: process.execPath });
   return { agy, run: (overrides: Partial<SessionJob> = {}) => runner.run(job(overrides), async (_workspace, report) => report) };
 }
@@ -67,6 +67,13 @@ describe("agy session", () => {
     expect(agy.inputsClosed()).toBe(1);
     expect(agy.kills()).toBe(0);
     expect(await readdir(dir)).toEqual([]);
+  });
+
+  test("starts agy with only its home, locale, paths and keyring session from the host environment", async () => {
+    const env = { HOME: "/home/user", PATH: "/usr/bin", LANG: "C.UTF-8", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1/bus", GITHUB_TOKEN: "ghp_secret", OPENAI_API_KEY: "sk-secret", SSH_AUTH_SOCK: "/tmp/agent" };
+    const { agy, run } = session({}, { env });
+    await run();
+    expect(agy.starts[0]?.env).toEqual({ HOME: "/home/user", PATH: "/usr/bin", LANG: "C.UTF-8", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1/bus" });
   });
 
   test("refuses a model agy does not offer before any prompt, and still lets agy exit", async () => {
@@ -171,11 +178,6 @@ describe("agy session", () => {
     expect(agy.kills()).toBe(1);
   });
 
-  test("refuses a seeded job without starting agy", async () => {
-    const { agy, run } = session();
-    await expect(run({ seed: [{ role: "user", text: "Hi" }, { role: "assistant", text: "Hello" }] })).rejects.toThrow(/seeded/);
-    expect(agy.starts).toEqual([]);
-  });
 });
 
 const selected = (optionId: string) => ({ outcome: { outcome: "selected", optionId } });

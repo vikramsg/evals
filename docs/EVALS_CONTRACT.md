@@ -43,15 +43,15 @@ host: fixture (commits → files) ─► sandbox: OpenCode session ─► host: 
                                          ▼ only to the session model's host
                                    session model provider
 
-host: fixture (commits → files) ─► host: agy session in agy's sandbox ─► host: outcome (plain file reads)
-                                         │ agy's own sign-in and network access; evals answers its permission
-                                         ▼ requests and refuses anything outside the workspace
+host: fixture (commits → files) ─► host: agy session, commands in agy's sandbox ─► host: outcome (plain file reads)
+                                         │ agy's own sign-in; evals answers the permission
+                                         ▼ requests agy makes
                                    agy model provider
 
 host: blind ID ─► host: judge model call through OpenCode ─► judge model provider ─► host: frozen judgments ─► unblind ─► metrics and decision
 ```
 
-An OpenCode session reaches only what the sandbox runtime allows. An agy session runs on the host: agy's sandbox restricts its commands, and evals denies every permission request agy makes for a path outside the session's workspace, its agy data directory, a URL, an MCP tool or a command outside agy's sandbox.
+An OpenCode session reaches only what the sandbox runtime allows. An agy session runs on the host with only its shell commands in agy's sandbox; evals keeps the actions agy asks about to the session's workspace.
 
 ## Out of scope
 

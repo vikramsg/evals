@@ -60,7 +60,7 @@ describe("decidePermission", () => {
     expect(await allowed(request("execute", [], { rawInput: { command: "ls" } }))).toBe(true);
   });
 
-  test("applies the harness's rules to commands and workspace paths, a matching deny beating any allow, and allows what no rule matches", async () => {
+  test("applies the harness's rules to commands and workspace paths, the last matching rule winning, and allows what no rule matches", async () => {
     const rules: Array<PermissionRule> = [
       { action: "*", resource: "*", effect: "allow" },
       { action: "bash", resource: "git push*", effect: "deny" },
@@ -71,5 +71,14 @@ describe("decidePermission", () => {
     expect(await allowed(request("edit", [join(scope.workspace, "docs", "a.md")]), rules)).toBe(false);
     expect(await allowed(request("read", ["docs/a.md"]), rules)).toBe(true);
     expect(await allowed(request("edit", ["docs/a.md"]))).toBe(true);
+    // Reversed, the blanket allow comes last and wins, as in OpenCode.
+    expect(await allowed(request("execute", [], { rawInput: { command: "git push origin" } }), rules.toReversed())).toBe(true);
+    expect(await allowed(request("edit", ["docs/a.md"]), rules.toReversed())).toBe(true);
+  });
+
+  test("denies a call when the last rule matching any one of its paths denies, and a trailing ` *` also matches the bare command", async () => {
+    const rules: Array<PermissionRule> = [{ action: "edit", resource: "secret.md", effect: "deny" }];
+    expect(await allowed(request("edit", ["notes.md", "secret.md"]), rules)).toBe(false);
+    expect(await allowed(request("execute", [], { rawInput: { command: "git push" } }), [{ action: "bash", resource: "git push *", effect: "deny" }])).toBe(false);
   });
 });

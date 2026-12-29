@@ -169,7 +169,7 @@ function describeRun(
 /** Resolves selected work before any trials or credential lookups start. */
 export function resolveRun(definition: Definition, options: RunChoices, context: RunStart) {
   const tasks = selectTasks(definition, options);
-  const seeded = Object.values(tasks).filter((task) => task.execution.seed !== undefined).map(({ id }) => id);
+  const seeded = Object.values(tasks).filter((task) => (task.execution.seed?.length ?? 0) > 0).map(({ id }) => id);
   if (definition.execution.harness.kind === "agy" && seeded.length > 0) {
     throw new Error(`the agy harness cannot continue a seeded conversation, which ${seeded.join(", ")} need`);
   }
