@@ -187,15 +187,15 @@ if (import.meta.main) {
       const git = hostGit(repository, process.env);
       const runsDir = await resolveRunsDir(config, cwd, out, async () => repository);
       const stdout = linePrinter(process.stdout);
-      const effects = processRunEffects(await hostSessionEffects(process.env, homedir()), stdout.print);
+      const effects = processRunEffects(await hostSessionEffects(process.env, homedir()), stdout.print, onInterrupt);
       await run({ ...options, definition: resolve(cwd, options.definition), repository, git, runsDir }, openRunAccess, import.meta.filename, effects);
       await stdout.flushed();
     },
     async calibrate(selection) {
-      const [{ calibrate }, { linePrinter }] = await Promise.all([import("./calibration.ts"), import("./print.ts")]);
+      const [{ calibrate, processCalibrationEffects }, { linePrinter }] = await Promise.all([import("./calibration.ts"), import("./print.ts")]);
       const stdout = linePrinter(process.stdout);
       // OpenCode's config is read only once the file and selection are valid.
-      const result = await calibrate({ ...selection, file: resolve(process.cwd(), selection.file) }, openUserModelCaller, stdout.print);
+      const result = await calibrate({ ...selection, file: resolve(process.cwd(), selection.file) }, openUserModelCaller, stdout.print, processCalibrationEffects(onInterrupt));
       await stdout.flushed();
       if (!result.calibrated) {
         process.exitCode = 1;

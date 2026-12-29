@@ -186,22 +186,16 @@ export type CalibrationEffects = {
   onInterrupt: (interrupt: () => void) => () => void;
 };
 
-function processCalibrationEffects(): CalibrationEffects {
-  return {
-    read: (path) => readFile(path, "utf8"),
-    progress: pino.destination(2),
-    onInterrupt: (interrupt) => {
-      process.once("SIGINT", interrupt);
-      return () => { process.off("SIGINT", interrupt); };
-    },
-  };
+/** This process's calibration effects, with `onInterrupt` listening for the user's interrupt. */
+export function processCalibrationEffects(onInterrupt: CalibrationEffects["onInterrupt"]): CalibrationEffects {
+  return { read: (path) => readFile(path, "utf8"), progress: pino.destination(2), onInterrupt };
 }
 
 /**
- * Judges the cases of `suite` that `options` selects through one model host, opened with `effects.openModelCaller` for
- * the suite's model. An unknown
- * task or case fails before the host opens, and so does a `signal` that already aborted. When `signal` aborts later,
- * running judgments are cancelled and no new case starts. The host is released after every judgment ends.
+ * Judges the cases of `suite` that `options` selects through one model host, opened with `openModelCaller` for the
+ * suite's model. An unknown task or case fails before the host opens, and so does a `signal` that already aborted.
+ * When `signal` aborts later, running judgments are cancelled and no new case starts. The host is released after every
+ * judgment ends.
  */
 export async function calibrateSuite(
   suite: CalibrationSuite,
@@ -224,7 +218,7 @@ export async function calibrate(
   options: CalibrationSelection,
   openModelCaller: (model: Model) => Promise<SingleModelAccess>,
   print: (line: string) => void,
-  effects: CalibrationEffects = processCalibrationEffects(),
+  effects: CalibrationEffects,
 ): Promise<CalibrationResult> {
   const suite = await loadCalibrationSuite(options.file, effects.read);
   const stop = new AbortController();

@@ -255,24 +255,23 @@ function ranksBelow(a: [number, number, number], b: [number, number, number]): b
   return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]) || (a[0] === b[0] && a[1] === b[1] && a[2] < b[2]);
 }
 
-/** Adds a bullet, first pruning the weakest unprotected one from a full section; returns the ids it changed. */
-function applyAdd(
-  section: Array<Bullet>,
-  operation: Extract<ResolvedOperation, { type: "ADD" }>,
-  { maxSectionSize, protectedIds }: { maxSectionSize: number; protectedIds: ReadonlySet<string> },
-  now: string,
-): Array<string> {
-  const changed: Array<string> = [];
-  if (section.length >= maxSectionSize) {
-    const pruned = pruneForAddition(section, protectedIds);
-    if (!pruned) {
-      return [];
-    }
-    changed.push(pruned.id);
+/**
+ * Makes room for a bullet: prunes the weakest unprotected bullet when the section is full. Returns the ids it removed,
+ * or undefined when the section is full and every bullet is protected.
+ */
+function makeRoom(section: Array<Bullet>, settings: AceSettings, protectedIds: ReadonlySet<string>): Array<string> | undefined {
+  if (section.length < settings.maxSectionSize) {
+    return [];
   }
+  const pruned = pruneForAddition(section, protectedIds);
+  return pruned && [pruned.id];
+}
+
+/** Adds the operation's bullet to the section; returns the ids it changed. */
+function applyAdd(section: Array<Bullet>, operation: Extract<ResolvedOperation, { type: "ADD" }>, now: string): Array<string> {
   const id = operation.bulletId ?? bulletId(operation.section);
   section.push({ id, section: operation.section, content: operation.content, helpfulCount: 0, harmfulCount: 0, createdAt: now, updatedAt: now, ...(operation.metadata ? { metadata: { ...operation.metadata } } : null) });
-  return [...changed, id];
+  return [id];
 }
 
 /** Rewrites the named bullet of the section, if it is there; returns the ids it changed. */
@@ -310,9 +309,11 @@ function applyOperations(playbook: Playbook, operations: ReadonlyArray<ResolvedO
       continue;
     }
     switch (operation.type) {
-      case "ADD":
-        changed.push(...applyAdd(section, operation, { maxSectionSize: settings.maxSectionSize, protectedIds }, now));
+      case "ADD": {
+        const pruned = makeRoom(section, settings, protectedIds);
+        changed.push(...(pruned ? [...pruned, ...applyAdd(section, operation, now)] : []));
         break;
+      }
       case "UPDATE":
         changed.push(...applyUpdate(section, operation, now));
         break;

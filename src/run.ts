@@ -128,8 +128,8 @@ type RunSelected = { tasks: Record<string, ResolvedTask>; search: DefinitionSear
 function describeRun(
   definition: Definition,
   { tasks, search, holdout }: RunSelected,
-  options: RunChoices,
-  { context, adapter }: { context: RunStart; adapter: HarnessAdapter },
+  options: RunChoices & { concurrency: number },
+  context: RunStart,
 ): RunConfiguration {
   const started = context.started.toISOString();
   const { reference } = definition.judgment;
@@ -144,7 +144,7 @@ function describeRun(
     execution: { harness, sessionTimeoutMinutes: 30, maxStepsPerSession: 200, fixture },
     judgment: { judgmentTimeoutMinutes: 15, judgmentsPerOutcome: 1, ...(reference && { reference }) },
     experiment: {
-      orchestration: { concurrency: options.concurrency ?? adapter.defaultConcurrency, order: "shuffled", budgetUSD: options.budgetUSD },
+      orchestration: { concurrency: options.concurrency, order: "shuffled", budgetUSD: options.budgetUSD },
       acceptance: "higher-than-baseline-and-at-least-target",
       ...(search && { search }),
       ...(holdout && { holdout }),
@@ -163,7 +163,12 @@ export function resolveRun(definition: Definition, options: RunChoices, context:
   }
   const shared = definition.search && resolveSharedSearch(definition.search, tasks, options.only);
   const holdout = definition.holdout?.every((id) => Object.hasOwn(tasks, id)) ? definition.holdout : undefined;
-  const configuration = describeRun(definition, { tasks, search: shared && definition.search, holdout }, options, { context, adapter });
+  const configuration = describeRun(
+    definition,
+    { tasks, search: shared && definition.search, holdout },
+    { ...options, concurrency: options.concurrency ?? adapter.defaultConcurrency },
+    context,
+  );
   return { tasks, shared, configuration };
 }
 
@@ -177,6 +182,8 @@ type RunContext = {
   judgmentTimeoutMs: number;
   /** What fills a task session's upstream directory for `fixture`; undefined when it has no upstream repositories. */
   upstreamOf: (fixture: FixtureSource) => SessionJob["upstream"];
+  /** Plans fixtures, sharing each commit read across the run. */
+  plan: FixturePlanner;
   signal: AbortSignal;
   budget: Budget;
   concurrency: number;
@@ -311,11 +318,11 @@ function timedModelCaller(run: RunContext): ModelCaller {
   return (prompt, signal) => run.model(prompt, AbortSignal.any([run.signal, AbortSignal.timeout(run.judgmentTimeoutMs), ...(signal ? [signal] : [])]));
 }
 
-function searchForRun(run: RunContext, files: RunFiles, plan: FixturePlanner, optimize: typeof optimizeContext): RunSearch {
+function searchForRun(run: RunContext, files: RunFiles, optimize: typeof optimizeContext): RunSearch {
   const timedModel = timedModelCaller(run);
   return async (key, search, label) => {
     const result = await searchContext(search, join(files.out, key), {
-      plan, optimize, log: files.log, model: timedModel, admit: run.budget.admit, spend: run.budget.spend,
+      plan: run.plan, optimize, log: files.log, model: timedModel, admit: run.budget.admit, spend: run.budget.spend,
       steps: (task, dir, planOf) => trialSteps(run, task, dir, planOf),
     });
     files.searches[key] = { ...result.cost, selected: result.selectedChange !== null };
@@ -374,31 +381,29 @@ async function comparisonFixtures(
   };
 }
 
-async function compareTask(run: RunContext, task: ResolvedTask, comparison: Comparison, { dir, plan }: { dir: string; plan: FixturePlanner }): Promise<ExperimentResult> {
+async function compareTask(run: RunContext, task: ResolvedTask, comparison: Comparison, dir: string): Promise<ExperimentResult> {
   const skipped = comparison.kind === "baseline-only" ? [] : comparison.skipped;
   const notRun = Object.fromEntries(skipped.map((name) => [name, notCompared]));
   if (comparison.kind === "skip") {
     return { experimentId: task.id, target: task.experiment.target, baseline: { trials: 0, scored: 0, passes: 0, passRate: null, checks: {} }, candidates: notRun };
   }
-  const { names, planOf } = await comparisonFixtures(task, comparison, plan);
+  const { names, planOf } = await comparisonFixtures(task, comparison, run.plan);
   const ran = await runExperiment(task.id, task, names, trialSteps(run, task, dir, planOf));
   await writeFile(join(dir, "assignment.json"), JSON.stringify({ order: ran.order, blindIds: ran.assignment }, null, 2));
   return { ...ran.result, candidates: { ...ran.result.candidates, ...notRun } };
 }
 
-/** What comparing a run's tasks writes to, searches with, plans fixtures with, and reads the spend from. */
-type ComparisonEffects = { files: RunFiles; search: RunSearch; plan: FixturePlanner; spent: () => number };
-
-async function compareTasks(run: RunContext, tasks: ReadonlyArray<ResolvedTask>, shared: ContextChange | null, { files, search, plan, spent }: ComparisonEffects) {
+/** Compares each of `tasks` as `comparisonOf` resolves it, writing and printing each result. */
+async function compareTasks(run: RunContext, tasks: ReadonlyArray<ResolvedTask>, files: RunFiles, comparisonOf: (task: ResolvedTask) => Promise<Comparison>) {
   const results = new Map<string, ExperimentResult>();
   for (const task of tasks) {
     const dir = join(files.out, task.id);
     await mkdir(dir);
-    const comparison = await resolveComparison(task, shared, search);
-    const result = await compareTask(run, task, comparison, { dir, plan });
+    const comparison = await comparisonOf(task);
+    const result = await compareTask(run, task, comparison, dir);
     await writeFile(join(dir, "result.json"), JSON.stringify(result, null, 2));
     const decisions = Object.fromEntries(Object.entries(result.candidates).map(([name, candidate]) => [name, { decision: candidate.decision, passRate: candidate.passRate }]));
-    files.log.info({ taskId: task.id, baselinePassRate: result.baseline.passRate, candidates: decisions, spentUSD: spent() }, "comparison decided");
+    files.log.info({ taskId: task.id, baselinePassRate: result.baseline.passRate, candidates: decisions, spentUSD: run.budget.spent() }, "comparison decided");
     results.set(task.id, result);
     files.print(JSON.stringify(result));
   }
@@ -422,15 +427,15 @@ export type RunEffects = SessionEffects & {
   print: (line: string) => void;
 };
 
-/** This process's run effects, with `session` as its sessions' host effects and `print` printing result lines. */
-export function processRunEffects(session: SessionEffects, print: (line: string) => void): RunEffects {
+/**
+ * This process's run effects, with `session` as its sessions' host effects, `print` printing result lines and
+ * `onInterrupt` listening for the user's interrupt.
+ */
+export function processRunEffects(session: SessionEffects, print: (line: string) => void, onInterrupt: RunEffects["onInterrupt"]): RunEffects {
   return {
     ...session, optimize: optimizeContext, now: () => new Date(), progress: pino.destination(2), print,
     random: () => randomInt(2 ** 32) / 2 ** 32,
-    onInterrupt: (interrupt) => {
-      process.once("SIGINT", interrupt);
-      return () => { process.off("SIGINT", interrupt); };
-    },
+    onInterrupt,
   };
 }
 
@@ -497,12 +502,12 @@ export async function run(options: RunOptions, access: RunAccess, entrypoint: st
       runner, git: options.git, log, concurrency, signal: stop.signal, random: effects.random,
       budget, model: models.model,
       sessionTimeoutMs: sessionTimeoutMinutes * 60_000, judgmentTimeoutMs: configuration.judgment.judgmentTimeoutMinutes * 60_000,
+      plan: fixturePlanner(options.git),
       upstreamOf: await prepareUpstreamCopies(options.git, selected.map(({ fixture }) => fixture), root),
     };
-    const plan = fixturePlanner(options.git);
-    const search = searchForRun(context, files, plan, effects.optimize);
+    const search = searchForRun(context, files, effects.optimize);
     const change = shared === undefined ? null : (await search("shared-search", shared, { taskIds: shared.tasks.map(({ id }) => id) })).selectedChange;
-    const results = await compareTasks(context, selected, change, { files, search, plan, spent: budget.spent });
+    const results = await compareTasks(context, selected, files, (task) => resolveComparison(task, change, search));
     const { holdout } = configuration.experiment;
     if (holdout !== undefined) {
       await recordHoldout(holdout, results, files, budget.spent());
