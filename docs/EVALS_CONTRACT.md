@@ -7,7 +7,7 @@ When an agent session fails at a task, can changing only its context make fresh 
 - The fixture's filesystem is S = (B, s). B is everything except the context; s is the context.
 - The baseline runs s. Each candidate runs s′ = s + Δ, where Δ adds, modifies or deletes context files. A task can compare several candidates, each with its own Δ, with one set of baseline trials.
 - Δ is part of the fixture's first commit, so every variant sees the same uncommitted task change.
-- The prompt P, any earlier conversation it continues, the harness X with its session model and settings, and the sandbox policy are the same in every trial.
+- The prompt P, any earlier conversation it continues, the harness X with its session model and settings, and the sandbox policy are the same in every trial. A harness that cannot continue an earlier conversation does not run tasks that have one.
 
 ## Target
 
@@ -42,8 +42,16 @@ host: fixture (commits → files) ─► sandbox: OpenCode session ─► host: 
                                          │ model calls with the session's credential,
                                          ▼ only to the session model's host
                                    session model provider
+
+host: fixture (commits → files) ─► host: agy session, commands in agy's sandbox ─► host: outcome (plain file reads)
+                                         │ agy's own sign-in; evals answers the permission
+                                         ▼ requests agy makes
+                                   agy model provider
+
 host: blind ID ─► host: judge model call through OpenCode ─► judge model provider ─► host: frozen judgments ─► unblind ─► metrics and decision
 ```
+
+An OpenCode session reaches only what the sandbox runtime allows. An agy session runs on the host with only its shell commands in agy's sandbox; evals keeps the actions agy asks about to the session's workspace.
 
 ## Out of scope
 

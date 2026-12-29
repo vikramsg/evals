@@ -6,7 +6,7 @@ Terms used across `evals/`. Each names one thing; the code's data models use the
 | --- | --- |
 | Problem | What agents do wrong, the failure an experiment tests context changes against. |
 | Task | One prompt, context change, rubric and target in an experiment definition, keyed by its ID. Each task has its own experiment. |
-| Environment | What every session and model call of a run shares: the runtime, the judge model, the session model and the sandbox. |
+| Environment | What every session and model call of a run shares: the runtime and the judge model. |
 | Execution | Running one trial: building its fixture, running the session and capturing the outcome. |
 | Case | What a judge scores: a rubric and a submission, the part of an outcome the judge sees. |
 | Judgment | Scoring one case blind. A judgment passes when every required check passes. |
@@ -19,10 +19,10 @@ Terms used across `evals/`. Each names one thing; the code's data models use the
 | Seed | Earlier conversation turns a task session continues; the prompt is the next user turn. |
 | Stop condition | When a task session ends: when the agent finishes, as soon as a named fixture file exists, or at the first question the agent raises to the user. What the judge sees is the outcome the task names, with that question when there is one. |
 | Stand-in | A host-provided command (`StandIn`) on a task session's `PATH`, outside the workspace and read-only to the session, that runs a Node module in place of a real CLI, such as `ghStandIn` for `gh`. |
-| Harness | The agent program held fixed across variants: OpenCode, its agent and its permissions. Only task sessions run one. |
-| Session model | The OpenCode model and variant every task session runs on: the judge model unless the definition names a `sessionModel`, such as a Claude model on a Claude subscription. |
-| Sandbox environment | What exists for one session: a fresh workspace, home and state directory, and the runtime that starts OpenCode. |
-| Sandbox policy | What a session may do: which paths it may read and write, and which hosts it may reach. |
+| Harness | The agent program held fixed across variants, with the model it runs on and its permissions: an OpenCode agent on an OpenCode model, or the Antigravity CLI (agy) on an agy model. Only task sessions run one. |
+| Session model | The model every task session runs on, named by the harness. |
+| Sandbox environment | What exists for one session: a fresh workspace, home and state directory, and the runtime that starts its harness. |
+| Sandbox policy | What a session may do: which paths it may read and write, and which hosts it may reach. OpenCode sessions get it from the sandbox runtime; agy sessions from agy's sandbox and the permission requests evals answers. |
 | Judge model | The model that scores one case blind, in a fresh model call that never sees the variant. |
 | Metric | A number computed from judgments, such as a variant's pass rate or a check's passes. |
 | Trial | One fresh session of one variant, from fixture to outcome. |

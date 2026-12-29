@@ -160,15 +160,18 @@ async function openUserModelCaller(model: Model) {
 }
 
 /**
- * Opens the user's OpenCode for a run. Takes the credential overrides out of the environment first, so no program
- * started afterwards inherits them.
+ * Opens the user's OpenCode for a run, for its judge and optimizer calls and any OpenCode sessions. Takes the credential
+ * overrides out of the environment first, so no program started afterwards, agy included, inherits them.
  */
 async function runAccessOpener() {
   const credentials = await import("./credentials.ts");
   const overrides = credentials.takeCredentialOverrides(process.env);
   const resolveCredential = credentials.credentialResolver(overrides, credentials.hostCredentialSources(process.env, process.platform, homedir()));
   const { host, effects } = await hostEffects();
-  return (model: Model, sessionModel: Model) => host.openRunAccess(model, sessionModel, { ...effects, resolveCredential, executable: host.claudeCodeExecutable });
+  return {
+    openRunAccess: (model: Model, sessionModel: Model) => host.openRunAccess(model, sessionModel, { ...effects, resolveCredential, executable: host.claudeCodeExecutable }),
+    openModelCaller: (model: Model) => host.openModelCaller(model, effects),
+  };
 }
 
 if (import.meta.main) {

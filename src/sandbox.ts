@@ -113,6 +113,7 @@ export function sessionPolicy(
       runtime.entrypoint,
       ...["runner", "auth", "schema"].map((name) => join(directory, "opencode", `${name}${extension}`)),
       join(directory, `models${extension}`),
+      join(directory, `session${extension}`),
     ],
     allowWrite: [environment.home, environment.state, environment.workspace],
     allowedHosts: [...allowedHosts],

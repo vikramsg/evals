@@ -2,16 +2,16 @@
  * Execution of one trial: write the variant's planned fixture into a fresh session's workspace, run the task's prompt
  * and capture the outcome the task names. Nothing here knows how the outcome will be judged.
  */
-import { captureFiles, runSession } from "./environment.ts";
-import type { SessionHost, SessionJob } from "./environment.ts";
+import { captureFiles } from "./environment.ts";
+import type { SessionJob, SessionRunner } from "./environment.ts";
 import { writeFixture } from "./fixture.ts";
 import type { FixturePlan, Git } from "./fixture.ts";
-import type { ExecutionHarness, Outcome, SessionReport, StopCondition, Trial, TrialExecution } from "./models.ts";
+import type { Outcome, SessionReport, StopCondition, Trial, TrialExecution } from "./models.ts";
 
 type CaptureSpec = Pick<TrialExecution, "outcome" | "simulationErrorPaths">;
 
 async function captureOutcome(
-  trial: Trial, task: CaptureSpec, workspace: string, session: SessionReport, containsCredential: SessionHost["launch"]["containsCredential"],
+  trial: Trial, task: CaptureSpec, workspace: string, session: SessionReport, containsCredential: SessionRunner["containsCredential"],
 ): Promise<Outcome> {
   const credentialError: Outcome = { kind: "error", trialId: trial.id, error: "the outcome holds the session's credential", costUSD: session.costUSD };
   const simulationErrors = Object.entries(await captureFiles(workspace, task.simulationErrorPaths ?? [])).flatMap(([path, content]) => (content === null ? [] : [{ path, content }]));
@@ -31,7 +31,7 @@ async function captureOutcome(
 export const outcomeCostUSD = (outcome: Outcome) => (outcome.kind === "captured" ? outcome.session.costUSD : (outcome.costUSD ?? 0));
 
 /**
- * One trial's outcome, and whether it is a session OpenCode reported as failed, which a fresh session may not repeat.
+ * One trial's outcome, and whether it is a session its harness reported as failed, which a fresh session may not repeat.
  * A harness failure or an outcome that cannot be judged is not.
  */
 export type TrialAttempt = { outcome: Outcome; retryable: boolean };
@@ -42,12 +42,11 @@ export type TrialAttempt = { outcome: Outcome; retryable: boolean };
  * holds the session's credential, which must reach neither the judge nor the run's files.
  */
 export async function runTrial(
-  host: SessionHost,
+  runner: SessionRunner,
   git: Git,
   trial: Trial,
   task: Pick<TrialExecution, "prompt" | "outcome" | "seed" | "bin" | "simulationErrorPaths" | "standIns"> & {
     stopCondition: StopCondition;
-    harness: ExecutionHarness;
     plan: FixturePlan;
     upstream?: SessionJob["upstream"];
     timeoutMs: number;
@@ -55,8 +54,6 @@ export async function runTrial(
   signal: AbortSignal,
 ): Promise<TrialAttempt> {
   const job: SessionJob = {
-    agent: task.harness.agent,
-    permissions: task.harness.permissions,
     seed: task.seed ?? [],
     prompt: task.prompt,
     stopCondition: task.stopCondition,
@@ -67,11 +64,11 @@ export async function runTrial(
     timeoutMs: task.timeoutMs,
     signal,
   };
-  // The runner's stderr, OpenCode's error and the start of a report that is not JSON reach the message, and any can hold the credential.
-  const scrub = (message: string) => (host.launch.containsCredential(message) ? "the session's error holds the session's credential" : message);
+  // The harness's stderr and errors and the start of a report that is not JSON reach the message, and any can hold the credential.
+  const scrub = (message: string) => (runner.containsCredential(message) ? "the session's error holds the session's credential" : message);
   try {
-    const ended = await runSession(host, job, (workspace, report) =>
-      captureOutcome(trial, task, workspace, report, (value) => host.launch.containsCredential(value)),
+    const ended = await runner.run(job, (workspace, report) =>
+      captureOutcome(trial, task, workspace, report, (value) => runner.containsCredential(value)),
     );
     return ended.kind === "ok"
       ? { outcome: ended.value, retryable: false }

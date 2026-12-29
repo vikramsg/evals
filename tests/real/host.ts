@@ -1,16 +1,19 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { SessionHost } from "../../src/environment.ts";
-import type { ExecutionHarness, Model } from "../../src/models.ts";
+import type { Model, OpenCodeHarness } from "../../src/models.ts";
 import { openRunAccess } from "../../src/opencode/host.ts";
 import type { HostEffects } from "../../src/opencode/host.ts";
+import { openCodeSessionRunner } from "../../src/opencode/session.ts";
 import { openSandbox, sessionRuntime } from "../../src/sandbox.ts";
 import { startFakeUpstream } from "./fake-upstream.ts";
 
 export const fakeRealKey = "fake-real-key-0123456789";
 
-export const harness: ExecutionHarness = { agent: "build", permissions: [{ action: "question", resource: "*", effect: "deny" }] };
+const id = "gpt-6.2-sol";
+const model: Model = { providerID: "azure", id, variant: "high" };
+
+const harness: OpenCodeHarness = { kind: "opencode", model, agent: "build", permissions: [{ action: "question", resource: "*", effect: "deny" }] };
 
 /**
  * Effects that start OpenCode on a config with only an Azure provider at `baseURL`, which stores `fakeRealKey` as its
@@ -47,9 +50,7 @@ export async function startRealHost() {
   }
   const packageRoot = resolve(import.meta.dirname, "../..");
   const runtime = await sessionRuntime(process.env.EVALS_TEST_ENTRYPOINT ?? join(packageRoot, "src", "cli.ts"), repository, runs);
-  const id = "gpt-6.2-sol";
   const upstream = await startFakeUpstream(id);
-  const model: Model = { providerID: "azure", id, variant: "high" };
   const opencode = await openRunAccess(model, model, {
     ...fakeAzureEffects(upstream.url.href, [id]),
     resolveCredential: () => Promise.reject(new Error("no Claude subscription in real tests")),
@@ -58,9 +59,16 @@ export async function startRealHost() {
   const launch = opencode.session;
   const { allowedHosts } = launch;
   const sandbox = await openSandbox(allowedHosts);
-  const host: SessionHost = { launch, maxStepsPerSession: 20, sandbox, runtime, sessionsRoot };
+  /** A runner on the shared sandbox with `permissions`; the real host closes the sandbox. */
+  const runner = (permissions: OpenCodeHarness["permissions"]) => ({
+    ...openCodeSessionRunner({ launch, agent: harness.agent, permissions, maxStepsPerSession: 20, sandbox, runtime, sessionsRoot }),
+    [Symbol.asyncDispose]: async () => {},
+  });
+  // The task sessions' runner, with the sandbox and runtime it runs in.
+  const host = { ...runner(harness.permissions), sandbox, runtime, sessionsRoot };
   return {
     host,
+    runner,
     allowedHosts,
     upstream,
     packageRoot,

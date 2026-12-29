@@ -1,7 +1,7 @@
 /** Runs the selected tasks of an experiment definition and writes their raw results. */
 import { randomInt } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pino } from "pino";
 import type { DestinationStream, Logger } from "pino";
@@ -24,7 +24,6 @@ import type {
   ExperimentResult,
   FixtureSource,
   Judgment,
-  Model,
   OptimizationResult,
   Outcome,
   Rubric,
@@ -38,8 +37,11 @@ import type {
 import { notStarted, retry, trackBudget } from "./orchestration.ts";
 import type { Budget } from "./orchestration.ts";
 import { openSandbox, sessionRuntime } from "./sandbox.ts";
-import type { SessionHost, SessionJob, SessionLaunch } from "./environment.ts";
-import type { ModelCaller, RunModelAccess } from "./opencode/host.ts";
+import { hostAgyEffects } from "./agy/session.ts";
+import type { SessionJob, SessionRunner } from "./environment.ts";
+import { harnessAdapter } from "./harness.ts";
+import type { HarnessAdapter, RunAccess, SessionEffects } from "./harness.ts";
+import type { ModelCaller } from "./opencode/host.ts";
 import { searchContext } from "./search.ts";
 import type { SearchPlan, SearchTask } from "./search.ts";
 
@@ -55,9 +57,6 @@ export type RunOptions = RunSelection & {
   /** The directory each run's directory is created in. */
   runsDir: string;
 };
-
-/** Opens calls to the run's judge and optimizer model, and the sign-in of its sessions' model. */
-export type RunAuthentication = (model: Model, sessionModel: Model) => Promise<RunModelAccess>;
 
 type ResolvedTask = Task & { id: string; fixture: FixtureSource };
 type RunChoices = Omit<RunSelection, "definition"> & { definitionPath: string };
@@ -127,26 +126,22 @@ function describeRun(
   context: RunStart,
   search: DefinitionSearch | undefined,
   holdout: Definition["holdout"],
+  adapter: HarnessAdapter,
 ): RunConfiguration {
   const started = context.started.toISOString();
   const { reference } = definition.judgment;
-  const { model, sessionModel } = definition.environment;
-  const session = sessionModel ?? model;
+  const { model } = definition.environment;
+  const { harness, fixture } = definition.execution;
   return {
     // The run ID is the UTC start time to the second, such as 2026-12-12T170544Z.
     run: { id: RunId.parse(`${started.slice(0, 19).replaceAll(":", "")}Z`), started, definition: { path: options.definitionPath } },
     problem: definition.problem,
-    environment: {
-      runtime: context.runtime,
-      model,
-      // Each model step is one request; 200 bounds a looping session well above the steps a task needs.
-      session: { model: session, maxStepsPerSession: 200 },
-    },
-    execution: { harness: { ...definition.execution.harness, sessionTimeoutMinutes: 30 }, fixture: definition.execution.fixture },
+    environment: { runtime: context.runtime, model },
+    // Each model step is one request, and each agy tool call one step; 200 bounds a looping session well above the steps a task needs.
+    execution: { harness, sessionTimeoutMinutes: 30, maxStepsPerSession: 200, fixture },
     judgment: { judgmentTimeoutMinutes: 15, judgmentsPerOutcome: 1, ...(reference && { reference }) },
     experiment: {
-      // `claude-agent` sessions share one subscription and its rate limits.
-      orchestration: { concurrency: options.concurrency ?? (session.providerID === "claude-agent" ? 2 : 3), order: "shuffled", budgetUSD: options.budgetUSD },
+      orchestration: { concurrency: options.concurrency ?? adapter.defaultConcurrency, order: "shuffled", budgetUSD: options.budgetUSD },
       acceptance: "higher-than-baseline-and-at-least-target",
       ...(search && { search }),
       ...(holdout && { holdout }),
@@ -158,19 +153,25 @@ function describeRun(
 /** Resolves selected work before any trials or credential lookups start. */
 export function resolveRun(definition: Definition, options: RunChoices, context: RunStart) {
   const tasks = selectTasks(definition, options);
+  const { harness } = definition.execution;
+  const adapter = harnessAdapter(harness);
+  const seeded = Object.values(tasks).filter((task) => (task.execution.seed?.length ?? 0) > 0).map(({ id }) => id);
+  if (!adapter.supportsSeed && seeded.length > 0) {
+    throw new Error(`the ${harness.kind} harness cannot continue a seeded conversation, which ${seeded.join(", ")} need`);
+  }
   const shared = definition.search && resolveSharedSearch(definition.search, tasks, options.only);
   const holdout = definition.holdout?.every((id) => Object.hasOwn(tasks, id)) ? definition.holdout : undefined;
-  const configuration = describeRun(definition, tasks, options, context, shared && definition.search, holdout);
-  return { tasks, shared, configuration };
+  const configuration = describeRun(definition, tasks, options, context, shared && definition.search, holdout, adapter);
+  return { tasks, shared, configuration, adapter };
 }
 
 /** Dependencies shared by a run's trials, judgments and optimizer calls. */
 type RunContext = {
-  host: SessionHost;
+  runner: SessionRunner;
   git: Git;
   /** The run's model, for judge and optimizer calls. */
   model: ModelCaller;
-  harness: RunConfiguration["execution"]["harness"];
+  sessionTimeoutMs: number;
   judgmentTimeoutMs: number;
   /** What fills a task session's upstream directory for `fixture`; undefined when it has no upstream repositories. */
   upstreamOf: (fixture: FixtureSource) => SessionJob["upstream"];
@@ -224,14 +225,13 @@ function trialAttempt(run: RunContext, task: SearchTask, planOf: (trial: Trial) 
     const job = {
       ...task.execution,
       stopCondition,
-      harness: run.harness,
       plan: planOf(trial),
       ...(upstream && { upstream }),
-      timeoutMs: run.harness.sessionTimeoutMinutes * 60_000,
+      timeoutMs: run.sessionTimeoutMs,
     };
     let retriedCostUSD = 0;
     const { outcome } = await retry(async () => {
-      const ended = await runTrial(run.host, run.git, trial, job, run.signal);
+      const ended = await runTrial(run.runner, run.git, trial, job, run.signal);
       // Spent as each attempt ends, so a failed session's cost counts before the budget admits another.
       run.budget.spend(outcomeCostUSD(ended.outcome));
       return ended;
@@ -411,9 +411,7 @@ async function recordHoldout(holdout: ReadonlyArray<string>, results: ReadonlyMa
   files.print(JSON.stringify({ holdout: pooled }));
 }
 
-export type RunEffects = {
-  openSandbox: typeof openSandbox;
-  sessionRuntime: typeof sessionRuntime;
+export type RunEffects = SessionEffects & {
   optimize: typeof optimizeContext;
   now(): Date;
   random: () => number;
@@ -424,6 +422,7 @@ export type RunEffects = {
 function processRunEffects(): RunEffects {
   return {
     openSandbox, sessionRuntime, optimize: optimizeContext, now: () => new Date(), progress: pino.destination(2),
+    agy: hostAgyEffects(process.env, homedir()),
     random: () => randomInt(2 ** 32) / 2 ** 32,
     onInterrupt: (interrupt) => {
       process.once("SIGINT", interrupt);
@@ -463,32 +462,26 @@ async function prepareRunDirectory(runsDir: string, id: RunId, resources: AsyncD
   return { runs, out, log };
 }
 
-async function prepareSessionHost(
-  launch: SessionLaunch, maxStepsPerSession: number, entrypoint: string, repository: string, runs: string,
-  resources: AsyncDisposableStack, effects: RunEffects,
-): Promise<SessionHost> {
-  const sandbox = resources.use(await effects.openSandbox(launch.allowedHosts));
-  const runtime = await effects.sessionRuntime(entrypoint, repository, runs);
+async function sessionsRoot(resources: AsyncDisposableStack): Promise<string> {
   const temporary = await mkdtemp(join(tmpdir(), "evals-sessions-"));
   resources.defer(() => rm(temporary, { recursive: true, force: true }));
-  const sessionsRoot = await realpath(temporary);
-  return { launch, maxStepsPerSession, sandbox, runtime, sessionsRoot };
+  return realpath(temporary);
 }
 
 /** Runs each selected task and publishes the run record after session resources are released. */
 export async function run(
-  options: RunOptions, authentication: RunAuthentication, entrypoint: string, print: (line: string) => void,
+  options: RunOptions, access: RunAccess, entrypoint: string, print: (line: string) => void,
   effects: RunEffects = processRunEffects(),
 ): Promise<void> {
-  const { tasks, shared, configuration } = await loadDefinition(options, effects);
-  const model = configuration.environment.model;
-  const session = configuration.environment.session;
+  const { tasks, shared, configuration, adapter } = await loadDefinition(options, effects);
+  const { sessionTimeoutMinutes, maxStepsPerSession } = configuration.execution;
 
   await using resources = new AsyncDisposableStack();
   // First in, so OpenCode stops only after every session and call that uses it.
-  const access = resources.use(await authentication(model, session.model));
+  const models = await adapter.open(configuration.environment.model, access, resources);
   const { runs, out, log } = await prepareRunDirectory(options.runsDir, configuration.run.id, resources, effects.progress);
-  const host = await prepareSessionHost(access.session, session.maxStepsPerSession, entrypoint, options.repository, runs, resources, effects);
+  const root = await sessionsRoot(resources);
+  const runner = await models.openSessionRunner({ maxStepsPerSession, entrypoint, repository: options.repository, runs, sessionsRoot: root, resources, effects });
   const stop = new AbortController();
   resources.defer(effects.onInterrupt(() => stop.abort()));
   const { budgetUSD, concurrency } = configuration.experiment.orchestration;
@@ -498,10 +491,10 @@ export async function run(
   try {
     const selected = Object.values(tasks);
     const context: RunContext = {
-      host, git: options.git, log, concurrency, signal: stop.signal, random: effects.random,
-      budget, model: access.model,
-      harness: configuration.execution.harness, judgmentTimeoutMs: configuration.judgment.judgmentTimeoutMinutes * 60_000,
-      upstreamOf: await prepareUpstreamCopies(options.git, selected.map(({ fixture }) => fixture), host.sessionsRoot),
+      runner, git: options.git, log, concurrency, signal: stop.signal, random: effects.random,
+      budget, model: models.model,
+      sessionTimeoutMs: sessionTimeoutMinutes * 60_000, judgmentTimeoutMs: configuration.judgment.judgmentTimeoutMinutes * 60_000,
+      upstreamOf: await prepareUpstreamCopies(options.git, selected.map(({ fixture }) => fixture), root),
     };
     const plan = fixturePlanner(options.git);
     const search = searchForRun(context, files, plan, effects.optimize);

@@ -4,12 +4,14 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { z } from "zod";
 import { ExperimentResult, RunRecord } from "../src/models.ts";
-import type { ContextChange, ContextOptimization, ContextScore, DefinitionInput, OptimizationResult, Task, TrialFeedback } from "../src/models.ts";
+import type { ContextChange, ContextOptimization, ContextScore, DefinitionInput, Model, OptimizationResult, Task, TrialFeedback } from "../src/models.ts";
 import { SessionRequest } from "../src/opencode/schema.ts";
-import { openRunAccess } from "../src/opencode/host.ts";
+import type { AgyEffects } from "../src/agy/session.ts";
+import { openModelCaller, openRunAccess } from "../src/opencode/host.ts";
 import { run } from "../src/run.ts";
 import type { RunEffects, RunOptions } from "../src/run.ts";
 import { evaluateSearchBatch } from "../src/search.ts";
+import { fakeAgy } from "./agy-fake.ts";
 import { fakeEffects, storedKey } from "./opencode-fakes.ts";
 
 const date = "2026-12-27T12:00:00.000Z";
@@ -33,7 +35,7 @@ afterEach(async () => {
 });
 
 function definition(tasks: DefinitionInput["tasks"]): DefinitionInput {
-  return { tasks, problem: "Agents leave tasks undone.", environment: { model }, execution: { fixture, harness: { agent: "build", permissions: [] } }, judgment: {} };
+  return { tasks, problem: "Agents leave tasks undone.", environment: { model }, execution: { fixture, harness: { kind: "opencode", model, agent: "build", permissions: [] } }, judgment: {} };
 }
 
 function optimized(selectedChange: ContextChange | null): OptimizationResult {
@@ -54,13 +56,18 @@ async function fakeRun(
   optimize: RunEffects["optimize"],
   /** The session's cost, or its cost and OpenCode's error for a session that ends failed. */
   onSession: (request: SessionRequest, signal: AbortSignal, count: number) => Session | Promise<Session> = () => 0,
+  agy: AgyEffects = fakeAgy().effects,
 ) {
   const file = join(root, `${label}.mjs`);
   await writeFile(file, `export default async () => (${JSON.stringify(authored)});`);
   const runsDir = join(root, label);
   const out = join(runsDir, id);
-  const seen = { signals: [] as Array<AbortSignal>, removed: false, disposed: false, interrupt: () => {}, credentialsRead: [] as Array<string>, logged: [] as Array<string> };
+  const seen = {
+    signals: [] as Array<AbortSignal>, removed: false, disposed: false, interrupt: () => {}, credentialsRead: [] as Array<string>, logged: [] as Array<string>,
+    sandboxes: 0, opened: [] as Array<string>,
+  };
   const effects: RunEffects = {
+    agy,
     now: () => new Date(date),
     random: () => 0.99,
     optimize,
@@ -70,7 +77,7 @@ async function fakeRun(
       return () => { seen.removed = true; };
     },
     sessionRuntime: async (entrypoint, repository, runs) => ({ node: "/node", entrypoint, repository, runs, dependencies: [] }),
-    openSandbox: async () => ({
+    openSandbox: async () => (seen.sandboxes += 1, {
       async run(_policy, argv, _env, signal) {
         const request = SessionRequest.parse(JSON.parse(await readFile(argv.at(-1) ?? "", "utf8")));
         seen.signals.push(signal);
@@ -97,17 +104,21 @@ async function fakeRun(
       }
     },
   };
+  // OpenCode lists only the judge model and stores only an Azure key.
+  const opencode = (judgeModel: Model) => {
+    const fake = fakeEffects({
+      models: [judgeModel],
+      providers: { azure: { settings: { baseURL: "https://model.invalid/v1" } } },
+      generate: async () => ({ text: '{"checks":{"done":{"passed":true,"reason":"done"}}}', cost: 0 }),
+    }, { azure: JSON.stringify([storedKey("azure", "session-key")]) });
+    seen.credentialsRead = fake.reads;
+    return fake.effects;
+  };
   return {
     out, seen,
-    start: (overrides: Partial<RunOptions> = {}) => run({ ...options, ...overrides }, async (judgeModel, sessionModel) => {
-      // OpenCode lists only the judge model and stores only an Azure key.
-      const opencode = fakeEffects({
-        models: [judgeModel],
-        providers: { azure: { settings: { baseURL: "https://model.invalid/v1" } } },
-        generate: async () => ({ text: '{"checks":{"done":{"passed":true,"reason":"done"}}}', cost: 0 }),
-      }, { azure: JSON.stringify([storedKey("azure", "session-key")]) });
-      seen.credentialsRead = opencode.reads;
-      return openRunAccess(judgeModel, sessionModel, opencode.effects);
+    start: (overrides: Partial<RunOptions> = {}) => run({ ...options, ...overrides }, {
+      openRunAccess: (judgeModel, sessionModel) => (seen.opened.push("run access"), openRunAccess(judgeModel, sessionModel, opencode(judgeModel))),
+      openModelCaller: (judgeModel) => (seen.opened.push("model caller"), openModelCaller(judgeModel, opencode(judgeModel))),
     }, "/evals/cli.js", () => {}, effects),
     record: async () => RunRecord.parse(JSON.parse(await readFile(join(out, "run.json"), "utf8"))),
     result: async (task: string) => ExperimentResult.parse(JSON.parse(await readFile(join(out, task, "result.json"), "utf8"))),
@@ -144,7 +155,9 @@ test("shared and local optimizations are frozen before any comparison uses their
 });
 
 test("a claude-agent session needs no OpenCode claude-agent sign-in", async () => {
-  const work = await fakeRun("claude-session", { ...definition({ study: task }), environment: { model, sessionModel: { providerID: "claude-agent", id: "opus", variant: "medium" } } }, noChange);
+  const input = definition({ study: task });
+  const claude = { kind: "opencode" as const, model: { providerID: "claude-agent", id: "opus", variant: "medium" }, agent: "build", permissions: [] };
+  const work = await fakeRun("claude-session", { ...input, execution: { ...input.execution, harness: claude } }, noChange);
   await work.start();
   expect(work.seen.credentialsRead).toEqual(["azure"]);
   expect((await work.result("study")).candidates.manual).toBeDefined();
@@ -257,4 +270,18 @@ test("an incomplete search batch preserves incurred cost and never starts later 
   });
   expect(order).toEqual(["a", "b"]);
   expect(scored).toEqual({ kind: "incomplete", errors: ["failed"], costUSD: 3 });
+});
+
+test("an agy run judges on the environment's model alone and runs its sessions in agy, outside the sandbox", async () => {
+  const input = definition({ study: task });
+  const agy = fakeAgy();
+  const harness = { kind: "agy" as const, model: "gemini-4-neon-high", permissions: [] };
+  const work = await fakeRun("agy", { ...input, execution: { ...input.execution, harness } }, noChange, () => 0, agy.effects);
+  await work.start({ candidates: { kind: "baseline-only" } });
+  expect(work.seen).toMatchObject({ opened: ["model caller"], sandboxes: 0, signals: [] });
+  expect(agy.starts).toHaveLength(1);
+  expect((await work.result("study")).baseline).toMatchObject({ trials: 1, scored: 1, passes: 1 });
+  const record = await work.record();
+  expect(record.execution.harness).toEqual(harness);
+  expect(record.experiment.orchestration.concurrency).toBe(2);
 });

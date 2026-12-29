@@ -14,7 +14,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { Secret } from "../credentials.ts";
 import type { ResolveCredential } from "../credentials.ts";
-import type { SessionLaunch } from "../environment.ts";
+import type { SessionLaunch } from "./session.ts";
 import type { Model, ModelReport, PermissionRule } from "../models.ts";
 import { StoredCredential, clientModel, modelRef } from "./schema.ts";
 import type { LaunchCredential } from "./schema.ts";

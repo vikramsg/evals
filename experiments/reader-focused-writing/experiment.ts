@@ -574,12 +574,12 @@ export default async function definition(git: Git): Promise<DefinitionInput> {
   return {
     problem:
       "Agents dump implementation details and build notes into docs and PR descriptions instead of writing only what the intended reader needs.",
-    environment: {
-      model: { providerID: "azure", id: "gpt-6.2-sol", variant: "high" },
-      sessionModel: { providerID: "claude-agent", id: "opus" },
-    },
+    environment: { model: { providerID: "azure", id: "gpt-6.2-sol", variant: "high" } },
     // Every task overrides this fixture; the definition still needs one.
-    execution: { harness: { agent: "build", permissions: [{ action: "question", resource: "*", effect: "deny" }] }, fixture },
+    execution: {
+      harness: { kind: "opencode", model: { providerID: "claude-agent", id: "opus" }, agent: "build", permissions: [{ action: "question", resource: "*", effect: "deny" }] },
+      fixture,
+    },
     judgment: {},
     search: {
       tasks: ["readme-opencode-auth", "pr-skills-title-ci", "readme-calibrate"],

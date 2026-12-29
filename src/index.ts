@@ -2,6 +2,7 @@ export { applyEdits, hostGit, readTree } from "./fixture.ts";
 export { ghStandIn } from "./gh.ts";
 export type { FileEntry, FixturePlan, Git, Tree } from "./fixture.ts";
 export {
+  AgyHarness,
   AskedQuestion,
   CalibrationCase,
   CalibrationCaseResult,
@@ -36,6 +37,7 @@ export {
   Model,
   ModelRef,
   ModelReport,
+  OpenCodeHarness,
   OptimizationResult,
   Outcome,
   OutcomeSpec,

@@ -14,9 +14,16 @@ npm install -g @vikramsg/evals
 
 ## Credentials
 
-- The harness used is `opencode` so `opencode auth login` is required before running experiments.
-- `claude-agent` sessions sign in with Claude Code (`claude auth login`), not OpenCode; for longer runs, set `EVALS_CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.
-- Other session providers need an API key stored in OpenCode (OAuth sign-ins are refused), and a `baseURL` or Azure `resourceName` in the global OpenCode config, `~/.config/opencode/opencode.json` or `.jsonc`.
+- Judge and optimizer calls go through OpenCode, so `opencode auth login` for the provider of `environment.model` is required before running experiments.
+- OpenCode sessions on `claude-agent` sign in with Claude Code (`claude auth login`), not OpenCode; for longer runs, set `EVALS_CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.
+- OpenCode sessions on other providers need an API key stored in OpenCode (OAuth sign-ins are refused), and a `baseURL` or Azure `resourceName` in the global OpenCode config, `~/.config/opencode/opencode.json` or `.jsonc`.
+- agy sessions need `agy` on `PATH` and signed in (`agy acp --login`). They report no cost, so they never count toward `--budget-usd`.
+
+## Session isolation
+
+- OpenCode sessions run in Anthropic's sandbox runtime: each reads and writes only its own session directories and reaches only its model provider's host.
+- agy sessions run in a fresh workspace. Only their shell commands run in agy's no-network `--sandbox`; agy itself runs on the host with the host's network access. Reads and edits are kept to the workspace for every action agy asks about, and the harness's `permissions` apply there too.
+- agy sessions appear in your agy history.
 
 ## Run an experiment
 
@@ -24,6 +31,8 @@ npm install -g @vikramsg/evals
 evals run ./experiment.ts --budget-usd 15          # run an experiment
 evals calibrate ./calibration.json --budget-usd 1  # calibrate a judge
 ```
+
+A definition's `execution.harness` picks the agent its task sessions run in: OpenCode (`kind: "opencode"`) or the Antigravity CLI (`kind: "agy"`), each with its own model. agy cannot continue earlier turns, so tasks with a `seed` need OpenCode.
 
 See `evals <command> --help` for flags, and `evals api get /api/schema/definition` and `evals api get /api/doc` for the definition and calibration schemas.
 
