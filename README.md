@@ -32,7 +32,7 @@ evals run ./experiment.ts --budget-usd 15          # run an experiment
 evals calibrate ./calibration.json --budget-usd 1  # calibrate a judge
 ```
 
-A definition's `execution.harness` picks the agent its task sessions run in: OpenCode (`kind: "opencode"`) or the Antigravity CLI (`kind: "agy"`), each with its own model. agy cannot continue earlier turns, so tasks with a `seed` need OpenCode.
+A definition's `execution.harness` picks the agent its task sessions run in: OpenCode (`kind: "opencode"`) or the Antigravity CLI (`kind: "agy"`), each with its own model. agy cannot continue earlier turns, so tasks with a `seed` need OpenCode. See [the agy harness](docs/agy.md) for how agy sessions differ and how to keep agy runs few.
 
 See `evals <command> --help` for flags, and `evals api get /api/schema/definition` and `evals api get /api/doc` for the definition and calibration schemas.
 
