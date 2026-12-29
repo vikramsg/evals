@@ -1,10 +1,9 @@
 /**
- * GEPA (https://arxiv.org/abs/2507.19457) over context files, ported from the parts of Ax's `AxGEPA.compile` that this
- * search uses (https://github.com/ax-llm/ax), so that the same replies and feedback lead to the same proposals:
+ * GEPA (https://arxiv.org/abs/2507.19457) over context files, deterministic for the same replies and feedback:
  *
  * - the starting texts are scored on the Pareto set, the first 60 examples;
- * - each round picks a parent from the per-example fronts and one file to rewrite, drawing from Ax's xorshift
- *   generator with its seed; a critic call summarizes the general failure pattern in the parent's feedback, and up to
+ * - each round picks a parent from the per-example fronts and one file to rewrite, drawing from a fixed-seed xorshift
+ *   generator; a critic call summarizes the general failure pattern in the parent's feedback, and up to
  *   two proposal calls rewrite the file seeing the critic's summary in place of the trials' replies and the judges'
  *   reasons, a rejected proposal's problem going into the next attempt;
  * - a child that scores a higher sum than its parent on every example is accepted and scored on the Pareto set;
@@ -12,13 +11,17 @@
  * - the search stops after `maxProposals` rounds, as many rounds without a growing Pareto front, or once the
  *   evaluation budget of `examples × (1 + 5 × maxProposals)` remembered scores is spent.
  *
- * Bootstrapped demos, minibatches, feedback functions and several objectives are not ported: there is one objective,
- * so the Pareto front improves only when it grows.
+ * There is one objective, so the Pareto front improves only when it grows.
  */
 import { z } from "zod";
-import type { Context } from "../models.ts";
-import { rolePrompt } from "./shared.ts";
-import type { EvaluateTexts, Example, StructuredCaller } from "./shared.ts";
+import type { Context, TrialFeedback } from "../models.ts";
+
+/** One search example: a trial slot of one searched task. */
+export type Example = { task: string; slot: number };
+/** Scores `texts`, one per context in order, on each example of `batch`, returning feedback in the order of `batch`. */
+export type EvaluateTexts = (texts: ReadonlyArray<string>, batch: ReadonlyArray<Example>) => Promise<Array<TrialFeedback>>;
+/** Asks the optimizer model one question whose answer must match `schema`, and returns the parsed answer. */
+export type StructuredCaller = <T>(prompt: string, schema: z.ZodType<T>, jsonSchema: object) => Promise<T>;
 
 type Prediction = { review: string; judgeReasons: Array<string> };
 type Config = Record<string, string>;
@@ -36,13 +39,24 @@ const proposalSchema = z.toJSONSchema(ProposalReply, { target: "draft-7" });
 const componentKey = (path: string) => `context:${path}`;
 const constraints =
   "Return the whole file. State general principles and reconcile conflicting guidance so the change helps on any task in this repository. Do not name files, features, commands, flags, numbers or wording from the change the agent worked on, and do not encode task-specific rules using synonyms.";
-// Ax sizes the Pareto set as three minibatches of its default 20 examples when no size is given.
 const paretoSetSize = 60;
 const mergeMax = 5;
 
 const average = (values: ReadonlyArray<number>) => (values.length === 0 ? 0 : values.reduce((sum, value) => sum + value, 0) / values.length);
 
-/** Ax's xorshift32 generator with its default seed: each call returns the next number in [0, 1). */
+/** A prompt for one optimizer role: what the role does, then each input under its name and meaning. */
+function rolePrompt(task: string, inputs: ReadonlyArray<{ name: string; meaning: string; value: unknown }>): string {
+  const sections = inputs.flatMap(({ name, meaning, value }) => {
+    if (value === undefined) {
+      return [];
+    }
+    const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+    return [`## \`${name}\`: ${meaning}\n\n${text}`];
+  });
+  return [task, ...sections].join("\n\n");
+}
+
+/** A xorshift32 generator with a fixed seed: each call returns the next number in [0, 1). */
 function xorshift(): () => number {
   let state = 123_456_789;
   return () => {
@@ -58,7 +72,7 @@ function banditState(states: ReadonlyMap<string, BanditState>, id: string): Band
   return states.get(id) ?? { proposals: 0, accepts: 0, lastAcceptIter: -1, stagnation: 0 };
 }
 
-/** Picks the file to rewrite: the only one, or by Ax's bandit over each file's proposals, accepts and staleness. */
+/** Picks the file to rewrite: the only one, or by a bandit over each file's proposals, accepts and staleness. */
 function componentPicker(targets: ReadonlyArray<Target>) {
   const states = new Map(targets.map((target): [string, BanditState] => [target.id, { proposals: 0, accepts: 0, lastAcceptIter: -1, stagnation: 0 }]));
   return {
@@ -142,7 +156,7 @@ function selectParent(fronts: ReadonlyArray<Set<number>>, scores: ReadonlyArray<
       frequency.set(program, (frequency.get(program) ?? 0) + 1);
     }
   }
-  // Ax counts in an object keyed by program index, which iterates in ascending index order.
+  // Programs enter the sampling list in ascending index order, so the same draw picks the same parent.
   const sampling = [...frequency.entries()].sort(([a], [b]) => a - b).flatMap(([program, count]) => Array.from({ length: count }, () => program));
   return sampling.length === 0 ? 0 : (sampling[Math.floor(rand() * sampling.length)] ?? 0);
 }
@@ -369,7 +383,7 @@ function pickMergeSubsample(scoresI: ReadonlyArray<number>, scoresJ: ReadonlyArr
 
 /**
  * How a merge attempt ended: `merged`, a merge was scored on the Pareto set; `skipped`, the picked merge was not worth
- * trying or was tried before, which ends the round as in Ax; `declined`, no merge was picked or it scored lower on its
+ * trying or was tried before, which ends the round; `declined`, no merge was picked or it scored lower on its
  * subsample, so the round goes on to reflect; `exhausted`, the evaluation budget ran out.
  */
 type MergeOutcome = "merged" | "skipped" | "declined" | "exhausted";

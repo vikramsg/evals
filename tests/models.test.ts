@@ -18,29 +18,20 @@ const optimization = (editablePaths: Array<string>) => ({ editablePaths, maxProp
 describe("ContextOptimization", () => {
   const single = optimization(["REVIEW.md"]);
 
-  test("accepts existing multi-file GEPA searches with or without an explicit optimizer", () => {
-    const legacy = optimization(["REVIEW.md", "AGENTS.md"]);
-    expect(ContextOptimization.parse(legacy)).toEqual(legacy);
-    expect(ContextOptimization.parse({ ...legacy, optimizer: "gepa" })).toEqual({ ...legacy, optimizer: "gepa" });
+  test("accepts searches over one or several editable files", () => {
+    const several = optimization(["REVIEW.md", "AGENTS.md"]);
+    expect(ContextOptimization.parse(single)).toEqual(single);
+    expect(ContextOptimization.parse(several)).toEqual(several);
   });
 
-  test("resolves default ACE settings and accepts overrides", () => {
-    const defaults = { maxEpochs: 2, maxReflectorRounds: 2, maxSectionSize: 6, allowDynamicSections: false };
-    expect(ContextOptimization.parse({ ...single, optimizer: "ace" })).toEqual({ ...single, optimizer: "ace", ace: defaults });
-    const ace = { maxEpochs: 3, maxReflectorRounds: 4, maxSectionSize: 5, allowDynamicSections: true };
-    expect(ContextOptimization.parse({ ...single, optimizer: "ace", ace })).toEqual({ ...single, optimizer: "ace", ace });
-  });
-
-  test("refuses ACE settings for GEPA, non-positive or non-integer limits, and ACE searches without exactly one path", () => {
+  test("refuses unknown keys, non-positive or non-integer limits, and missing, unsafe or repeated paths", () => {
     for (const input of [
-      { ...single, ace: {} },
-      { ...single, optimizer: "gepa", ace: {} },
-      { ...single, optimizer: "ace", editablePaths: [] },
-      { ...single, optimizer: "ace", editablePaths: ["REVIEW.md", "AGENTS.md"] },
-      { ...single, optimizer: "ace", ace: { maxEpochs: 0 } },
-      { ...single, optimizer: "ace", ace: { maxReflectorRounds: 1.5 } },
-      { ...single, optimizer: "ace", ace: { maxSectionSize: -1 } },
-      { ...single, optimizer: "ace", ace: { allowDynamicSections: "false" } },
+      { ...single, optimizer: "gepa" },
+      { ...single, maxProposals: 0 },
+      { ...single, trialsPerProposal: 1.5 },
+      { ...single, editablePaths: [] },
+      { ...single, editablePaths: ["../AGENTS.md"] },
+      { ...single, editablePaths: ["REVIEW.md", "REVIEW.md"] },
     ]) {
       expect(ContextOptimization.safeParse(input).success).toBe(false);
     }

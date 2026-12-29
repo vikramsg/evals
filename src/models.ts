@@ -162,40 +162,20 @@ export const Rubric = z.object({
 });
 export type Rubric = z.infer<typeof Rubric>;
 
-const optimizationLimits = {
-  maxProposals: z.int().positive(),
-  trialsPerProposal: z.int().positive(),
-};
-const AceSettings = z.strictObject({
-  maxEpochs: z.int().positive().default(2),
-  maxReflectorRounds: z.int().positive().default(2),
-  maxSectionSize: z.int().positive().default(6),
-  allowDynamicSections: z.boolean().default(false),
-});
-
 /**
  * A search for the context change instead of a given one. Each proposal edits only `editablePaths`, starting from the
  * fixture's files, and runs on `trialsPerProposal` fresh trials of each task it searches on. The environment's model
  * writes the proposals, billed at the cost OpenCode reports. Search scores only select a change; the experiment then compares it afresh.
- * Each task's trial slot is one search example. ACE appends guidance to one editable file.
+ * Each task's trial slot is one search example.
  */
-export const ContextOptimization = z.discriminatedUnion("optimizer", [
-  z.object({
-    ...optimizationLimits,
-    optimizer: z.literal("gepa").optional(),
-    ace: z.never().optional(),
-    editablePaths: z
-      .array(FixturePath)
-      .min(1)
-      .refine((paths) => new Set(paths).size === paths.length, "editable paths must be unique"),
-  }),
-  z.object({
-    ...optimizationLimits,
-    optimizer: z.literal("ace"),
-    editablePaths: z.tuple([FixturePath]),
-    ace: AceSettings.prefault({}),
-  }),
-]);
+export const ContextOptimization = z.strictObject({
+  maxProposals: z.int().positive(),
+  trialsPerProposal: z.int().positive(),
+  editablePaths: z
+    .array(FixturePath)
+    .min(1)
+    .refine((paths) => new Set(paths).size === paths.length, "editable paths must be unique"),
+});
 export type ContextOptimization = z.infer<typeof ContextOptimization>;
 
 /**

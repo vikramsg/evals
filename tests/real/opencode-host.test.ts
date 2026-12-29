@@ -68,7 +68,7 @@ async function searchRound(optimization: ContextOptimization, turns: Array<Turn>
       feedback: examples.map(({ task, slot }) => ({ trialId: `${task}-${slot}`, passed: false, score: proposal ? 0.5 : 0, response: "A review.", reasons: ["It missed the point."] })),
     }),
   };
-  const result = await optimizeContext(optimization, { problem: "Reviews bury the point.", tasks: [{ id: "review", prompt: "Review this change." }] }, [{ path: "REVIEW.md", content: "- Coding\n" }], deps);
+  const result = await optimizeContext(optimization, { problem: "Reviews bury the point.", tasks: ["review"] }, [{ path: "REVIEW.md", content: "- Coding\n" }], deps);
   const requests = upstream.requests.slice(before).filter((request) => request.body.model === model.id && !JSON.stringify(request.body.input).includes("You name conversations"));
   expect(requests.every((request) => request.headers["api-key"] === fakeRealKey && (request.body.tools ?? []).length === 0)).toBe(true);
   return { requests: requests.length, edits: result.selectedChange?.edits };
@@ -80,11 +80,4 @@ const settings = { editablePaths: ["REVIEW.md"], maxProposals: 1, trialsPerPropo
 test("a GEPA round on the host proposes an edit from the model's fenced reply", async () => {
   const turns = [json({ feedbackSummary: "Reviews miss the point." }), { text: "```json\n" + JSON.stringify({ newValue: "- Coding\n- Name what to cut.\n" }) + "\n```" }];
   expect(await searchRound(ContextOptimization.parse(settings), turns)).toEqual({ requests: 2, edits: [{ kind: "modify", path: "REVIEW.md", find: "- Coding\n", replace: "- Coding\n- Name what to cut." }] });
-});
-
-test("an ACE round on the host curates a playbook from the model's replies", async () => {
-  const optimization = ContextOptimization.parse({ ...settings, optimizer: "ace", ace: { maxEpochs: 1, maxReflectorRounds: 1 } });
-  const reflection = { reasoning: "r", errorIdentification: "The review misses a point.", rootCauseAnalysis: "r", correctApproach: "r", keyInsight: "r", bulletTags: [] };
-  const turns = [json(reflection), json({ reasoning: "r", operations: [{ type: "ADD", section: "Guidelines", content: "Name the reader." }] })];
-  expect(await searchRound(optimization, turns)).toEqual({ requests: 2, edits: [{ kind: "modify", path: "REVIEW.md", find: "- Coding\n", replace: "- Coding\n\n## Learned guidance\n\n### Guidelines\n\n- Name the reader.\n" }] });
 });

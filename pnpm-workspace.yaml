@@ -1,15 +1,13 @@
 # Dependency build scripts stay off. The session runner turns OpenCode's file watcher off, so @parcel/watcher's
-# native build is never needed. @ax-llm/ax's postinstall only installs agent skills into the project.
-# @ast-grep/cli's postinstall puts its platform's prebuilt binary in place of the `ast-grep` stub.
+# native build is never needed. @ast-grep/cli's postinstall puts its platform's prebuilt binary in place of the
+# `ast-grep` stub.
 allowBuilds:
   "@parcel/watcher": false
-  "@ax-llm/ax": false
   "@ast-grep/cli": true
 # The lint preset and the config it extends are newer than pnpm's minimum release age; these exact versions are allowed.
 minimumReleaseAgeExclude:
   - "@cloudflare/oxlint-config@0.3.0"
   - "@nkzw/oxlint-config@4.2.1"
-  - "@ax-llm/ax@25.6.6"
 # The lint preset ships agent skills; none are installed into the repository.
 permissions:
   "@cloudflare/oxlint-config":
