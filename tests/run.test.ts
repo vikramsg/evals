@@ -1,4 +1,4 @@
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -312,6 +312,27 @@ test("tasks share the run's session slots, and a task records and prints its res
   expect(work.seen.signals).toHaveLength(2);
   expect(seenBySlow).toMatchObject([{ experimentId: "fast" }, { experimentId: "fast", baseline: { trials: 1, scored: 1 } }, expect.stringContaining("blindIds")]);
   expect((await work.result("slow")).baseline).toMatchObject({ trials: 1, scored: 1 });
+});
+
+test("a task that fails stops other tasks' queued trials from starting, and their running sessions finish before the run rejects", async () => {
+  const sessionStarted = Promise.withResolvers<void>();
+  const sessionMayEnd = Promise.withResolvers<void>();
+  const failing = { ...task, execution: { ...task.execution, prompt: "Do failing.", candidates: { local: { optimization } } } };
+  const work = await fakeRun("task-fails", definition({ busy: task, failing }), async () => {
+    await sessionStarted.promise;
+    // The session ends only after the failure has reached the run's pools.
+    setImmediate(() => sessionMayEnd.resolve());
+    throw new Error("search failed");
+  }, async () => {
+    sessionStarted.resolve();
+    await sessionMayEnd.promise;
+    return 0;
+  });
+  await expect(work.start({ concurrency: 1 })).rejects.toThrow("search failed");
+  // The busy task's baseline and candidate trials share one slot: only the first started, and its outcome was recorded.
+  expect(work.seen.signals).toHaveLength(1);
+  expect((await readdir(join(work.out, "busy"))).filter((name) => name.startsWith("outcome-"))).toHaveLength(1);
+  expect((await work.record()).totals.stopped).toBe(false);
 });
 
 test("an agy run judges on the environment's model alone and runs its sessions in agy, outside the sandbox", async () => {

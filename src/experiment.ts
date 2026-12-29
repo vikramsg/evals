@@ -22,7 +22,7 @@ export type ExperimentSteps = {
   freeze: (judgments: ReadonlyArray<Judgment>) => Promise<void>;
   /** A fresh blind ID, unrelated to the trial or its variant. */
   blindId: () => string;
-  /** A uniform number in [0, 1), for shuffling the trial and judging order. */
+  /** A uniform number in [0, 1), for shuffling the trial order and the order judgments are frozen in. */
   random: () => number;
 };
 

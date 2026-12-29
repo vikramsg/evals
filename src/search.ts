@@ -71,18 +71,16 @@ async function evaluateSearchBatch<T extends { task: { id: string } }>(
     const batch = grouped.get(entry.task.id);
     return batch === undefined ? [] : [{ id: entry.task.id, entry, slots: batch.map(({ slot }) => slot) }];
   });
-  const runs = await settleAll(batches.map(({ entry, slots }) => prepare(entry, slots)));
+  const prepared = await settleAll(batches.map(async ({ id, entry, slots }) => ({ id, slots, evaluate: await prepare(entry, slots) })));
   const halt = new AbortController();
-  const scores = await settleAll(runs.map((evaluate) => evaluate(halt)));
-  const costUSD = scores.reduce((sum, score) => sum + score.costUSD, 0);
-  const errors = scores.flatMap((score) => (score.kind === "incomplete" ? score.errors : []));
-  if (scores.some((score) => score.kind === "incomplete")) {
+  const ran = await settleAll(prepared.map(async ({ id, slots, evaluate }) => ({ id, slots, score: await evaluate(halt) })));
+  const costUSD = ran.reduce((sum, { score }) => sum + score.costUSD, 0);
+  const errors = ran.flatMap(({ score }) => (score.kind === "incomplete" ? score.errors : []));
+  const scored = ran.flatMap(({ id, slots, score }) => (score.kind === "scored" ? [[id, feedbackBySlot(slots, score.feedback)] as const] : []));
+  if (scored.length < ran.length) {
     return { kind: "incomplete", errors, costUSD };
   }
-  const feedback = new Map(batches.map(({ id, slots }, index) => {
-    const score = scores[index];
-    return [id, feedbackBySlot(slots, score?.kind === "scored" ? score.feedback : [])];
-  }));
+  const feedback = new Map(scored);
   return {
     kind: "scored", costUSD,
     feedback: examples.map(({ task, slot }) => {

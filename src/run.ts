@@ -188,7 +188,7 @@ type RunContext = {
   budget: Budget;
   /** The run's sessions, at most its concurrency at once, shared by every task's and search's trials. */
   sessions: WorkPool;
-  /** The run's judge calls, in their own pool so judging never waits for a session slot. */
+  /** The run's judge calls, at most its concurrency at once, in their own pool so judging never waits for a session slot. */
   judges: WorkPool;
   log: Logger;
   random: ExperimentSteps["random"];
@@ -257,7 +257,7 @@ async function runSessions(run: RunContext, trial: Trial, job: Parameters<typeof
 
 /**
  * Runs each trial in one of the run's session slots. A trial whose slot comes after the budget is spent, the run is
- * stopped or, with `halt`, its search batch was halted, does not start; one that ends without an outcome halts its
+ * stopped or, with `halt`, its search batch was halted, does not start; any trial that ends without an outcome halts its
  * batch before its slot frees, so the batch's queued trials do not start.
  */
 function trialAttempt(run: RunContext, task: SearchTask, planOf: (trial: Trial) => FixturePlan, halt?: AbortController) {
@@ -268,6 +268,7 @@ function trialAttempt(run: RunContext, task: SearchTask, planOf: (trial: Trial) 
       return { kind: "error", trialId: trial.id, error: batchHalted };
     }
     if (!run.budget.admit()) {
+      halt?.abort();
       return { kind: "error", trialId: trial.id, error: notStarted };
     }
     run.log.info({ trialId: trial.id }, "trial started");
@@ -540,8 +541,8 @@ export async function run(options: RunOptions, access: RunAccess, entrypoint: st
     const context: RunContext = {
       runner, git: options.git, log, signal: stop.signal, random: effects.random,
       budget, model: models.model,
-      // Judge calls are short and need no sandbox, so they run wider than sessions without waiting for a slot.
-      sessions: workPool(concurrency), judges: workPool(Math.max(concurrency * 2, 8)),
+      // Judge calls get their own slots, so judging overlaps sessions instead of waiting for one.
+      sessions: workPool(concurrency), judges: workPool(concurrency),
       sessionTimeoutMs: sessionTimeoutMinutes * 60_000, judgmentTimeoutMs: configuration.judgment.judgmentTimeoutMinutes * 60_000,
       plan: fixturePlanner(options.git),
       upstreamOf: await prepareUpstreamCopies(options.git, selected.map(({ fixture }) => fixture), root),
