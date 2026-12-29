@@ -39,11 +39,11 @@ describe("agy session", () => {
   test("starts agy sandboxed in the workspace, sets accept-edits and the harness's model, and reports the last message, reads and tokens at no cost", async () => {
     const { agy, run } = session({
       prompt: async (turn) => {
-        turn.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Looking." } });
-        turn.update({ sessionUpdate: "tool_call", toolCallId: "r1", title: "Read README.md", kind: "read", locations: [{ path: join(turn.workspace, "README.md") }] });
-        turn.update({ sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed" });
-        turn.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "All " } });
-        turn.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done." } });
+        await turn.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Looking." } });
+        await turn.update({ sessionUpdate: "tool_call", toolCallId: "r1", title: "Read README.md", kind: "read", locations: [{ path: join(turn.workspace, "README.md") }] });
+        await turn.update({ sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed" });
+        await turn.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "All " } });
+        await turn.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done." } });
         return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5, thoughtTokens: 2 } };
       },
     });
@@ -129,7 +129,7 @@ describe("agy session", () => {
     const { run } = session({
       prompt: async (turn) => {
         answer = await turn.request("elicitation/create", { sessionId: "s1", mode: "form", message: "Proceed?", requestedSchema: { type: "object" } });
-        turn.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Went ahead." } });
+        await turn.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Went ahead." } });
         return { stopReason: "end_turn" };
       },
     }, { permissions: [{ action: "question", resource: "*", effect: "deny" }] });
@@ -141,15 +141,15 @@ describe("agy session", () => {
     let cancelledEarly = true;
     const { agy, run } = session({
       prompt: async (turn) => {
-        turn.update({ sessionUpdate: "tool_call", toolCallId: "a", kind: "execute", title: "ls" });
-        for (const status of ["in_progress", "in_progress", "completed"]) {
-          turn.update({ sessionUpdate: "tool_call_update", toolCallId: "a", status });
+        await turn.update({ sessionUpdate: "tool_call", toolCallId: "a", kind: "execute", title: "ls" });
+        for (const status of ["in_progress", "in_progress", "completed"] as const) {
+          await turn.update({ sessionUpdate: "tool_call_update", toolCallId: "a", status });
         }
-        turn.update({ sessionUpdate: "tool_call", toolCallId: "b", kind: "execute", title: "ls" });
+        await turn.update({ sessionUpdate: "tool_call", toolCallId: "b", kind: "execute", title: "ls" });
         // A permission request round-trips, so every earlier update has been read when it returns.
         await turn.request("session/request_permission", { sessionId: "s1", toolCall: { toolCallId: "b" }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }] });
         cancelledEarly = turn.isCancelled();
-        turn.update({ sessionUpdate: "tool_call", toolCallId: "c", kind: "execute", title: "ls" });
+        await turn.update({ sessionUpdate: "tool_call", toolCallId: "c", kind: "execute", title: "ls" });
         await turn.cancelled;
         return { stopReason: "cancelled" };
       },
@@ -160,7 +160,7 @@ describe("agy session", () => {
   });
 
   test("a timeout or an abort cancels the turn, waits for it to end, closes agy's input and fails the session", async () => {
-    const cancelling = { prompt: async (turn: { cancelled: Promise<void> }) => (await turn.cancelled, { stopReason: "cancelled" }) };
+    const cancelling = { prompt: async (turn: { cancelled: Promise<void> }) => (await turn.cancelled, { stopReason: "cancelled" as const }) };
     const timed = session(cancelling);
     await expect(timed.run({ timeoutMs: 100 })).rejects.toThrow(/timed out/);
     const stop = new AbortController();
