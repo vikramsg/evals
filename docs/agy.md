@@ -14,8 +14,8 @@ execution: { harness: { kind: "agy", model: "<slug>", permissions: [...] }, fixt
 
 | | OpenCode | `agy` |
 | --- | --- | --- |
-| Where the harness runs | In the sandbox runtime, with a fresh home | On the host, with the host `HOME` |
-| What is sandboxed | The whole harness | Only shell commands, in `agy`'s `--sandbox` |
+| Where the harness runs | In the sandbox runtime, with a fresh home | On the host, with the host `HOME` and network access |
+| What is sandboxed | The whole harness | Only shell commands, in `agy`'s no-network `--sandbox` |
 | `harness.permissions` | Applied by OpenCode inside the sandbox | Applied to each action `agy` asks about |
 | Session credential | A provider credential stored in OpenCode, or Claude Code sign-in | The user's `agy` sign-in |
 | Cost | Counts toward `--budget-usd` | Reported as 0, so never counts toward `--budget-usd` |
