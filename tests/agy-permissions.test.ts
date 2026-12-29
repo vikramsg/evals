@@ -1,0 +1,75 @@
+import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { decidePermission } from "../src/agy/permissions.ts";
+import type { PermissionScope, ToolRequest } from "../src/agy/permissions.ts";
+import type { PermissionRule } from "../src/models.ts";
+
+let root: string;
+let scope: PermissionScope;
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), "evals-agy-permissions-")));
+  scope = { workspace: join(root, "workspace"), readOnly: [join(root, "upstream")], denied: [join(root, "home", ".gemini")] };
+  for (const directory of [scope.workspace, join(root, "upstream"), join(root, "home", ".gemini")]) {
+    await mkdir(directory, { recursive: true });
+  }
+});
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+const request = (kind: string, paths: Array<string> = [], rest: Partial<ToolRequest> = {}): ToolRequest => ({ kind, title: undefined, paths, rawInput: undefined, ...rest });
+const allowed = async (tool: ToolRequest, rules: Array<PermissionRule> = []) => (await decidePermission(tool, scope, rules)).allow;
+
+describe("decidePermission", () => {
+  test("allows reads and edits inside the workspace, relative or absolute, including files that do not exist yet", async () => {
+    expect(await allowed(request("read", ["notes.md"]))).toBe(true);
+    expect(await allowed(request("edit", [join(scope.workspace, "new", "file.md")]))).toBe(true);
+  });
+
+  test("denies paths outside the workspace, reached by `..`, by a symlink or by a raw input field", async () => {
+    await symlink(join(root, "home"), join(scope.workspace, "escape"));
+    for (const tool of [
+      request("read", ["../home/notes"]),
+      request("read", ["/etc/hosts"]),
+      request("edit", ["escape/notes"]),
+      request("read", [], { rawInput: { file_path: "/etc/passwd" } }),
+      request("execute", [], { rawInput: { command: "ls", cwd: "/" } }),
+    ]) {
+      expect(await allowed(tool), JSON.stringify(tool)).toBe(false);
+    }
+  });
+
+  test("denies agy's data directory even to reads, and lets upstream be read but not written", async () => {
+    expect(await allowed(request("read", [join(root, "home", ".gemini", "antigravity-cli", "token")]))).toBe(false);
+    expect(await allowed(request("read", [join(root, "upstream", "repo", "HEAD")]))).toBe(true);
+    expect(await allowed(request("edit", [join(root, "upstream", "repo", "HEAD")]))).toBe(false);
+  });
+
+  test("denies fetches, MCP tools, URLs and commands that ask to leave agy's sandbox", async () => {
+    for (const tool of [
+      request("fetch"),
+      request("other", [], { title: "mcp__github__create_issue" }),
+      request("execute", [], { rawInput: { command: "curl https://example.com" } }),
+      request("execute", [], { title: "ls", rawInput: { command: "ls", bypassSandbox: true } }),
+      request("execute", [], { title: "Run unsandboxed: make" }),
+    ]) {
+      expect(await allowed(tool), JSON.stringify(tool)).toBe(false);
+    }
+    expect(await allowed(request("execute", [], { rawInput: { command: "ls" } }))).toBe(true);
+  });
+
+  test("applies the harness's rules to commands and workspace paths, a matching deny beating any allow, and allows what no rule matches", async () => {
+    const rules: Array<PermissionRule> = [
+      { action: "*", resource: "*", effect: "allow" },
+      { action: "bash", resource: "git push*", effect: "deny" },
+      { action: "edit", resource: "docs/*", effect: "deny" },
+    ];
+    expect(await allowed(request("execute", [], { rawInput: { command: "git push origin" } }), rules)).toBe(false);
+    expect(await allowed(request("execute", [], { rawInput: { command: "git status" } }), rules)).toBe(true);
+    expect(await allowed(request("edit", [join(scope.workspace, "docs", "a.md")]), rules)).toBe(false);
+    expect(await allowed(request("read", ["docs/a.md"]), rules)).toBe(true);
+    expect(await allowed(request("edit", ["docs/a.md"]))).toBe(true);
+  });
+});

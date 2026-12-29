@@ -30,7 +30,7 @@ const definition: Definition = {
   problem: "Agents write for themselves instead of their readers.",
   environment: { model },
   execution: {
-    harness: { agent: "build", permissions: [] },
+    harness: { kind: "opencode", model, agent: "build", permissions: [] },
     fixture: { baseCommit: "a".repeat(40), changeCommit: "b".repeat(40), exclude: [], baseEdits: [] },
   },
   judgment: {},
@@ -72,14 +72,27 @@ describe("resolveRun", () => {
     expect(() => resolveRun(definition, { ...options, candidates: { kind: "named", names: ["other"] } }, context)).toThrow(/none of the candidates other/);
   });
 
-  test("runs sessions on the definition's model unless it names a session model, two at a time on a Claude subscription by default", () => {
+  test("records the harness, and runs sessions two at a time on a Claude subscription or agy by default, else three", () => {
     const { configuration } = resolveRun(definition, options, context);
-    expect(configuration.environment.session.model).toEqual(model);
+    expect(configuration.execution).toMatchObject({ harness: definition.execution.harness, sessionTimeoutMinutes: 30 });
     expect(configuration.experiment.orchestration.concurrency).toBe(3);
-    const claude = resolveRun({ ...definition, environment: { model, sessionModel: { providerID: "claude-agent", id: "opus", variant: "medium" } } }, options, context);
-    expect(claude.configuration.environment).toMatchObject({ model, session: { model: { providerID: "claude-agent", id: "opus", variant: "medium" }, maxStepsPerSession: 200 } });
-    expect(claude.configuration.experiment.orchestration.concurrency).toBe(2);
+    const claude = { kind: "opencode" as const, model: { providerID: "claude-agent", id: "opus", variant: "medium" }, agent: "build", permissions: [] };
+    const agy = { kind: "agy" as const, model: "gemini-4-neon-high", permissions: [] };
+    for (const harness of [claude, agy]) {
+      const resolved = resolveRun({ ...definition, execution: { ...definition.execution, harness } }, options, context);
+      expect(resolved.configuration.execution.harness).toEqual(harness);
+      expect(resolved.configuration.experiment.orchestration.concurrency).toBe(2);
+    }
     expect(resolveRun(definition, { ...options, concurrency: 1 }, context).configuration.experiment.orchestration.concurrency).toBe(1);
+  });
+
+  test("refuses to run a seeded task on agy, before any session", () => {
+    const seed = [{ role: "user" as const, text: "Hi" }, { role: "assistant" as const, text: "Hello" }];
+    const seeded = { ...definition, tasks: { ...definition.tasks, review: { ...task("review"), execution: { ...task("review").execution, seed } } } };
+    const agy = { ...seeded, execution: { ...seeded.execution, harness: { kind: "agy" as const, model: "gemini-4-neon-high", permissions: [] } } };
+    expect(() => resolveRun(agy, options, context)).toThrow(/agy harness cannot continue a seeded conversation, which review need/);
+    expect(Object.keys(resolveRun(agy, { ...options, only: "writing" }, context).tasks)).toEqual(["writing"]);
+    expect(Object.keys(resolveRun(seeded, options, context).tasks)).toEqual(["writing", "review"]);
   });
 });
 

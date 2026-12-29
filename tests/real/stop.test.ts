@@ -7,7 +7,7 @@ import { runTrial } from "../../src/execution.ts";
 import { hostGit } from "../../src/fixture.ts";
 import type { FixturePlan } from "../../src/fixture.ts";
 import type { StopCondition, Trial } from "../../src/models.ts";
-import { harness, startRealHost } from "./host.ts";
+import { startRealHost } from "./host.ts";
 
 let real: Awaited<ReturnType<typeof startRealHost>>;
 beforeAll(async () => {
@@ -45,7 +45,7 @@ const run = () =>
     real.host,
     hostGit(real.repository, process.env),
     trial,
-    { prompt: "Publish the note.", stopCondition, harness, outcome: { kind: "files", paths: [sent] }, plan: publishPlan(real.host.runtime.node), timeoutMs: 120_000 },
+    { prompt: "Publish the note.", stopCondition, outcome: { kind: "files", paths: [sent] }, plan: publishPlan(real.host.runtime.node), timeoutMs: 120_000 },
     AbortSignal.timeout(150_000),
   ).then(({ outcome }) => outcome);
 
@@ -81,12 +81,11 @@ describe("question stop condition", () => {
     };
     // The question tool waits for the user's answer, so only the interrupt can end the session.
     real.upstream.setScript([{ tool: "question", arguments: { questions: [question] } }]);
-    const asking = { ...harness, permissions: [{ action: "question", resource: "*", effect: "allow" as const }] };
     const { outcome } = await runTrial(
-      real.host,
+      real.runner([{ action: "question", resource: "*", effect: "allow" }]),
       hostGit(real.repository, process.env),
       { ...trial, id: "t-question" },
-      { prompt: "Deploy the change.", stopCondition: { kind: "question" }, harness: asking, outcome: { kind: "response" }, plan: publishPlan(real.host.runtime.node), timeoutMs: 120_000 },
+      { prompt: "Deploy the change.", stopCondition: { kind: "question" }, outcome: { kind: "response" }, plan: publishPlan(real.host.runtime.node), timeoutMs: 120_000 },
       AbortSignal.timeout(150_000),
     );
 

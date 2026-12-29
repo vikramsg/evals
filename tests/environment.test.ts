@@ -2,12 +2,14 @@ import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { captureFiles, runSession } from "../src/environment.ts";
-import type { SessionHost, SessionJob, SessionLaunch } from "../src/environment.ts";
+import { captureFiles } from "../src/environment.ts";
+import type { SessionJob } from "../src/environment.ts";
 import { runTrial } from "../src/execution.ts";
 import type { OutcomeSpec, SandboxPolicy, SessionReport } from "../src/models.ts";
-import type { Sandbox, SandboxRun } from "../src/sandbox.ts";
+import type { Runtime, Sandbox, SandboxRun } from "../src/sandbox.ts";
 import { SessionRequest } from "../src/opencode/schema.ts";
+import { openCodeSessionRunner } from "../src/opencode/session.ts";
+import type { SessionLaunch } from "../src/opencode/session.ts";
 import { fakeSessionLaunch, storedKey } from "./opencode-fakes.ts";
 
 let dir: string;
@@ -58,7 +60,7 @@ const report: SessionReport = {
  * A sandbox that runs the session in-process: `behave` sees the request and returns the exit result. Every policy and
  * `PATH` prefix the sandbox is given is recorded.
  */
-function fakeHost(behave: (request: SessionRequest) => Promise<SandboxRun>, launch: SessionLaunch = azure) {
+function fakeHost(behave: (request: SessionRequest) => Promise<SandboxRun>, launch: SessionLaunch = azure, node = "/node") {
   const runs: Array<{ policy: SandboxPolicy; argv: ReadonlyArray<string>; env: Record<string, string>; pathPrefix: ReadonlyArray<string> }> = [];
   const sandbox: Sandbox = {
     async run(policy, argv, env, _signal, pathPrefix = []) {
@@ -68,8 +70,9 @@ function fakeHost(behave: (request: SessionRequest) => Promise<SandboxRun>, laun
     },
     async [Symbol.asyncDispose]() {},
   };
-  const host: SessionHost = { launch, maxStepsPerSession: 200, sandbox, runtime: { node: "/node", entrypoint: "/install/evals/dist/cli.js", dependencies: ["/install/node_modules"], repository: "/repo", runs: "/artifacts" }, sessionsRoot: dir };
-  return { host, runs };
+  const runtime: Runtime = { node, entrypoint: "/install/evals/dist/cli.js", dependencies: ["/install/node_modules"], repository: "/repo", runs: "/artifacts" };
+  const host = openCodeSessionRunner({ launch, agent: "build", permissions: [], maxStepsPerSession: 200, sandbox, runtime, sessionsRoot: dir });
+  return { host, runs, runtime };
 }
 
 const succeeds = async (request: SessionRequest) => {
@@ -84,8 +87,6 @@ const fails = (error: string) => async (request: SessionRequest) => {
 };
 
 const job = (prepare: SessionJob["prepare"] = async () => {}): SessionJob => ({
-  agent: "build",
-  permissions: [],
   seed: [],
   prompt: "Do it",
   stopCondition: { kind: "completion" },
@@ -94,7 +95,7 @@ const job = (prepare: SessionJob["prepare"] = async () => {}): SessionJob => ({
   signal: new AbortController().signal,
 });
 
-describe("runSession", () => {
+describe("OpenCode session runner", () => {
   test("captures before removing its directories", async () => {
     const { host } = fakeHost(async (request) => {
       await writeFile(join(request.workspace, "out.md"), "written");
@@ -102,7 +103,7 @@ describe("runSession", () => {
       return { exitCode: 0, stderr: "" };
     });
     let sentConfig: unknown;
-    const captured = await runSession(host, job(), async (workspace, session) => {
+    const captured = await host.run(job(), async (workspace, session) => {
       sentConfig = session;
       return captureFiles(workspace, ["out.md"]);
     });
@@ -113,14 +114,14 @@ describe("runSession", () => {
 
   test("rejects and still cleans up when the runner fails", async () => {
     const { host } = fakeHost(async () => ({ exitCode: 1, stderr: "boom" }));
-    await expect(runSession(host, job(), async () => "captured")).rejects.toThrow("session runner exited with 1: boom");
+    await expect(host.run(job(), async () => "captured")).rejects.toThrow("session runner exited with 1: boom");
     expect(await readdir(dir)).toEqual([]);
   });
 
   test("a session OpenCode reports as failed is failed with OpenCode's reason and its cost, without a capture, and is cleaned up", async () => {
     const { host } = fakeHost(fails("rate_limit (429): Too many requests"));
     let captured = false;
-    expect(await runSession(host, job(), async () => (captured = true))).toEqual({ kind: "failed", error: "session ended failed: rate_limit (429): Too many requests", costUSD: 0.25 });
+    expect(await host.run(job(), async () => (captured = true))).toEqual({ kind: "failed", error: "session ended failed: rate_limit (429): Too many requests", costUSD: 0.25 });
     expect(captured).toBe(false);
     expect(await readdir(dir)).toEqual([]);
   });
@@ -131,13 +132,13 @@ describe("runSession", () => {
       await writeFile(join(request.state, "report.json"), JSON.stringify(stopped));
       return { exitCode: 0, stderr: "" };
     });
-    expect(await runSession(host, { ...job(), stopCondition: { kind: "file-created", path: "sent.md" } }, async (_workspace, session) => session.end)).toEqual({ kind: "ok", value: stopped.end });
+    expect(await host.run({ ...job(), stopCondition: { kind: "file-created", path: "sent.md" } }, async (_workspace, session) => session.end)).toEqual({ kind: "ok", value: stopped.end });
   });
 
   test("an Azure session gets the provider's config block, its stored key, the agent's step cap, and reaches only the provider's host", async () => {
     let sent: SessionRequest | undefined;
-    const { host, runs } = fakeHost(async (request) => ((sent = request), succeeds(request)));
-    await runSession(host, job(), async () => null);
+    const { host, runs, runtime } = fakeHost(async (request) => ((sent = request), succeeds(request)));
+    await host.run(job(), async () => null);
     expect(sent?.launch.config).toEqual({
       model: "azure/model",
       share: "disabled",
@@ -146,7 +147,7 @@ describe("runSession", () => {
     });
     expect(sent?.launch).toMatchObject({ kind: "configured", credential: { integrationID: "azure", value: { type: "key", key: "azure-key" } } });
     expect(runs.map((run) => run.policy.allowedHosts)).toEqual([["azure.example"]]);
-    expect(runs[0]?.argv).toEqual(["/node", host.runtime.entrypoint, "internal", "session-runner", join(sent!.state, "request.json")]);
+    expect(runs[0]?.argv).toEqual(["/node", runtime.entrypoint, "internal", "session-runner", join(sent!.state, "request.json")]);
     expect(JSON.stringify([runs[0]?.argv, runs[0]?.env])).not.toContain("azure-key");
   });
 
@@ -154,7 +155,7 @@ describe("runSession", () => {
     let sent: SessionRequest | undefined;
     const claude = await fakeSessionLaunch({ providerID: "claude-agent", id: "opus", variant: "low" });
     const { host, runs } = fakeHost(async (request) => ((sent = request), succeeds(request)), claude);
-    await runSession(host, job(), async () => null);
+    await host.run(job(), async () => null);
     expect(sent?.launch).toEqual({
       kind: "subscription", model: { providerID: "claude-agent", id: "opus", variant: "low" },
       config: { model: "claude-agent/opus", share: "disabled", agents: { build: { steps: 200 } } },
@@ -167,8 +168,8 @@ describe("runSession", () => {
 
   test("puts a job's bin directory first on the session's PATH", async () => {
     const { host, runs } = fakeHost(succeeds);
-    await runSession(host, { ...job(), bin: "tools/bin" }, async () => null);
-    await runSession(host, job(), async () => null);
+    await host.run({ ...job(), bin: "tools/bin" }, async () => null);
+    await host.run(job(), async () => null);
     expect(runs.map((run) => run.pathPrefix.map((path) => path.endsWith("/workspace/tools/bin")))).toEqual([[true], []]);
   });
 
@@ -180,8 +181,8 @@ describe("runSession", () => {
       modes.push(await stat(launcher).then(({ mode }) => mode & 0o777, () => null));
       return succeeds(request);
     });
-    await runSession(host, { ...job(), bin: "tools/bin", standIns: [standIn] }, async () => null);
-    await runSession(host, job(), async () => null);
+    await host.run({ ...job(), bin: "tools/bin", standIns: [standIn] }, async () => null);
+    await host.run(job(), async () => null);
 
     const [run, plain] = runs;
     expect(modes).toEqual([0o755, null]);
@@ -192,9 +193,8 @@ describe("runSession", () => {
   });
 
   test("a stand-in fails the session before it starts when the Node path cannot be a launcher's interpreter", async () => {
-    const { host, runs } = fakeHost(succeeds);
-    const spaced = { ...host, runtime: { ...host.runtime, node: "/Users/A B/node" } };
-    await expect(runSession(spaced, { ...job(), standIns: [{ name: "deploy", module: "/tools/deploy.js", config: {} }] }, async () => null)).rejects.toThrow(/without whitespace/);
+    const { host: spaced, runs } = fakeHost(succeeds, azure, "/Users/A B/node");
+    await expect(spaced.run({ ...job(), standIns: [{ name: "deploy", module: "/tools/deploy.js", config: {} }] }, async () => null)).rejects.toThrow(/without whitespace/);
     expect(runs).toEqual([]);
   });
 
@@ -205,8 +205,8 @@ describe("runSession", () => {
       await writeFile(join(request.state, "report.json"), JSON.stringify(report));
       return { exitCode: 0, stderr: "" };
     });
-    await runSession(host, { ...job(), upstream: (directory) => writeFile(join(directory, "repo"), "") }, async () => null);
-    await runSession(host, job(), async () => null);
+    await host.run({ ...job(), upstream: (directory) => writeFile(join(directory, "repo"), "") }, async () => null);
+    await host.run(job(), async () => null);
     expect(seen).toEqual([["repo"], null]);
     expect(runs.map((run) => run.policy.allowRead.some((path) => path.endsWith("/upstream")))).toEqual([true, false]);
   });
@@ -229,7 +229,6 @@ describe("runTrial", () => {
   const task = {
     prompt: "Deploy it.",
     stopCondition: { kind: "completion" as const },
-    harness: { agent: "build", permissions: [] },
     plan,
     timeoutMs: 10_000,
   };

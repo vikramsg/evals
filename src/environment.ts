@@ -1,39 +1,15 @@
 /**
- * The environment every task session shares, and running one session in it on the host side: a fresh
- * directory tree per session, the session runner inside the sandbox with its provider's credential, and a plain-file
- * capture afterwards. The host never runs git or any other program in a directory a session has written to.
+ * The environment every task session shares, and running one session in it on the host side: a fresh directory tree
+ * per session, the harness's session in it, and a plain-file capture afterwards. The host never runs git or any other
+ * program in a directory a session has written to.
  */
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { SessionReport } from "./models.ts";
-import type { PermissionRule, SandboxEnvironment, SeedTurn, StandIn, StopCondition } from "./models.ts";
-import type { SessionLaunchRequest, SessionRequest } from "./opencode/schema.ts";
-import { sessionPolicy } from "./sandbox.ts";
-import type { Runtime, Sandbox } from "./sandbox.ts";
-
-export type SessionLaunch = {
-  allowedHosts: ReadonlyArray<string>;
-  extraReadPaths: ReadonlyArray<string>;
-  containsCredential(value: unknown): boolean;
-  request(agent: string, maxSteps: number): SessionLaunchRequest;
-};
-
-export type SessionHost = {
-  launch: SessionLaunch;
-  /** Caps the harness agent's model steps per prompt, so a looping session cannot run up cost without bound. */
-  maxStepsPerSession: number;
-  /** A sandbox opened for the launch's allowed hosts. */
-  sandbox: Sandbox;
-  runtime: Runtime;
-  /** Directory that holds one fresh subdirectory per session, removed when the session ends. */
-  sessionsRoot: string;
-};
+import type { SandboxEnvironment, SeedTurn, SessionReport, StandIn, StopCondition } from "./models.ts";
 
 export type SessionJob = {
-  agent: string;
-  permissions: Array<PermissionRule>;
   /** Earlier turns the session continues, imported before `prompt`. */
   seed: ReadonlyArray<SeedTurn>;
   prompt: string;
@@ -53,6 +29,29 @@ export type SessionJob = {
   timeoutMs: number;
   signal: AbortSignal;
 };
+
+/**
+ * What one session came to: the capture of a session that ran to its end, or the reason and cost of a session that
+ * its harness reported as not succeeding.
+ */
+export type SessionOutcome<T> = { kind: "ok"; value: T } | { kind: "failed"; error: string; costUSD: number };
+
+/** Runs a run's task sessions on one harness. Dispose it once no session runs. */
+export type SessionRunner = AsyncDisposable & {
+  /**
+   * Captures the workspace and report of one session before removing its directories. A session its harness reported
+   * as not succeeding is `failed`; the harness failing to run or report the session, or the capture failing, throws.
+   */
+  run<T>(job: SessionJob, capture: (workspace: string, report: SessionReport) => Promise<T>): Promise<SessionOutcome<T>>;
+  /** Whether `value` holds a credential the sessions sign in with, which must reach neither the judge nor the run's files. */
+  containsCredential(value: unknown): boolean;
+};
+
+/** Where a runner's sessions live: `sessionsRoot` holds one fresh subdirectory per session; `node` runs stand-ins. */
+export type SessionPlace = { sessionsRoot: string; node: string };
+
+/** Runs one session of a harness in its prepared environment and returns its report. */
+export type SessionDriver = (job: SessionJob, environment: SandboxEnvironment) => Promise<SessionReport>;
 
 /**
  * The executable that runs `standIn` as `name`. The kernel takes the first line up to its first whitespace as the
@@ -83,10 +82,10 @@ async function writeStandIns(root: string, standIns: ReadonlyArray<StandIn>, nod
   return directory;
 }
 
-async function prepareSessionEnvironment(root: string, job: SessionJob, runtime: Runtime): Promise<SandboxEnvironment> {
+async function prepareSessionEnvironment(root: string, job: SessionJob, node: string): Promise<SandboxEnvironment> {
   const workspace = join(root, "workspace");
   // Written before the workspace, so a Node path no launcher can use fails the session before any fixture work.
-  const standIns = await writeStandIns(root, job.standIns ?? [], runtime.node, workspace);
+  const standIns = await writeStandIns(root, job.standIns ?? [], node, workspace);
   const environment: SandboxEnvironment = {
     root,
     workspace,
@@ -107,65 +106,14 @@ async function prepareSessionEnvironment(root: string, job: SessionJob, runtime:
   return environment;
 }
 
-async function launchSession(host: SessionHost, job: SessionJob, environment: SandboxEnvironment): Promise<void> {
-  const { launch, runtime } = host;
-  const request: SessionRequest = {
-    workspace: environment.workspace,
-    state: environment.state,
-    launch: launch.request(job.agent, host.maxStepsPerSession),
-    agent: job.agent,
-    permissions: job.permissions,
-    seed: [...job.seed],
-    prompt: job.prompt,
-    stopCondition: job.stopCondition,
-  };
-  const requestPath = join(environment.state, "request.json");
-  await writeFile(requestPath, JSON.stringify(request), { mode: 0o600 });
-  const home = environment.home;
-  const run = await host.sandbox.run(
-    sessionPolicy(environment, runtime, launch.allowedHosts, [...launch.extraReadPaths, ...(job.standIns ?? []).map((standIn) => standIn.module)]),
-    [runtime.node, runtime.entrypoint, "internal", "session-runner", requestPath],
-    {
-      HOME: home,
-      XDG_CONFIG_HOME: join(home, ".config"),
-      XDG_DATA_HOME: join(home, ".local", "share"),
-      XDG_STATE_HOME: join(home, ".local", "state"),
-      XDG_CACHE_HOME: join(home, ".cache"),
-      LANG: "en_US.UTF-8",
-    },
-    AbortSignal.any([job.signal, AbortSignal.timeout(job.timeoutMs)]),
-    [...(job.bin === undefined ? [] : [join(environment.workspace, job.bin)]), ...(environment.standIns === undefined ? [] : [environment.standIns])],
-  );
-  if (run.exitCode !== 0) {
-    throw new Error(`session runner exited with ${run.exitCode}: ${run.stderr.trim()}`);
-  }
-}
-
-async function readSessionReport(state: string): Promise<SessionReport> {
-  // The session can write its state directory, so read the report without following links.
-  const reportText = (await captureFiles(state, ["report.json"]))["report.json"];
-  if (reportText === undefined || reportText === null) {
-    throw new Error("the session wrote no report");
-  }
-  return SessionReport.parse(JSON.parse(reportText));
-}
-
-/**
- * What one session came to: the capture of a session that ran to its end, or the reason and cost of a session that
- * OpenCode reported as not succeeding.
- */
-export type SessionOutcome<T> = { kind: "ok"; value: T } | { kind: "failed"; error: string; costUSD: number };
-
-/**
- * Captures the workspace and report of one session before removing its directories. A session OpenCode reported as
- * not succeeding is `failed`; the harness failing to run or report the session, or the capture failing, throws.
- */
-export async function runSession<T>(host: SessionHost, job: SessionJob, capture: (workspace: string, report: SessionReport) => Promise<T>): Promise<SessionOutcome<T>> {
-  const root = await mkdtemp(join(host.sessionsRoot, "session-"));
+/** Runs one session with `drive` in a fresh directory under `place`, captures it and removes the directory. */
+export async function runSession<T>(
+  place: SessionPlace, drive: SessionDriver, job: SessionJob, capture: (workspace: string, report: SessionReport) => Promise<T>,
+): Promise<SessionOutcome<T>> {
+  const root = await mkdtemp(join(place.sessionsRoot, "session-"));
   try {
-    const environment = await prepareSessionEnvironment(await realpath(root), job, host.runtime);
-    await launchSession(host, job, environment);
-    const report = await readSessionReport(environment.state);
+    const environment = await prepareSessionEnvironment(await realpath(root), job, place.node);
+    const report = await drive(job, environment);
     if (report.end.kind === "finished" && report.end.outcome !== "succeeded") {
       const error = report.end.error ? `session ended ${report.end.outcome}: ${report.end.error}` : `session ended ${report.end.outcome}`;
       return { kind: "failed", error, costUSD: report.costUSD };

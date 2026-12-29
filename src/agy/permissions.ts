@@ -1,0 +1,134 @@
+/**
+ * Which tool calls an agy session may make when agy asks. The workspace bound and the refusals come first; the
+ * harness's permission rules decide the rest, where a matching `deny` beats any matching `allow` and no match allows.
+ */
+import { realpath } from "node:fs/promises";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { z } from "zod";
+import type { PermissionRule } from "../models.ts";
+import { workspacePath } from "../session.ts";
+
+/** A tool call agy asks to make: its ACP tool kind, title, the paths it names and its raw input. */
+export type ToolRequest = { kind: string | undefined; title: string | undefined; paths: ReadonlyArray<string>; rawInput: unknown };
+
+/**
+ * Where a session may reach: it reads and writes `workspace`, only reads `readOnly`, and never touches `denied`, such as
+ * agy's own data directory with its sign-in.
+ */
+export type PermissionScope = { workspace: string; readOnly: ReadonlyArray<string>; denied: ReadonlyArray<string> };
+
+export type Decision = { allow: boolean; reason: string };
+
+/** The permission action each ACP tool kind is checked as; another kind is checked under its own name. */
+const actions: Record<string, string> = { read: "read", edit: "edit", delete: "edit", move: "edit", execute: "bash", search: "grep", fetch: "webfetch" };
+const readKinds = new Set(["read", "search"]);
+
+const glob = (pattern: string) => new RegExp(`^${pattern.replaceAll(/[.+^${}()|[\]\\]/g, String.raw`\$&`).replaceAll("*", ".*").replaceAll("?", ".")}$`, "s");
+
+/** What the rules say about `action` on any of `resources`: `deny` if any matching rule denies, else `allow` if one allows. */
+export function ruleEffect(rules: ReadonlyArray<PermissionRule>, action: string, resources: ReadonlyArray<string>): "allow" | "deny" | undefined {
+  const matching = rules.filter((rule) => glob(rule.action).test(action) && resources.some((resource) => glob(rule.resource).test(resource)));
+  if (matching.some((rule) => rule.effect === "deny")) {
+    return "deny";
+  }
+  return matching.length > 0 ? "allow" : undefined;
+}
+
+/** A raw input with named fields; agy's raw inputs are JSON. */
+const InputFields = z.record(z.string(), z.json());
+
+/** String values of the raw input's fields whose names say they hold a path, such as `file_path` or `cwd`. */
+function inputPaths(rawInput: unknown): Array<string> {
+  const fields = InputFields.safeParse(rawInput);
+  if (!fields.success) {
+    return [];
+  }
+  return Object.entries(fields.data).flatMap(([key, value]) => {
+    if (!/path|file|dir|cwd/i.test(key)) {
+      return [];
+    }
+    return (Array.isArray(value) ? value : [value]).filter((item): item is string => typeof item === "string" && item !== "");
+  });
+}
+
+/** The command an `execute` call runs, as its raw input or title gives it. */
+function commandOf(request: ToolRequest): string | undefined {
+  const fields = InputFields.safeParse(request.rawInput);
+  if (fields.success) {
+    const command = Object.entries(fields.data).find(([key]) => /command|cmd/i.test(key))?.[1];
+    if (typeof command === "string") {
+      return command;
+    }
+    if (Array.isArray(command) && command.every((part) => typeof part === "string")) {
+      return command.join(" ");
+    }
+  }
+  return request.title;
+}
+
+/** `path` with every symlink in its longest existing prefix resolved, so a link cannot lead out of a directory unseen. */
+async function realLocation(path: string): Promise<string> {
+  const rest: Array<string> = [];
+  let current = path;
+  for (;;) {
+    try {
+      return join(await realpath(current), ...rest.toReversed());
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) {
+        return path;
+      }
+      rest.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+const within = (directory: string, path: string) => path === directory || path.startsWith(directory.endsWith(sep) ? directory : `${directory}${sep}`);
+
+async function outsideScope(request: ToolRequest, paths: ReadonlyArray<string>, scope: PermissionScope): Promise<string | undefined> {
+  const denied = await Promise.all(scope.denied.map(realLocation));
+  const readOnly = await Promise.all(scope.readOnly.map(realLocation));
+  for (const path of paths) {
+    const location = await realLocation(resolve(scope.workspace, path));
+    if (denied.some((directory) => within(directory, location))) {
+      return `${path} is in agy's data directory`;
+    }
+    if (within(scope.workspace, location)) {
+      continue;
+    }
+    if (readKinds.has(request.kind ?? "") && readOnly.some((directory) => within(directory, location))) {
+      continue;
+    }
+    return `${path} is outside the workspace`;
+  }
+  return undefined;
+}
+
+/** Whether agy may make `request` in `scope` under the harness's `rules`, and why. */
+export async function decidePermission(request: ToolRequest, scope: PermissionScope, rules: ReadonlyArray<PermissionRule>): Promise<Decision> {
+  const text = `${request.title ?? ""}\n${JSON.stringify(request.rawInput ?? null)}`;
+  if (request.kind === "fetch") {
+    return { allow: false, reason: "sessions fetch nothing from the web" };
+  }
+  if (/\bmcp\b|mcp[_-]/i.test(request.title ?? "")) {
+    return { allow: false, reason: "sessions call no MCP tools" };
+  }
+  if (/\b[a-z][a-z0-9+.-]*:\/\/\S/i.test(text)) {
+    return { allow: false, reason: "sessions reach no URLs" };
+  }
+  if (request.kind === "execute" && /bypass_?sandbox|unsandboxed/i.test(text)) {
+    return { allow: false, reason: "commands run only inside agy's sandbox" };
+  }
+  const paths = [...request.paths, ...inputPaths(request.rawInput)];
+  const outside = await outsideScope(request, paths, scope);
+  if (outside !== undefined) {
+    return { allow: false, reason: outside };
+  }
+  const kind = request.kind ?? "other";
+  const command = request.kind === "execute" ? commandOf(request) : undefined;
+  const resources = command !== undefined ? [command] : paths.length > 0 ? paths.map((path) => workspacePath(scope.workspace, path)) : [request.title ?? "*"];
+  return ruleEffect(rules, actions[kind] ?? kind, resources) === "deny"
+    ? { allow: false, reason: "the harness's permissions deny it" }
+    : { allow: true, reason: "allowed" };
+}

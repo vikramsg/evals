@@ -110,8 +110,19 @@ export const PermissionRule = z.object({
 });
 export type PermissionRule = z.infer<typeof PermissionRule>;
 
-/** The OpenCode agent task sessions run, and its permissions. Held fixed across variants. */
-export const ExecutionHarness = z.object({ agent: z.string(), permissions: z.array(PermissionRule) });
+/** Task sessions run as an OpenCode agent on `model`, inside the sandbox runtime. */
+export const OpenCodeHarness = z.strictObject({ kind: z.literal("opencode"), model: Model, agent: z.string(), permissions: z.array(PermissionRule) });
+export type OpenCodeHarness = z.infer<typeof OpenCodeHarness>;
+
+/**
+ * Task sessions run in the Antigravity CLI (`agy acp`) on the host under agy's own sandbox. `model` is an agy model ID,
+ * such as `gemini-4-neon-high`, which names its thinking level.
+ */
+export const AgyHarness = z.strictObject({ kind: z.literal("agy"), model: z.string().min(1), permissions: z.array(PermissionRule) });
+export type AgyHarness = z.infer<typeof AgyHarness>;
+
+/** The agent program every task session runs, with its model and permissions. Held fixed across variants. */
+export const ExecutionHarness = z.discriminatedUnion("kind", [OpenCodeHarness, AgyHarness]);
 export type ExecutionHarness = z.infer<typeof ExecutionHarness>;
 
 /** A judge-only reference outcome, such as the commit the maintainers accepted. Agents never see it. */
@@ -316,11 +327,8 @@ export const Holdout = z
   .min(1)
   .refine((tasks) => new Set(tasks).size === tasks.length, "holdout task IDs must be unique");
 
-/**
- * What every session, judge call and optimizer call of a run uses. `model` judges and writes proposals; task sessions
- * run on `sessionModel`, or on `model` when it is omitted.
- */
-export const Environment = z.object({ model: Model, sessionModel: Model.optional() });
+/** What every judge call and optimizer call of a run uses: `model` judges and writes proposals. */
+export const Environment = z.strictObject({ model: Model });
 
 /** Whether a task's candidate runs the definition's search. */
 const runsDefinitionSearch = (task: Task) => Object.values(task.execution.candidates).some((candidate) => "search" in candidate);
@@ -388,9 +396,9 @@ export const RunConfiguration = z.object({
   environment: z.object({
     runtime: z.object({ platform: z.string(), node: z.string() }),
     model: Model,
-    session: z.object({ model: Model, maxStepsPerSession: z.int().positive() }),
+    session: z.object({ maxStepsPerSession: z.int().positive() }),
   }),
-  execution: z.object({ harness: ExecutionHarness.extend({ sessionTimeoutMinutes: z.number().positive() }), fixture: FixtureSource }),
+  execution: z.object({ harness: ExecutionHarness, sessionTimeoutMinutes: z.number().positive(), fixture: FixtureSource }),
   judgment: z.object({
     judgmentTimeoutMinutes: z.number().positive(),
     judgmentsPerOutcome: z.literal(1),
@@ -493,8 +501,8 @@ export const AskedQuestion = z.object({
 export type AskedQuestion = z.infer<typeof AskedQuestion>;
 
 /**
- * How a session ended. `finished`: it went idle by itself, with OpenCode's outcome, such as `succeeded` or `failed`,
- * and, for a session that did not succeed, OpenCode's reason when it gave one. `stopped`: the runner interrupted it
+ * How a session ended. `finished`: it went idle by itself, with the harness's outcome, such as `succeeded` or `failed`,
+ * and, for a session that did not succeed, the harness's reason when it gave one. `stopped`: the runner interrupted it
  * because its stop file appeared. `asked`: the runner interrupted it at the first question the agent raised, with that
  * question form's questions. A stop counts only when the interrupt is what ended the session.
  */
@@ -505,7 +513,7 @@ export const SessionEnd = z.discriminatedUnion("kind", [
 ]);
 export type SessionEnd = z.infer<typeof SessionEnd>;
 
-/** What one OpenCode session reported about itself, read from its messages. */
+/** What one task session reported about itself. An agy session reports no cost, so its `costUSD` is 0. */
 export const SessionReport = z.object({
   response: z.string(),
   end: SessionEnd,

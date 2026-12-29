@@ -17,9 +17,10 @@ const model = { providerID: "azure", id: "model", variant: "high" } as const;
 const record = RunRecord.parse({
   run: { id, started: "2026-12-26T12:00:00.000Z", finished: "2026-12-26T12:00:30.000Z", definition: { path: "experiment.ts" } },
   problem: "Agents write notes nobody reads.",
-  environment: { runtime: { platform: "linux", node: "26.8.1" }, model, session: { model, maxStepsPerSession: 200 } },
+  environment: { runtime: { platform: "linux", node: "26.8.1" }, model, session: { maxStepsPerSession: 200 } },
   execution: {
-    harness: { agent: "build", permissions: [], sessionTimeoutMinutes: 30 },
+    harness: { kind: "opencode", model, agent: "build", permissions: [] },
+    sessionTimeoutMinutes: 30,
     fixture: { baseCommit: "a".repeat(40), changeCommit: "b".repeat(40), exclude: [], baseEdits: [] },
   },
   judgment: { judgmentTimeoutMinutes: 15, judgmentsPerOutcome: 1 },

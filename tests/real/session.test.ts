@@ -14,7 +14,7 @@ import { runTrial } from "../../src/execution.ts";
 import type { Git } from "../../src/fixture.ts";
 import type { ContextChange, FixtureSource, Trial } from "../../src/models.ts";
 import { sessionPolicy } from "../../src/sandbox.ts";
-import { fakeRealKey, harness, startRealHost } from "./host.ts";
+import { fakeRealKey, startRealHost } from "./host.ts";
 import type { UpstreamRequest } from "./fake-upstream.ts";
 
 let real: Awaited<ReturnType<typeof startRealHost>>;
@@ -133,7 +133,7 @@ describe("trial", () => {
       const before = upstream.requests.length;
       const trial: Trial = { id: `t-${variant}`, experimentId: "real", variant, index: 0 };
       const plan = planFixture(fixture, { contextChange: variant === "candidate" ? contextChange : null, withheld }, base, change);
-      const task = { prompt: "Update the documentation for these changes.", stopCondition: { kind: "completion" as const }, harness, outcome: { kind: "files" as const, paths: ["docs/README.md"] }, plan, timeoutMs: 120_000 };
+      const task = { prompt: "Update the documentation for these changes.", stopCondition: { kind: "completion" as const }, outcome: { kind: "files" as const, paths: ["docs/README.md"] }, plan, timeoutMs: 120_000 };
       const { outcome } = await runTrial(host, git, trial, task, AbortSignal.timeout(150_000));
       const requests = upstream.requests.slice(before);
 
@@ -180,7 +180,6 @@ describe("trial", () => {
     const task = {
       prompt: "Review the upstream history.",
       stopCondition: { kind: "completion" as const },
-      harness,
       outcome: { kind: "response" as const },
       plan,
       upstream: (directory: string) => copyUpstreams(git, ["scratch"], cache, directory),
@@ -218,7 +217,7 @@ describe("trial", () => {
       { role: "user" as const, text: "Seed canary 41c2: my favourite colour is teal." },
       { role: "assistant" as const, text: "Seed canary 9b7e: noted, teal." },
     ];
-    const task = { prompt: "Prompt canary 5d03: which colour?", seed, stopCondition: { kind: "completion" as const }, harness, outcome: { kind: "response" as const }, plan: scratch, timeoutMs: 120_000 };
+    const task = { prompt: "Prompt canary 5d03: which colour?", seed, stopCondition: { kind: "completion" as const }, outcome: { kind: "response" as const }, plan: scratch, timeoutMs: 120_000 };
     const { outcome } = await runTrial(host, git, { id: "t-seed", experimentId: "real", variant: "baseline", index: 0 }, task, AbortSignal.timeout(150_000));
 
     expect(outcome).toMatchObject({ kind: "captured", session: { response: "Teal.", end: { kind: "finished", outcome: "succeeded" } } });
@@ -249,7 +248,6 @@ console.log("Deployed (dry run).");
         bin: "stand-ins",
         simulationErrorPaths: ["unsimulated.log"],
         stopCondition: { kind: "completion" as const },
-        harness,
         outcome: { kind: "response" as const, paths: ["calls.log"] },
         plan,
         timeoutMs: 120_000,

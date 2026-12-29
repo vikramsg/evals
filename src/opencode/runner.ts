@@ -1,15 +1,17 @@
 /**
  * Runs one OpenCode session in-process and reports it. The CLI calls this inside SRT with the path of a request
  * file; the host reads `report.json` from the request's state directory afterwards.
- * The sandbox policy allows the runner to read its request schema, the models it reuses and its sign-in adapter.
+ * The sandbox policy allows the runner to read its request schema, the models and session driver it reuses and its
+ * sign-in adapter.
  */
 import type { OpenCode } from "@opencode/sdk";
-import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fetch as undiciFetch, ProxyAgent } from "undici";
 import { z } from "zod";
-import type { AskedQuestion, SessionEnd, SessionReport, StopCondition } from "../models.ts";
+import type { AskedQuestion, SessionReport } from "../models.ts";
+import { runToStop, workspacePath } from "../session.ts";
+import type { Stop } from "../session.ts";
 import { connectSessionAuth, prepareSessionAuth } from "./auth.ts";
 import { SessionRequest, clientModel, modelRef } from "./schema.ts";
 
@@ -19,9 +21,6 @@ type Assistant = Extract<Message, { type: "assistant" }>;
 type Stats = Awaited<ReturnType<OpenCode.Interface["experimental"]["session"]["stats"]>>;
 type Form = Awaited<ReturnType<OpenCode.Interface["sessions"]["form"]["list"]>>[number];
 type StructuredError = NonNullable<Extract<Message, { type: "idle" }>["error"]>;
-
-/** How the runner's interrupt ended a session: for its stop file, or at the agent's first question. */
-type Stop = Extract<SessionEnd, { kind: "stopped" | "asked" }>;
 
 const ReadArgument = z.object({ filePath: z.unknown().optional(), path: z.unknown().optional() }).transform(({ filePath, path }) => filePath ?? path).pipe(z.string());
 const SkillArgument = z.object({ name: z.unknown().optional(), id: z.unknown().optional() }).transform(({ name, id }) => name ?? id).pipe(z.string());
@@ -38,89 +37,6 @@ export function reportedRead(name: string, input: unknown, workspace: string): s
       return parsed.success ? `skill:${parsed.data}` : undefined;
     }
   }
-}
-
-/** One running OpenCode session, as {@link runToStop} drives it. */
-export type DrivenSession = {
-  /** Sends the task's prompt. */
-  prompt(): Promise<void>;
-  /** Resolves when the session goes idle. */
-  idle(): Promise<void>;
-  /** Interrupts the session's run; false when there was nothing to interrupt. */
-  interrupt(): Promise<boolean>;
-  /** The questions of the first question form the agent raised and nobody answered, or null when there is none. */
-  questions(): Promise<Array<AskedQuestion> | null>;
-};
-
-const exists = (path: string) => lstat(path).then(() => true, () => false);
-const isFile = (path: string) => lstat(path).then((stat) => stat.isFile(), () => false);
-
-/**
- * Resolves with what `check` finds, checking every quarter second, so a stop lags what it waits for by about that. Never
- * resolves once `signal` aborts.
- */
-async function found<T>(check: () => Promise<T | null>, signal: AbortSignal): Promise<T> {
-  while (!signal.aborted) {
-    const result = await check();
-    if (result !== null) {
-      return result;
-    }
-    await sleep(250, undefined, { signal }).catch(() => {});
-  }
-  return new Promise<never>(() => {});
-}
-
-async function stopWatcher(stop: Exclude<StopCondition, { kind: "completion" }>, workspace: string, session: DrivenSession): Promise<() => Promise<Stop | null>> {
-  if (stop.kind === "file-created") {
-    const path = join(workspace, stop.path);
-    if (await exists(path)) {
-      throw new Error(`the stop file ${stop.path} exists before the session started`);
-    }
-    return async () => ((await isFile(path)) ? { kind: "stopped", path: stop.path } : null);
-  }
-  return async () => {
-    const questions = await session.questions();
-    return questions && { kind: "asked", questions };
-  };
-}
-
-/**
- * Runs the session's prompt until it stops. Returns how the runner's interrupt ended the run: for the stop file once it
- * is a regular file, whose content is not frozen when it appears, or at the first question form the agent raised.
- * Returns null when the session went idle by itself, even if the stop file or a question appeared meanwhile, and when
- * the interrupt found nothing to end. Nothing may exist at the stop path before the prompt; the condition is watched
- * from before the prompt is sent, so a file the first tool call writes counts. The question tool waits for an answer,
- * so the agent cannot move on before the check sees its question.
- */
-export async function runToStop(stopCondition: StopCondition, workspace: string, session: DrivenSession): Promise<Stop | null> {
-  if (stopCondition.kind === "completion") {
-    await session.prompt();
-    await session.idle();
-    return null;
-  }
-  const check = await stopWatcher(stopCondition, workspace, session);
-  const watching = new AbortController();
-  try {
-    const stop = found(check, watching.signal);
-    // A failed check while the prompt is still being sent is raised by the race below, not reported as unhandled.
-    stop.catch(() => {});
-    await session.prompt();
-    const idle = session.idle();
-    const first = await Promise.race([idle.then(() => null), stop]);
-    if (first === null) {
-      return null;
-    }
-    const interrupted = await session.interrupt();
-    await idle;
-    return interrupted ? first : null;
-  } finally {
-    watching.abort();
-  }
-}
-
-/** A path a tool was given, relative or absolute, as a path relative to `workspace`; one outside it starts with `..`. */
-export function workspacePath(workspace: string, path: string): string {
-  return relative(workspace, resolve(workspace, path));
 }
 
 /** The questions of a question form, as the user would see them; null for any other form. */
@@ -206,7 +122,7 @@ async function openSessionSdk(request: SessionRequest, resources: AsyncDisposabl
   // SRT's proxy is the only route out of the sandbox, and OpenCode's embedded host does not read proxy variables.
   // Register the proxy first so OpenCode is disposed before it closes and no request still uses it.
   const dispatcher = resources.adopt(new ProxyAgent(z.url().parse(process.env.HTTPS_PROXY)), (agent) => agent.close());
-  // Loaded here, not at the top, so importing `runToStop` does not load OpenCode.
+  // Loaded here, not at the top, so importing this module's helpers does not load OpenCode.
   const sdk = await import("@opencode/sdk");
   return resources.use(await sdk.OpenCode.create({
     database: { path: join(request.state, "opencode.db") },
