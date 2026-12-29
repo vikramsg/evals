@@ -228,7 +228,7 @@ function proposalValidator(taskPaths: SearchDeps["taskPaths"], rejected: Array<s
 /** Searches the starting context with fresh, blinded trials and selects only a change that improves its score. */
 export async function optimizeContext(
   optimization: ContextOptimization,
-  search: { tasks: ReadonlyArray<{ id: string; prompt: string }> },
+  search: { problem: string; tasks: ReadonlyArray<{ id: string; prompt: string }> },
   contexts: ReadonlyArray<Context>,
   deps: SearchDeps,
 ): Promise<OptimizationResult> {
@@ -249,7 +249,7 @@ export async function optimizeContext(
       }
       await optimizeWithAce(optimization.ace, call, examples, { context, evaluate, validate, stopped: () => progress.halt !== undefined });
     } else {
-      await optimizeWithGepa(optimization.maxProposals, call, examples.map(({ task, slot }) => ({ task, slot })), { contexts, tasks: search.tasks, evaluate, validate });
+      await optimizeWithGepa(optimization.maxProposals, call, examples.map(({ task, slot }) => ({ task, slot })), { contexts, problem: search.problem, evaluate, validate });
     }
   } catch (error) {
     // A halted search rejects any later trial or model call; what was scored before it stands.
