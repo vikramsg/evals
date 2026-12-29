@@ -16,7 +16,7 @@
 | Schema modules hold no functions except schema callbacks | Logic in data models | oxlint `schemas/pure` |
 | Schema modules import only `zod` and other schema modules | I/O, CLI and SDK code in data models | dependency-cruiser `schemas-import-only-schemas` |
 | The agy and OpenCode harnesses do not import each other | Coupled harnesses | dependency-cruiser `agy-not-opencode`, `opencode-not-agy` |
-| Only `src/harness.ts` reaches the harness modules, the sandbox and its host paths | Code that bypasses the harness interface | dependency-cruiser `harness-internals-through-harness` |
+| Only `src/harness.ts` reaches the harness modules and the sandbox | Code that bypasses the harness interface | dependency-cruiser `harness-internals-through-harness` |
 | No import cycles, type-only imports included | Modules that depend on themselves | oxlint `import/no-cycle`, dependency-cruiser `no-circular` |
 | No `vi.mock`, `vi.doMock`, `vi.stubEnv`, `vi.stubGlobal` or `vi.spyOn` in tests | Patching modules and globals instead of passing fakes | oxlint `no-restricted-properties` |
 | Tests assert, are enabled, have unique titles and use `expect` correctly | Tests that pass without checking anything | oxlint `vitest/*` |
@@ -24,6 +24,6 @@
 | Experiments import only `../../src/index.ts`, and neither `child_process` nor `parseArgs` | Experiments that reach package internals or rebuild the CLI | oxlint `no-restricted-imports` |
 | No unused files, dependencies, exports or types | Dead code | knip (`lint:unused`) |
 | No production export that only tests import | Test-only seams that widen a module's interface | knip `--production` (`lint:test-only-exports`) |
-| Relative Markdown links resolve | Broken links in docs | `lint:docs` |
-| A skill links only inside its own directory, and never to a README | Links that break once a skill is installed | `lint:docs` |
+| Relative Markdown links resolve to tracked files or directories inside the repository | Broken links in docs | `lint:docs` |
+| A skill links only inside its own directory, and never to a README or a directory with one | Links that break once a skill is installed | `lint:docs` |
 | The Cloudflare preset's rules | Common bugs and style issues | oxlint `@cloudflare/oxlint-config` |

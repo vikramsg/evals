@@ -49,7 +49,7 @@ type SharedSessions = { access: RunModelAccess; sandbox: Sandbox; runtime: Runti
 async function sharedRunner(shared: SharedSessions, permissions: OpenCodeHarness["permissions"]) {
   const { access, sandbox, runtime, sessionsRoot, resources } = shared;
   const adapter = openCodeHarness({ ...harness, permissions }, async () => ({ model: access.model, session: access.session, [Symbol.asyncDispose]: async () => {} }), {
-    sessionRuntime,
+    sessionRuntime: async () => runtime,
     openSandbox: async () => ({ run: (policy, command, signal) => sandbox.run(policy, command, signal), [Symbol.asyncDispose]: async () => {} }),
   });
   const models = await adapter.open(model, resources);

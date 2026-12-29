@@ -11,7 +11,7 @@ import MarkdownIt from "markdown-it";
 import type { Token } from "markdown-it";
 
 /** A problem with one link: the file it is in, relative to the root, and its line. */
-export type Finding = { file: string; line: number; message: string };
+type Finding = { file: string; line: number; message: string };
 
 type Link = { target: string; line: number };
 
