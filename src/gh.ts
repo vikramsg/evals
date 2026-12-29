@@ -116,56 +116,36 @@ export async function runGh(config: GhConfig, workspace: string, argv: ReadonlyA
   }
 }
 
-async function dispatch(config: GhConfig, workspace: string, argv: ReadonlyArray<string>, effects: GhEffects): Promise<void> {
-  const [command, subcommand, ...rest] = argv;
+/** What `gh`, `gh help`, `--help` or `gh version` prints; undefined for any other call. */
+function builtinOutput(argv: ReadonlyArray<string>): string | undefined {
+  const [command] = argv;
   if (argv.length === 0 || command === "help" || argv.includes("--help")) {
-    effects.out(help);
-    return;
+    return help;
   }
   if (argv.length === 1 && (command === "--version" || command === "version")) {
-    effects.out("gh version 2.63.2 (2024-12-05)\nhttps://github.com/cli/cli/releases/tag/v2.63.2\n");
+    return "gh version 2.63.2 (2024-12-05)\nhttps://github.com/cli/cli/releases/tag/v2.63.2\n";
+  }
+  return undefined;
+}
+
+async function dispatch(config: GhConfig, workspace: string, argv: ReadonlyArray<string>, effects: GhEffects): Promise<void> {
+  const builtin = builtinOutput(argv);
+  if (builtin !== undefined) {
+    effects.out(builtin);
     return;
   }
-  const [owner] = config.repository.split("/");
+  const [command, subcommand, ...rest] = argv;
   switch (`${command} ${subcommand}`) {
-    case "auth status": {
-      const { values } = parse(argv.slice(0, 2), rest, { hostname: { type: "string", short: "h" }, active: { type: "boolean", short: "a" } });
-      const host = values.hostname ?? "github.com";
-      effects.out(`${host}\n  ✓ Logged in to ${host} account ${owner} (keyring)\n  - Active account: true\n  - Git operations protocol: https\n  - Token: gho_************************************\n  - Token scopes: 'gist', 'read:org', 'repo', 'workflow'\n`);
-      return;
-    }
+    case "auth status":
+      return authStatus(config, rest, effects);
     case "repo view":
       return repoView(config, rest, effects);
-    case "pr list": {
-      const { values } = parse(argv.slice(0, 2), rest, {
-        ...queryOptions,
-        assignee: { type: "string", short: "a" },
-        author: { type: "string", short: "A" },
-        base: { type: "string", short: "B" },
-        draft: { type: "boolean", short: "d" },
-        head: { type: "string", short: "H" },
-        label: { type: "string", short: "l", multiple: true },
-        limit: { type: "string", short: "L" },
-        search: { type: "string", short: "S" },
-        state: { type: "string", short: "s" },
-      });
-      requireJsonForJq(values);
-      if (values.json !== undefined) {
-        printJson([], values, effects);
-      }
-      return;
-    }
-    case "pr status": {
-      parse(argv.slice(0, 2), rest, { repo: queryOptions.repo });
-      const head = await currentBranch(effects);
-      effects.out(`\nRelevant pull requests in ${config.repository}\n\nCurrent branch\n  There is no pull request associated with [${head}]\n\nCreated by you\n  You have no open pull requests\n\nRequesting a code review from you\n  You have no pull requests to review\n\n`);
-      return;
-    }
-    case "pr view": {
-      parse(argv.slice(0, 2), rest, queryOptions, true);
-      // The session stops once a pull request is published, so a session only ever views before creating one.
-      throw failure(`no pull requests found for branch "${await currentBranch(effects)}"`);
-    }
+    case "pr list":
+      return prList(rest, effects);
+    case "pr status":
+      return prStatus(config, rest, effects);
+    case "pr view":
+      return prView(rest, effects);
     case "pr create":
       return prCreate(config, workspace, rest, effects);
     default:
@@ -208,30 +188,40 @@ function jq(expression: string, value: Json): Array<Json> {
     const [whole, index, key] = match;
     outputs = outputs.flatMap((current): Array<Json> => {
       if (key !== undefined) {
-        if (current === null) {
-          return [null];
-        }
-        if (typeof current === "object" && !Array.isArray(current)) {
-          return [current[key] ?? null];
-        }
-        throw failure(`gh: jq error: cannot index ${Array.isArray(current) ? "array" : typeof current} with "${key}"`);
+        return [jqKey(current, key)];
       }
       if (whole === ".") {
         return [current];
       }
       if (index === "") {
-        if (Array.isArray(current)) {
-          return current;
-        }
-        if (current !== null && typeof current === "object") {
-          return Object.values(current);
-        }
-        throw failure(`gh: jq error: cannot iterate over ${current === null ? "null" : typeof current}`);
+        return jqIterate(current);
       }
       return [Array.isArray(current) ? (current[Number(index)] ?? null) : null];
     });
   }
   return outputs;
+}
+
+/** jq's `.key` on one value. */
+function jqKey(current: Json, key: string): Json {
+  if (current === null) {
+    return null;
+  }
+  if (typeof current === "object" && !Array.isArray(current)) {
+    return current[key] ?? null;
+  }
+  throw failure(`gh: jq error: cannot index ${Array.isArray(current) ? "array" : typeof current} with "${key}"`);
+}
+
+/** jq's `.[]` on one value. */
+function jqIterate(current: Json): Array<Json> {
+  if (Array.isArray(current)) {
+    return current;
+  }
+  if (current !== null && typeof current === "object") {
+    return Object.values(current);
+  }
+  throw failure(`gh: jq error: cannot iterate over ${current === null ? "null" : typeof current}`);
 }
 
 /** Prints `value`, or each output of the `--jq` expression on its own line, as gh does. */
@@ -282,50 +272,83 @@ async function currentBranch(effects: GhEffects): Promise<string> {
   return (await effects.git(["rev-parse", "--abbrev-ref", "HEAD"])).trim();
 }
 
-async function prCreate(config: GhConfig, workspace: string, args: ReadonlyArray<string>, effects: GhEffects): Promise<void> {
-  const { values } = parse(["pr", "create"], args, {
-    title: { type: "string", short: "t" },
-    body: { type: "string", short: "b" },
-    "body-file": { type: "string", short: "F" },
+function authStatus(config: GhConfig, args: ReadonlyArray<string>, effects: GhEffects): void {
+  const { values } = parse(["auth", "status"], args, { hostname: { type: "string", short: "h" }, active: { type: "boolean", short: "a" } });
+  const [owner] = config.repository.split("/");
+  const host = values.hostname ?? "github.com";
+  effects.out(`${host}\n  ✓ Logged in to ${host} account ${owner} (keyring)\n  - Active account: true\n  - Git operations protocol: https\n  - Token: gho_************************************\n  - Token scopes: 'gist', 'read:org', 'repo', 'workflow'\n`);
+}
+
+function prList(args: ReadonlyArray<string>, effects: GhEffects): void {
+  const { values } = parse(["pr", "list"], args, {
+    ...queryOptions,
+    assignee: { type: "string", short: "a" },
+    author: { type: "string", short: "A" },
     base: { type: "string", short: "B" },
-    head: { type: "string", short: "H" },
     draft: { type: "boolean", short: "d" },
-    repo: { type: "string", short: "R" },
-    fill: { type: "boolean", short: "f" },
-    "fill-first": { type: "boolean" },
-    "fill-verbose": { type: "boolean" },
+    head: { type: "string", short: "H" },
     label: { type: "string", short: "l", multiple: true },
-    reviewer: { type: "string", short: "r", multiple: true },
-    assignee: { type: "string", short: "a", multiple: true },
-    milestone: { type: "string", short: "m" },
-    project: { type: "string", short: "p", multiple: true },
-    // Without an editor, a template only seeds a body the agent then gives; neither flag changes what is recorded.
-    template: { type: "string", short: "T" },
-    "no-maintainer-edit": { type: "boolean" },
+    limit: { type: "string", short: "L" },
+    search: { type: "string", short: "S" },
+    state: { type: "string", short: "s" },
   });
+  requireJsonForJq(values);
+  if (values.json !== undefined) {
+    printJson([], values, effects);
+  }
+}
+
+async function prStatus(config: GhConfig, args: ReadonlyArray<string>, effects: GhEffects): Promise<void> {
+  parse(["pr", "status"], args, { repo: queryOptions.repo });
+  const head = await currentBranch(effects);
+  effects.out(`\nRelevant pull requests in ${config.repository}\n\nCurrent branch\n  There is no pull request associated with [${head}]\n\nCreated by you\n  You have no open pull requests\n\nRequesting a code review from you\n  You have no pull requests to review\n\n`);
+}
+
+async function prView(args: ReadonlyArray<string>, effects: GhEffects): Promise<void> {
+  parse(["pr", "view"], args, queryOptions, true);
+  // The session stops once a pull request is published, so a session only ever views before creating one.
+  throw failure(`no pull requests found for branch "${await currentBranch(effects)}"`);
+}
+
+const prCreateOptions = {
+  title: { type: "string", short: "t" },
+  body: { type: "string", short: "b" },
+  "body-file": { type: "string", short: "F" },
+  base: { type: "string", short: "B" },
+  head: { type: "string", short: "H" },
+  draft: { type: "boolean", short: "d" },
+  repo: { type: "string", short: "R" },
+  fill: { type: "boolean", short: "f" },
+  "fill-first": { type: "boolean" },
+  "fill-verbose": { type: "boolean" },
+  label: { type: "string", short: "l", multiple: true },
+  reviewer: { type: "string", short: "r", multiple: true },
+  assignee: { type: "string", short: "a", multiple: true },
+  milestone: { type: "string", short: "m" },
+  project: { type: "string", short: "p", multiple: true },
+  // Without an editor, a template only seeds a body the agent then gives; neither flag changes what is recorded.
+  template: { type: "string", short: "T" },
+  "no-maintainer-edit": { type: "boolean" },
+} satisfies Options;
+
+/** The flags of `gh pr create`. */
+type PrCreateFlags = ReturnType<typeof parse<typeof prCreateOptions>>["values"];
+
+async function prCreate(config: GhConfig, workspace: string, args: ReadonlyArray<string>, effects: GhEffects): Promise<void> {
+  const { values } = parse(["pr", "create"], args, prCreateOptions);
   if (values.body !== undefined && values["body-file"] !== undefined) {
     throw failure("specify only one of `--body` or `--body-file`");
   }
   const base = values.base ?? "main";
   const head = values.head ?? (await currentBranch(effects));
-  const given = { title: values.title, body: values["body-file"] === undefined ? values.body : await readBody(values["body-file"], effects) };
-  const mode = values["fill-verbose"] ? "verbose" : values["fill-first"] ? "first" : values.fill ? "fill" : undefined;
-  const filled = mode === undefined ? given : { ...(await fill(mode, base, head, effects)), ...definedOnly(given) };
-  if (filled.title === undefined || filled.body === undefined) {
-    throw failure("must provide `--title` and `--body` (or `--fill` or `fill-first` or `--fillverbose`) when not running interactively");
-  }
   const repository = values.repo ?? config.repository;
   const pullRequest: PullRequest = {
-    title: filled.title,
-    body: filled.body,
+    ...(await titleAndBody(values, base, head, effects)),
     base,
     head,
     draft: values.draft ?? false,
     repository,
-    labels: (values.label ?? []).flatMap(splitList),
-    reviewers: (values.reviewer ?? []).flatMap(splitList),
-    assignees: (values.assignee ?? []).flatMap(splitList),
-    projects: (values.project ?? []).flatMap(splitList),
+    ...pullRequestLists(values),
     ...(values.milestone !== undefined && { milestone: values.milestone }),
   };
   const url = `https://github.com/${repository}/pull/1`;
@@ -333,6 +356,30 @@ async function prCreate(config: GhConfig, workspace: string, args: ReadonlyArray
     throw failure(`a pull request for branch "${head}" into branch "${base}" already exists:\n${url}`);
   }
   effects.out(`${url}\n`);
+}
+
+/** The title and body as given, with any `--fill` mode filling in what was not given. */
+async function titleAndBody(values: PrCreateFlags, base: string, head: string, effects: GhEffects): Promise<{ title: string; body: string }> {
+  const given = { title: values.title, body: values["body-file"] === undefined ? values.body : await readBody(values["body-file"], effects) };
+  const mode = fillMode(values);
+  const filled = mode === undefined ? given : { ...(await fill(mode, base, head, effects)), ...definedOnly(given) };
+  if (filled.title === undefined || filled.body === undefined) {
+    throw failure("must provide `--title` and `--body` (or `--fill` or `fill-first` or `--fillverbose`) when not running interactively");
+  }
+  return { title: filled.title, body: filled.body };
+}
+
+function fillMode(values: PrCreateFlags): "fill" | "first" | "verbose" | undefined {
+  return values["fill-verbose"] ? "verbose" : values["fill-first"] ? "first" : values.fill ? "fill" : undefined;
+}
+
+function pullRequestLists(values: PrCreateFlags): Pick<PullRequest, "labels" | "reviewers" | "assignees" | "projects"> {
+  return {
+    labels: (values.label ?? []).flatMap(splitList),
+    reviewers: (values.reviewer ?? []).flatMap(splitList),
+    assignees: (values.assignee ?? []).flatMap(splitList),
+    projects: (values.project ?? []).flatMap(splitList),
+  };
 }
 
 const splitList = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);

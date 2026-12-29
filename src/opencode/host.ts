@@ -172,12 +172,7 @@ async function callModel(host: Pick<Host, "client" | "directory" | "credentials"
     if (holdsCredential(host, reply.text)) {
       throw new Error("the model reply holds the model credential");
     }
-    return {
-      response: reply.text,
-      model: { providerID: model.providerID, id: model.id, variant: model.variant ?? "default" },
-      costUSD: reply.cost ?? 0,
-      tokens: { input: reply.tokens.input, output: reply.tokens.output, reasoning: reply.tokens.reasoning },
-    };
+    return modelReport(model, reply);
   } catch (error) {
     signal?.throwIfAborted();
     if (holdsCredential(host, message(error))) {
@@ -190,6 +185,15 @@ async function callModel(host: Pick<Host, "client" | "directory" | "credentials"
     signal?.removeEventListener("abort", interrupt);
     await client.sessions.remove({ sessionID: session.id }).catch(() => {});
   }
+}
+
+function modelReport(model: Model, reply: Awaited<ReturnType<HostClient["sessions"]["generate"]>>): ModelReport {
+  return {
+    response: reply.text,
+    model: { providerID: model.providerID, id: model.id, variant: model.variant ?? "default" },
+    costUSD: reply.cost ?? 0,
+    tokens: { input: reply.tokens.input, output: reply.tokens.output, reasoning: reply.tokens.reasoning },
+  };
 }
 
 const ProviderSettings = z.looseObject({ baseURL: z.url().optional(), resourceName: z.string().min(1).optional() });

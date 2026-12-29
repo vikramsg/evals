@@ -8,6 +8,16 @@ export default defineConfig({
   jsPlugins: ["./scripts/lint/experiments.ts"],
   overrides: [
     {
+      // Package code stays in small, shallow functions; tests and experiments are exempt.
+      files: ["src/**"],
+      rules: {
+        complexity: ["error", 10],
+        "max-lines-per-function": ["error", { max: 50, skipBlankLines: true, skipComments: true }],
+        "max-depth": ["error", 3],
+        "max-nested-callbacks": ["error", 3],
+      },
+    },
+    {
       files: ["**/*.test.ts"],
       rules: {
         "vitest/expect-expect": "error",

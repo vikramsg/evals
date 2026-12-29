@@ -143,9 +143,10 @@ function questionsOf(form: Form): Array<AskedQuestion> | null {
  */
 export function sessionError(messages: ReadonlyArray<{ type: string; error?: StructuredError }>): string | undefined {
   const error = messages.findLast((message) => message.type === "idle")?.error ?? messages.findLast((message) => message.error !== undefined)?.error;
-  if (error === undefined) {
-    return undefined;
-  }
+  return error === undefined ? undefined : describeError(error);
+}
+
+function describeError(error: StructuredError): string {
   const body = error.response?.body.trim() ?? "";
   return [
     `${error.type}${error.status === undefined ? "" : ` (${error.status})`}: ${error.message}`,
@@ -165,25 +166,28 @@ function report(messages: ReadonlyArray<Message>, workspace: string, stats: Stat
   const idle = messages.findLast((message) => message.type === "idle");
   const outcome = idle?.type === "idle" ? idle.outcome : "unknown";
   const error = outcome === "succeeded" ? undefined : sessionError(messages);
-  const filesRead = new Set<string>();
-  for (const part of assistant.flatMap(({ content }) => content)) {
-    if (part.type === "tool") {
-      const read = reportedRead(part.name, "input" in part.state ? part.state.input : undefined, workspace);
-      if (read !== undefined) {
-        filesRead.add(read);
-      }
-    }
-  }
   return {
     response: (last?.content ?? []).flatMap((part) => (part.type === "text" && part.text ? [part.text] : [])).join("\n"),
     end: stop !== null && outcome === "interrupted" ? stop : { kind: "finished", outcome, ...(error !== undefined && { error }) },
     models: [...new Map(assistant.map((message) => [JSON.stringify(message.model), message.model])).values()].map(
       (model) => ({ providerID: model.providerID, id: model.id, variant: model.variant ?? "default" }),
     ),
-    filesRead: [...filesRead],
+    filesRead: filesRead(assistant, workspace),
     costUSD: stats.cost,
     tokens: { input: stats.tokens.input, output: stats.tokens.output, reasoning: stats.tokens.reasoning },
   };
+}
+
+/** The workspace files the assistant's tool calls read, in order of first read. */
+function filesRead(assistant: ReadonlyArray<Assistant>, workspace: string): Array<string> {
+  const read = new Set<string>();
+  for (const part of assistant.flatMap(({ content }) => content)) {
+    const path = part.type === "tool" ? reportedRead(part.name, "input" in part.state ? part.state.input : undefined, workspace) : undefined;
+    if (path !== undefined) {
+      read.add(path);
+    }
+  }
+  return [...read];
 }
 
 /**

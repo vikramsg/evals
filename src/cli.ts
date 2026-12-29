@@ -45,7 +45,9 @@ function dataSource(value: string): DataSource {
   return value.startsWith("@") ? { kind: "file", path: value.slice(1) } : { kind: "inline", text: value };
 }
 
-export function createProgram(handlers: CliHandlers, paths = { cwd: () => process.cwd(), home: homedir }): Command {
+type Paths = { cwd(): string; home(): string };
+
+export function createProgram(handlers: CliHandlers, paths: Paths = { cwd: () => process.cwd(), home: homedir }): Command {
   const program = new Command("evals")
     .description("Evaluate changes to agent context")
     .version(manifest.version, "-v, --version")
@@ -53,7 +55,18 @@ export function createProgram(handlers: CliHandlers, paths = { cwd: () => proces
     .showHelpAfterError()
     .allowExcessArguments(false)
     .exitOverride();
+  addRunCommand(program, handlers);
+  addCalibrateCommand(program, handlers);
+  program.command("internal", { hidden: true })
+    .command("session-runner")
+    .argument("<request-path>")
+    .action((requestPath: string, _flags: unknown, command: Command) => handlers.sessionRunner(parseCommand(command, Nonblank, requestPath)));
+  addApiCommand(program, handlers);
+  addSkillCommands(program, handlers, paths);
+  return program;
+}
 
+function addRunCommand(program: Command, handlers: CliHandlers): void {
   program
     .command("run")
     .description("Run an experiment and write its artifacts")
@@ -73,7 +86,9 @@ export function createProgram(handlers: CliHandlers, paths = { cwd: () => proces
         candidates: baselineOnly ? { kind: "baseline-only" } : candidate ? { kind: "named", names: candidate } : { kind: "all" },
       }));
     });
+}
 
+function addCalibrateCommand(program: Command, handlers: CliHandlers): void {
   program
     .command("calibrate")
     .description("Judge known submissions and check each verdict is the one expected")
@@ -86,12 +101,9 @@ export function createProgram(handlers: CliHandlers, paths = { cwd: () => proces
       const { budgetUsd, case: cases, ...options } = flags;
       await handlers.calibrate(parseCommand(command, CalibrationSelection, { ...options, file, budgetUSD: budgetUsd, cases }));
     });
+}
 
-  program.command("internal", { hidden: true })
-    .command("session-runner")
-    .argument("<request-path>")
-    .action((requestPath: string, _flags: unknown, command: Command) => handlers.sessionRunner(parseCommand(command, Nonblank, requestPath)));
-
+function addApiCommand(program: Command, handlers: CliHandlers): void {
   program.command("api")
     .description("Inspect saved runs or judge one case")
     .argument("<method>")
@@ -101,7 +113,9 @@ export function createProgram(handlers: CliHandlers, paths = { cwd: () => proces
     .action((method: string, path: string, flags: ApiFlags, command: Command) =>
       handlers.api(parseCommand(command, ApiRequest, { ...flags, method: method.toUpperCase(), path })),
     );
+}
 
+function addSkillCommands(program: Command, handlers: CliHandlers, paths: Paths): void {
   const skills = program.command("skill").description("Inspect or install bundled agent skills");
   skills.command("list")
     .description("List bundled skills")
@@ -131,8 +145,6 @@ export function createProgram(handlers: CliHandlers, paths = { cwd: () => proces
         : resolve(paths.cwd(), parseCommand(command, Nonblank, flags.dir));
       return handlers.skill(parseCommand(command, SkillRequest, { kind: "install", name, directory, force: flags.force ?? false }));
     });
-
-  return program;
 }
 
 /** Effects that start the user's OpenCode. */

@@ -100,8 +100,6 @@ function route<Params, Output extends ApiOutput, Body = never>(definition: {
 }
 
 function routes() {
-  const listed = z.strictObject({});
-  const identified = listed.extend({ id: RunId });
   const catalog: Array<Route> = [
     route({
       method: "GET", path: "/api/doc",
@@ -119,6 +117,17 @@ function routes() {
       // What a definition module's default export resolves to, before defaults apply.
       run: () => z.toJSONSchema(Definition, { io: "input" }),
     }),
+    ...runRoutes(),
+    ...modelRoutes(),
+  ];
+  return catalog;
+}
+
+/** Routes that inspect recorded runs. */
+function runRoutes(): Array<Route> {
+  const listed = z.strictObject({});
+  const identified = listed.extend({ id: RunId });
+  return [
     route({
       method: "GET", path: "/api/run", readsRuns: true,
       parameters: listed, output: z.array(RunRecord.shape.run),
@@ -135,6 +144,12 @@ function routes() {
       output: RunResults,
       run: async ({ id }, context, out) => runResults(await context.runsDir(out), id),
     }),
+  ];
+}
+
+/** Routes that call a model. */
+function modelRoutes(): Array<Route> {
+  return [
     route({
       method: "POST", path: "/api/judge",
       parameters: z.strictObject({}), body: JudgeBody, output: Judgment,
@@ -154,7 +169,6 @@ function routes() {
         calibrateSuite(suite, options, (model) => context.openModelCaller(model), signal, { progress: context.progress }),
     }),
   ];
-  return catalog;
 }
 
 function pathParameters(template: string, path: string): Array<[string, string]> | undefined {

@@ -155,33 +155,39 @@ function ancestorsOf(candidates: ReadonlyArray<Candidate>, index: number): Array
   return path;
 }
 
+const configOf = (candidates: ReadonlyArray<Candidate>, index: number): Config => candidates[index]?.cfg ?? {};
+
 /** Merges `i` and `j` file by file: a file one of them changed from their common ancestor comes from that one. */
 function mergeConfigs(candidates: ReadonlyArray<Candidate>, i: number, j: number, scores: ReadonlyArray<number>): { cfg: Config; signature: string } {
   const ancestorsOfJ = ancestorsOf(candidates, j);
   const common = ancestorsOf(candidates, i).find((index) => ancestorsOfJ.includes(index)) ?? i;
-  const cfgA = candidates[common]?.cfg ?? {};
-  const cfgI = candidates[i]?.cfg ?? {};
-  const cfgJ = candidates[j]?.cfg ?? {};
+  const [cfgA, cfgI, cfgJ] = [configOf(candidates, common), configOf(candidates, i), configOf(candidates, j)];
+  const preferI = (scores[i] ?? 0) >= (scores[j] ?? 0);
   const cfg: Config = {};
   const picks: Array<"i" | "j"> = [];
   for (const key of [...new Set([...Object.keys(cfgA), ...Object.keys(cfgI), ...Object.keys(cfgJ)])].sort()) {
-    const [pa, pi, pj] = [cfgA[key], cfgI[key], cfgJ[key]];
-    let pick: "i" | "j";
-    let value: string | undefined;
-    if (pi === pa && pj !== pi) {
-      [pick, value] = ["j", pj];
-    } else if (pj === pa && pi !== pj) {
-      [pick, value] = ["i", pi];
-    } else if (pi !== pj && pi !== pa && pj !== pa) {
-      pick = (scores[i] ?? 0) >= (scores[j] ?? 0) ? "i" : "j";
-      value = pick === "i" ? pi : pj;
-    } else {
-      [pick, value] = ["i", pi ?? pj ?? pa];
-    }
+    const [pick, value] = mergeFile(cfgA[key], cfgI[key], cfgJ[key], preferI);
     cfg[key] = value ?? "";
     picks.push(pick);
   }
   return { cfg, signature: picks.join("|") };
+}
+
+/**
+ * Which of `i` and `j` one merged file comes from, and its value: the one that changed it from the common ancestor's
+ * `pa`, or `i` when neither differs from the other; when both changed it differently, `i` if `preferI`.
+ */
+function mergeFile(pa: string | undefined, pi: string | undefined, pj: string | undefined, preferI: boolean): ["i" | "j", string | undefined] {
+  if (pi === pj) {
+    return ["i", pi ?? pa];
+  }
+  if (pi === pa) {
+    return ["j", pj];
+  }
+  if (pj === pa) {
+    return ["i", pi];
+  }
+  return preferI ? ["i", pi] : ["j", pj];
 }
 
 /** Scores configs on example sets until `maxMetricCalls` example scores are spent. */
@@ -278,31 +284,33 @@ function pickMergePair(candidates: ReadonlyArray<Candidate>, fronts: ReadonlyArr
     if (ancestorsI.has(j) || ancestorsJ.has(i)) {
       continue;
     }
-    const desirables = [...ancestorsI].filter((ancestor) => {
-      if (!ancestorsJ.has(ancestor)) {
-        return false;
-      }
-      const [cfgA, cfgI, cfgJ] = [candidates[ancestor]?.cfg ?? {}, candidates[i]?.cfg ?? {}, candidates[j]?.cfg ?? {}];
-      return [...new Set([...Object.keys(cfgA), ...Object.keys(cfgI), ...Object.keys(cfgJ)])].some(
-        (key) => (cfgI[key] === cfgA[key] && cfgJ[key] !== cfgI[key]) || (cfgJ[key] === cfgA[key] && cfgI[key] !== cfgJ[key]),
-      );
-    });
-    if (desirables.length === 0) {
-      continue;
+    const desirables = [...ancestorsI].filter((ancestor) => ancestorsJ.has(ancestor) && changesFrom(candidates, ancestor, i, j));
+    if (desirables.length > 0) {
+      return { i, j, a: weightedPick(desirables, scores, rand) };
     }
-    const weights = desirables.map((ancestor) => Math.max(1e-9, scores[ancestor] ?? 0));
-    let r = rand() * weights.reduce((sum, weight) => sum + weight, 0);
-    let a = desirables.at(-1) ?? 0;
-    for (const [index, weight] of weights.entries()) {
-      if (r < weight) {
-        a = desirables[index] ?? a;
-        break;
-      }
-      r -= weight;
-    }
-    return { i, j, a };
   }
   return undefined;
+}
+
+/** Whether `i` or `j` changed a file from `ancestor` that the other did not. */
+function changesFrom(candidates: ReadonlyArray<Candidate>, ancestor: number, i: number, j: number): boolean {
+  const [cfgA, cfgI, cfgJ] = [configOf(candidates, ancestor), configOf(candidates, i), configOf(candidates, j)];
+  return [...new Set([...Object.keys(cfgA), ...Object.keys(cfgI), ...Object.keys(cfgJ)])].some(
+    (key) => (cfgI[key] === cfgA[key] && cfgJ[key] !== cfgI[key]) || (cfgJ[key] === cfgA[key] && cfgI[key] !== cfgJ[key]),
+  );
+}
+
+/** One of `indices`, drawn with probability proportional to its score. */
+function weightedPick(indices: ReadonlyArray<number>, scores: ReadonlyArray<number>, rand: () => number): number {
+  const weights = indices.map((index) => Math.max(1e-9, scores[index] ?? 0));
+  let r = rand() * weights.reduce((sum, weight) => sum + weight, 0);
+  for (const [index, weight] of weights.entries()) {
+    if (r < weight) {
+      return indices[index] ?? 0;
+    }
+    r -= weight;
+  }
+  return indices.at(-1) ?? 0;
 }
 
 /**
@@ -357,25 +365,38 @@ async function tryMerge(search: Search, fronts: ReadonlyArray<Set<number>>, scor
   if (!picked) {
     return "declined";
   }
-  const { i, j, a } = picked;
+  const merged = newMerge(search, picked, scores);
+  return merged ? scoreMerge(search, picked, merged) : "skipped";
+}
+
+/**
+ * The merge of a picked pair, recording the attempt; undefined when its ancestor scores above either parent or the
+ * same pair, ancestor or composition was tried before.
+ */
+function newMerge(search: Search, { i, j, a }: { i: number; j: number; a: number }, scores: ReadonlyArray<number>): Config | undefined {
   if ((scores[a] ?? 0) > Math.min(scores[i] ?? 0, scores[j] ?? 0)) {
-    return "skipped";
+    return undefined;
   }
   const triKey = `${i}|${j}|${a}`;
   if (search.merges.attempted.has(triKey)) {
-    return "skipped";
+    return undefined;
   }
   search.merges.attempted.add(triKey);
   const merged = mergeConfigs(search.candidates, i, j, scores);
   const compositionKey = `${Math.min(i, j)}|${Math.max(i, j)}|${merged.signature}`;
   if (search.merges.compositions.has(compositionKey)) {
-    return "skipped";
+    return undefined;
   }
   search.merges.compositions.add(compositionKey);
+  return merged.cfg;
+}
+
+/** Scores a merge on a subsample first and on the Pareto set if it holds up, adding it as a candidate. */
+async function scoreMerge(search: Search, { i, j, a }: { i: number; j: number; a: number }, cfg: Config): Promise<MergeOutcome> {
   const scoresI = search.perInstanceScores[i] ?? [];
   const scoresJ = search.perInstanceScores[j] ?? [];
   const indices = pickMergeSubsample(scoresI, scoresJ, search.rand);
-  const subsample = await search.budget.evaluate(merged.cfg, indices.flatMap((z) => search.paretoSet[z] ?? []));
+  const subsample = await search.budget.evaluate(cfg, indices.flatMap((z) => search.paretoSet[z] ?? []));
   if (!subsample) {
     return "exhausted";
   }
@@ -383,16 +404,24 @@ async function tryMerge(search: Search, fronts: ReadonlyArray<Set<number>>, scor
   if (subsample.sum < Math.max(sumOn(scoresI), sumOn(scoresJ))) {
     return "declined";
   }
-  const full = await search.budget.evaluate(merged.cfg, search.paretoSet);
+  const full = await search.budget.evaluate(cfg, search.paretoSet);
   if (!full) {
     return "exhausted";
   }
-  if (addCandidate(search, merged.cfg, a, full)) {
+  if (addCandidate(search, cfg, a, full)) {
     search.stagnation = 0;
   }
   search.merges.due -= 1;
   search.merges.tested += 1;
   return "merged";
+}
+
+/** Picks the file this round rewrites and proposes `parent` with that file rewritten from its evaluation. */
+async function proposeChild(search: Search, round: number, parent: Candidate, parentEval: BatchEvaluation): Promise<{ target: Target; proposedCfg: Config }> {
+  const target = search.picker.pick(round, search.rand);
+  search.picker.recordProposal(target.id);
+  const proposedCfg: Config = { ...parent.cfg, [target.id]: await proposeValue(search.call, target, parent.cfg[target.id] ?? target.current, parentEval.rows) };
+  return { target, proposedCfg };
 }
 
 /**
@@ -408,9 +437,7 @@ async function tryReflect(search: Search, round: number, fronts: ReadonlyArray<S
   if (!parent || !parentEval) {
     return "exhausted";
   }
-  const target = search.picker.pick(round, search.rand);
-  search.picker.recordProposal(target.id);
-  const proposedCfg: Config = { ...parent.cfg, [target.id]: await proposeValue(search.call, target, parent.cfg[target.id] ?? target.current, parentEval.rows) };
+  const { target, proposedCfg } = await proposeChild(search, round, parent, parentEval);
   const childEval = await search.budget.evaluate(proposedCfg, search.examples);
   if (!childEval) {
     return "exhausted";

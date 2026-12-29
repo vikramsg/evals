@@ -11,7 +11,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import type { Context, ContextOptimization } from "../models.ts";
+import type { Context, ContextOptimization, TrialFeedback } from "../models.ts";
 import { rolePrompt } from "./shared.ts";
 import type { EvaluateTexts, Example, StructuredCaller } from "./shared.ts";
 
@@ -147,9 +147,14 @@ function normalizeOperations(operations: z.infer<typeof CuratorReply>["operation
       return [];
     }
     seen.add(key);
-    const target = { section: operation.section, ...(operation.bulletId ? { bulletId: operation.bulletId } : null), ...(operation.metadata ? { metadata: { ...operation.metadata } } : null) };
+    const target = operationTarget(operation);
     return [operation.type === "REMOVE" ? { ...target, type: "REMOVE" } : { ...target, type: operation.type, content }];
   });
+}
+
+/** Where a Curator operation applies: its section, and its bullet and metadata when it names them. */
+function operationTarget(operation: z.infer<typeof CuratorReply>["operations"][number]) {
+  return { section: operation.section, ...(operation.bulletId ? { bulletId: operation.bulletId } : null), ...(operation.metadata ? { metadata: { ...operation.metadata } } : null) };
 }
 
 const locateBullet = (playbook: Playbook, id: string) => Object.values(playbook.sections).flatMap((bullets) => bullets).find((bullet) => bullet.id === id);
@@ -227,12 +232,16 @@ function pruneForAddition(section: Array<Bullet>, protectedIds: ReadonlySet<stri
       weakest = index;
       continue;
     }
-    const [a, b] = [rank(bullet), rank(weakestBullet)];
-    if (a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]) || (a[0] === b[0] && a[1] === b[1] && a[2] < b[2])) {
+    if (ranksBelow(rank(bullet), rank(weakestBullet))) {
       weakest = index;
     }
   }
   return weakest === -1 ? undefined : section.splice(weakest, 1)[0];
+}
+
+/** Whether rank `a` sorts before rank `b`, comparing place by place. */
+function ranksBelow(a: [number, number, number], b: [number, number, number]): boolean {
+  return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]) || (a[0] === b[0] && a[1] === b[1] && a[2] < b[2]);
 }
 
 /** Adds a bullet, first pruning the weakest unprotected one from a full section; returns the ids it changed. */
@@ -421,6 +430,38 @@ async function curate(call: StructuredCaller, playbook: Playbook, reflection: Re
   return resolveTargets(normalizeOperations(curator.operations), playbook, reflection);
 }
 
+/**
+ * The text a playbook renders to, when it is the starting context or `validate` accepts it; undefined otherwise. A
+ * refused text is not validated again.
+ */
+function playbookValidator(context: Context, validate: (value: string) => string | undefined): (candidate: Playbook) => string | undefined {
+  const refusedTexts = new Set<string>();
+  return (candidate) => {
+    const text = renderPlaybook(context, candidate);
+    if (refusedTexts.has(text)) {
+      return undefined;
+    }
+    if (text === context.content || validate(text) === undefined) {
+      return text;
+    }
+    refusedTexts.add(text);
+    return undefined;
+  };
+}
+
+/** Reflects on one example's feedback, then applies the Curator's updates and the reflection's tags to `playbook`. */
+async function learnFromFeedback(call: StructuredCaller, settings: AceSettings, playbook: Playbook, example: Example & { prompt: string }, feedback: TrialFeedback): Promise<void> {
+  const reflection = await reflect(call, settings, playbook, example, { review: feedback.response, judgeReasons: feedback.reasons }, feedback.score);
+  const operations = await curate(call, playbook, reflection, example);
+  const changed = operations.length > 0 ? applyOperations(playbook, operations, settings) : [];
+  for (const tag of reflection.bulletTags) {
+    tagBullet(playbook, tag);
+  }
+  if (changed.length > 0) {
+    dedupe(playbook);
+  }
+}
+
 /** Runs ACE on `context`, scoring every text through `evaluate`; the search's state is what `evaluate` remembers. */
 export async function optimizeWithAce(
   settings: AceSettings,
@@ -438,18 +479,7 @@ export async function optimizeWithAce(
 
   let playbook = initialPlaybook(context);
   let lastValid = { text: context.content, playbook: clone(playbook) };
-  const refusedTexts = new Set<string>();
-  const validTextOf = (candidate: Playbook): string | undefined => {
-    const text = renderPlaybook(context, candidate);
-    if (refusedTexts.has(text)) {
-      return undefined;
-    }
-    if (text === context.content || validate(text) === undefined) {
-      return text;
-    }
-    refusedTexts.add(text);
-    return undefined;
-  };
+  const validTextOf = playbookValidator(context, validate);
 
   for (let epoch = 0; epoch < Math.max(settings.maxEpochs, 1); epoch++) {
     for (const [index, example] of examples.entries()) {
@@ -468,15 +498,7 @@ export async function optimizeWithAce(
       if (!feedback) {
         throw new Error(`no feedback for ${example.task} slot ${example.slot}`);
       }
-      const reflection = await reflect(call, settings, playbook, example, { review: feedback.response, judgeReasons: feedback.reasons }, feedback.score);
-      const operations = await curate(call, playbook, reflection, example);
-      const changed = operations.length > 0 ? applyOperations(playbook, operations, settings) : [];
-      for (const tag of reflection.bulletTags) {
-        tagBullet(playbook, tag);
-      }
-      if (changed.length > 0) {
-        dedupe(playbook);
-      }
+      await learnFromFeedback(call, settings, playbook, example, feedback);
     }
   }
   const text = validTextOf(playbook);
