@@ -5,7 +5,8 @@ import { getRun, listRuns, runResults } from "./artifacts.ts";
 import { calibrateSuite } from "./calibration.ts";
 import { judgeCase, newBlindId } from "./judgment.ts";
 import { CalibrationResult, CalibrationSelection, CalibrationSuite, Case, Definition, ExperimentResult, HoldoutResult, Judgment, Model, RunId, RunRecord } from "./models.ts";
-import type { SingleModelAccess } from "./opencode/host.ts";
+import { JsonText } from "./json.ts";
+import type { SingleModelAccess } from "./model-calls.ts";
 import type { ApiMethod, ApiRequest, DataSource } from "./models.ts";
 
 export type ApiContext = {
@@ -62,14 +63,11 @@ async function readBody<T>(schema: z.ZodType<T>, data: DataSource | undefined, c
   if (data === undefined) {
     throw new Error("this operation requires --data");
   }
-  const source = await readData(data, context, signal);
-  let json: unknown;
-  try {
-    json = JSON.parse(source);
-  } catch {
+  const json = JsonText.safeDecode(await readData(data, context, signal));
+  if (!json.success) {
     throw new Error("--data must contain valid JSON");
   }
-  return schema.parse(json);
+  return schema.parse(json.data);
 }
 
 function route<Params, Output extends ApiOutput, Body = never>(definition: {

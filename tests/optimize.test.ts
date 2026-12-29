@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { applyEdits } from "../src/fixture.ts";
 import { optimizeContext } from "../src/optimize/index.ts";
 import type { SearchDeps } from "../src/optimize/index.ts";
-import type { ModelCaller } from "../src/opencode/host.ts";
+import type { ModelCaller } from "../src/model-calls.ts";
 import { ContextChange, ContextOptimization } from "../src/models.ts";
 import type { ContextScore, Proposal } from "../src/models.ts";
 

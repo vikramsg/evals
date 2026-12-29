@@ -26,7 +26,7 @@ test("rejects a request that pairs a subscription token with the wrong model wit
     stopCondition: { kind: "completion" },
     launch: { kind: "subscription", model: { providerID: "azure", id: "m", variant: "low" }, config: {}, token: "secret-token", executable: "/claude" },
   }));
-  const run = runSessionFile(request);
+  const run = runSessionFile(request, {});
   await expect(run).rejects.toThrow("invalid session request");
   await expect(run).rejects.not.toThrow("secret-token");
 });

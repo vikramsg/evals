@@ -1,5 +1,5 @@
 import { Secret } from "../src/credentials.ts";
-import type { SessionLaunch } from "../src/opencode/session.ts";
+import type { SessionLaunch } from "../src/opencode/host.ts";
 import type { Model } from "../src/models.ts";
 import { openRunAccess } from "../src/opencode/host.ts";
 import type { HostClient, HostEffects, SessionAuthEffects } from "../src/opencode/host.ts";

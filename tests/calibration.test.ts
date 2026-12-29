@@ -4,7 +4,7 @@ import { calibrate, evaluateExpectation, expandCases, loadCalibrationSuite, runC
 import type { CalibrationEffects, CalibrationLimits } from "../src/calibration.ts";
 import { CalibrationSuite } from "../src/models.ts";
 import type { CalibrationCaseResult, CalibrationExpectation, CalibrationVerdict, Judgment, Model, Rubric } from "../src/models.ts";
-import type { ModelCaller, SingleModelAccess } from "../src/opencode/host.ts";
+import type { ModelCaller, SingleModelAccess } from "../src/model-calls.ts";
 
 const model: Model = { providerID: "azure", id: "model" };
 const rubric: Rubric = {

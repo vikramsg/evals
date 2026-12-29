@@ -1,6 +1,7 @@
 import { readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { z } from "zod";
+import { JsonText } from "./json.ts";
 import { ExperimentResult, HoldoutResult, RunId, RunRecord } from "./models.ts";
 
 /** Publishes the finalized record once it is complete, so inspection cannot read a partial JSON file. */
@@ -26,7 +27,7 @@ async function readArtifact<T>(root: string, path: string, schema: z.ZodType<T>)
     if (location === ".." || location.startsWith(`..${sep}`) || isAbsolute(location)) {
       throw new Error(`artifact is outside the runs directory: ${path}`);
     }
-    return schema.parse(JSON.parse(await readFile(file, "utf8")));
+    return JsonText.pipe(schema).parse(await readFile(file, "utf8"));
   } catch (error) {
     if (!isMissing(error)) {
       throw error;

@@ -1,11 +1,16 @@
 import cloudflare from "@cloudflare/oxlint-config";
 import { defineConfig } from "oxlint";
 
+/** Raw JSON text is decoded only by `JsonText`, so every caller validates the value with a schema. */
+const jsonParse = { object: "JSON", property: "parse", message: "Decode JSON with `JsonText` from src/json.ts and validate it with a schema." };
+/** The environment is read at the process boundary and passed inward. */
+const processEnv = { object: "process", property: "env", message: "Read the environment in src/cli.ts, src/config.ts or src/credentials.ts and pass it in." };
+
 export default defineConfig({
   extends: [cloudflare],
   env: cloudflare.env,
   ignorePatterns: cloudflare.ignorePatterns,
-  jsPlugins: ["./scripts/lint/experiments.ts"],
+  jsPlugins: ["./scripts/lint/experiments.ts", "./scripts/lint/schemas.ts"],
   overrides: [
     {
       // Package code stays in small, shallow functions; tests and experiments are exempt.
@@ -15,7 +20,23 @@ export default defineConfig({
         "max-lines-per-function": ["error", { max: 50, skipBlankLines: true, skipComments: true }],
         "max-depth": ["error", 3],
         "max-nested-callbacks": ["error", 3],
+        // Oxlint skips type-only imports unless told otherwise; a cycle of types is still a cycle.
+        "import/no-cycle": ["error", { ignoreTypes: false }],
+        "no-restricted-properties": ["error", jsonParse, processEnv],
       },
+    },
+    {
+      // The process boundary: these modules read the environment.
+      files: ["src/cli.ts", "src/config.ts", "src/credentials.ts"],
+      rules: { "no-restricted-properties": ["error", jsonParse] },
+    },
+    {
+      files: ["src/json.ts"],
+      rules: { "no-restricted-properties": ["error", processEnv] },
+    },
+    {
+      files: ["src/models.ts", "src/**/schema.ts"],
+      rules: { "schemas/pure": "error" },
     },
     {
       files: ["**/*.test.ts"],

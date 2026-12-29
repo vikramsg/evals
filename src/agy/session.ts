@@ -19,9 +19,9 @@ import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { runSession } from "../environment.ts";
-import type { SessionJob, SessionRunner } from "../environment.ts";
-import type { HarnessAdapter } from "../harness.ts";
-import type { AgyHarness, AskedQuestion, SandboxEnvironment, SessionEnd, SessionReport } from "../models.ts";
+import type { HarnessAdapter, SessionJob, SessionRunner } from "../environment.ts";
+import type { SingleModelAccess } from "../model-calls.ts";
+import type { AgyHarness, AskedQuestion, Model, SandboxEnvironment, SessionEnd, SessionReport } from "../models.ts";
 import { runToStop } from "../session.ts";
 import type { DrivenSession, Stop } from "../session.ts";
 import { decidePermission, ruleEffect } from "./permissions.ts";
@@ -400,17 +400,17 @@ export function agySessionRunner(sessions: AgySessions): SessionRunner {
 }
 
 /** The agy harness: judge calls on OpenCode alone; sessions in agy, which cannot continue a seeded conversation. */
-export function agyHarness(harness: AgyHarness): HarnessAdapter {
+export function agyHarness(harness: AgyHarness, openModelCaller: (model: Model) => Promise<SingleModelAccess>, effects: AgyEffects): HarnessAdapter {
   return {
     // agy sessions share one Google sign-in and its rate limits.
     defaultConcurrency: 2,
     supportsSeed: false,
-    async open(model, access, resources) {
-      const caller = resources.use(await access.openModelCaller(model));
+    async open(model, resources) {
+      const caller = resources.use(await openModelCaller(model));
       return {
         model: caller.call,
-        async openSessionRunner({ maxStepsPerSession, sessionsRoot, resources: owner, effects }) {
-          return owner.use(agySessionRunner({ ...effects.agy, harness, maxStepsPerSession, sessionsRoot, node: await realpath(process.execPath) }));
+        async openSessionRunner({ maxStepsPerSession, sessionsRoot, resources: owner }) {
+          return owner.use(agySessionRunner({ ...effects, harness, maxStepsPerSession, sessionsRoot, node: await realpath(process.execPath) }));
         },
       };
     },

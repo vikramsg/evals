@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { JsonText } from "./json.ts";
 
 const execFileAsync = promisify(execFile);
 function containsSecret(value: unknown, secret: string): boolean {
@@ -49,13 +50,11 @@ export function takeCredentialOverrides(env: NodeJS.ProcessEnv): CredentialOverr
 
 /** Parses a credential without quoting its value in errors. */
 function parseSecret<T>(raw: string, schema: z.ZodType<T>, subject: string): T {
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(raw);
-  } catch {
+  const decoded = JsonText.safeDecode(raw);
+  if (!decoded.success) {
     throw new Error(`${subject} is not valid JSON`);
   }
-  const parsed = schema.safeParse(decoded);
+  const parsed = schema.safeParse(decoded.data);
   if (!parsed.success) {
     throw new Error(`unexpected format in ${subject}`);
   }

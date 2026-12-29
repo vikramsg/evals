@@ -9,7 +9,7 @@ import type { OutcomeSpec, SandboxPolicy, SessionReport } from "../src/models.ts
 import type { Runtime, Sandbox, SandboxRun } from "../src/sandbox.ts";
 import { SessionRequest } from "../src/opencode/schema.ts";
 import { openCodeSessionRunner } from "../src/opencode/session.ts";
-import type { SessionLaunch } from "../src/opencode/session.ts";
+import type { SessionLaunch } from "../src/opencode/host.ts";
 import { fakeSessionLaunch, storedKey } from "./opencode-fakes.ts";
 
 let dir: string;

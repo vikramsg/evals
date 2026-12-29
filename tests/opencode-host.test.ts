@@ -1,7 +1,7 @@
 import { access } from "node:fs/promises";
 import { describe, expect, test } from "vitest";
 import type { Model } from "../src/models.ts";
-import { openModelCaller, openRunAccess, unfence } from "../src/opencode/host.ts";
+import { openModelCaller, openRunAccess } from "../src/opencode/host.ts";
 import type { StoredCredential } from "../src/opencode/schema.ts";
 import { fakeEffects, fakeSessionLaunch, storedKey } from "./opencode-fakes.ts";
 import type { FakeOpenCode } from "./opencode-fakes.ts";
@@ -165,10 +165,4 @@ describe("openModelCaller", () => {
       await expect(calling).rejects.not.toThrow("azure-key");
     }
   });
-});
-
-test("unfence removes one outer markdown code fence and leaves other text alone", () => {
-  expect(unfence('```json\n{"a":1}\n```')).toBe('{"a":1}');
-  expect(unfence('```\n{"a":1}\n```\n')).toBe('{"a":1}');
-  expect(unfence('{"a":"```"}')).toBe('{"a":"```"}');
 });

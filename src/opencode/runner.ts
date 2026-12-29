@@ -1,19 +1,21 @@
 /**
  * Runs one OpenCode session in-process and reports it. The CLI calls this inside SRT with the path of a request
  * file; the host reads `report.json` from the request's state directory afterwards.
- * The sandbox policy allows the runner to read its request schema, the models and session driver it reuses and its
- * sign-in adapter.
+ * The sandbox policy allows the runner to read its request schema, the models, JSON decoder and session driver it
+ * reuses, its model naming and its sign-in adapter.
  */
 import type { OpenCode } from "@opencode/sdk";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fetch as undiciFetch, ProxyAgent } from "undici";
 import { z } from "zod";
+import { JsonText } from "../json.ts";
 import type { AskedQuestion, SessionReport } from "../models.ts";
 import { runToStop, workspacePath } from "../session.ts";
 import type { Stop } from "../session.ts";
 import { connectSessionAuth, prepareSessionAuth } from "./auth.ts";
-import { SessionRequest, clientModel, modelRef } from "./schema.ts";
+import { clientModel, modelRef } from "./model.ts";
+import { SessionRequest } from "./schema.ts";
 
 type Message = Awaited<ReturnType<OpenCode.Interface["sessions"]["context"]>>[number];
 
@@ -118,10 +120,10 @@ function seedMessages(request: SessionRequest, now: number) {
   });
 }
 
-async function openSessionSdk(request: SessionRequest, resources: AsyncDisposableStack) {
+async function openSessionSdk(request: SessionRequest, env: NodeJS.ProcessEnv, resources: AsyncDisposableStack) {
   // SRT's proxy is the only route out of the sandbox, and OpenCode's embedded host does not read proxy variables.
   // Register the proxy first so OpenCode is disposed before it closes and no request still uses it.
-  const dispatcher = resources.adopt(new ProxyAgent(z.url().parse(process.env.HTTPS_PROXY)), (agent) => agent.close());
+  const dispatcher = resources.adopt(new ProxyAgent(z.url().parse(env.HTTPS_PROXY)), (agent) => agent.close());
   // Loaded here, not at the top, so importing this module's helpers does not load OpenCode.
   const sdk = await import("@opencode/sdk");
   return resources.use(await sdk.OpenCode.create({
@@ -155,16 +157,20 @@ async function createSession(opencode: OpenCode.Interface, request: SessionReque
   return seeded.id;
 }
 
-/** Runs the request's prompt until its stop condition and writes `report.json` into its state directory. */
-async function runSession(request: SessionRequest): Promise<void> {
+/**
+ * Runs the request's prompt until its stop condition and writes `report.json` into its state directory. `env` is this
+ * process's environment, which the tools the agent starts inherit.
+ */
+async function runSession(request: SessionRequest, env: NodeJS.ProcessEnv): Promise<void> {
   // SRT points TMPDIR at a directory every sandboxed process shares; tools started by the agent inherit this one.
-  process.env.TMPDIR = join(request.state, "tmp");
-  await mkdir(process.env.TMPDIR);
+  const temporary = join(request.state, "tmp");
+  env.TMPDIR = temporary;
+  await mkdir(temporary);
   // Claude Code cannot start in the inherited host directory, which the sandbox denies.
   process.chdir(request.workspace);
-  prepareSessionAuth(request.launch, process.env, process.env.TMPDIR);
+  prepareSessionAuth(request.launch, env, temporary);
   await using resources = new AsyncDisposableStack();
-  const opencode = await openSessionSdk(request, resources);
+  const opencode = await openSessionSdk(request, env, resources);
   await connectSessionAuth(request.launch, opencode, request.workspace);
   const sessionID = await createSession(opencode, request);
   const stop = await runToStop(request.stopCondition, request.workspace, {
@@ -178,17 +184,15 @@ async function runSession(request: SessionRequest): Promise<void> {
   await writeFile(join(request.state, "report.json"), JSON.stringify(report(messages, request.workspace, stats, stop)));
 }
 
-export async function runSessionFile(requestPath: string): Promise<void> {
-  const text = await readFile(requestPath, "utf8");
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
+/** Runs the session the request file at `requestPath` describes, in a process whose environment is `env`. */
+export async function runSessionFile(requestPath: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const raw = JsonText.safeDecode(await readFile(requestPath, "utf8"));
+  if (!raw.success) {
     throw new Error("the session request is not valid JSON");
   }
-  const request = SessionRequest.safeParse(raw);
+  const request = SessionRequest.safeParse(raw.data);
   if (!request.success) {
     throw new Error("invalid session request");
   }
-  await runSession(request.data);
+  await runSession(request.data, env);
 }

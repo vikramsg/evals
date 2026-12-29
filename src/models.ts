@@ -230,10 +230,6 @@ export const StandIn = z.strictObject({
 });
 export type StandIn = z.infer<typeof StandIn>;
 
-/** A proposal must not write the outcome it is scored on, nor a file the task withholds from the agent. */
-const editableIsNotOutcome = (editablePaths: ReadonlyArray<string>, { withheld, outcome }: { withheld: ReadonlyArray<string>; outcome: OutcomeSpec }) =>
-  editablePaths.every((path) => !withheld.includes(path) && !(outcome.paths ?? []).includes(path));
-
 /**
  * What every trial of a task runs, whichever context it has: the prompt, the files left out of its change, what to
  * capture, and optionally when to stop, its own fixture source, the conversation it continues, a workspace directory of
@@ -249,7 +245,14 @@ const trialShape = {
   /** The task's own fixture source; omitted means the definition's. */
   fixture: FixtureSource.optional(),
   /** Earlier turns, alternating and starting with `user`; `prompt` is the user turn after the last assistant turn. */
-  seed: z.array(SeedTurn).min(2).optional(),
+  seed: z
+    .array(SeedTurn)
+    .min(2)
+    .refine(
+      (seed) => seed.length % 2 === 0 && seed.every((turn, index) => turn.role === (index % 2 === 0 ? "user" : "assistant")),
+      "seed turns alternate, starting with `user` and ending with `assistant`",
+    )
+    .optional(),
   /** A workspace directory of command scripts put first on the session's `PATH`, for commands the task must not run for real. */
   bin: FixturePath.optional(),
   /**
@@ -264,11 +267,7 @@ const trialShape = {
     .optional(),
 };
 
-const seedAlternates = ({ seed = [] }: { seed?: ReadonlyArray<SeedTurn> | undefined }) =>
-  seed.length % 2 === 0 && seed.every((turn, index) => turn.role === (index % 2 === 0 ? "user" : "assistant"));
-const seedMessage = "seed turns alternate, starting with `user` and ending with `assistant`";
-
-export const TrialExecution = z.strictObject(trialShape).refine(seedAlternates, seedMessage);
+export const TrialExecution = z.strictObject(trialShape);
 export type TrialExecution = z.infer<typeof TrialExecution>;
 
 /**
@@ -285,11 +284,12 @@ export type Candidate = z.infer<typeof Candidate>;
 /** How a task's trials run, and the candidate contexts its experiment compares with the starting context. */
 export const TaskExecution = z
   .strictObject({ ...trialShape, candidates: z.record(CandidateName, Candidate) })
-  .refine(seedAlternates, seedMessage)
   .refine(
-  (execution) => Object.values(execution.candidates).every((candidate) => !("optimization" in candidate) || editableIsNotOutcome(candidate.optimization.editablePaths, execution)),
-  "editable paths must not be the task's outcome files or withheld files",
-);
+    // A proposal must not write the outcome it is scored on, nor a file the task withholds from the agent.
+    ({ candidates, withheld, outcome }) => Object.values(candidates).every((candidate) =>
+      !("optimization" in candidate) || candidate.optimization.editablePaths.every((path) => !withheld.includes(path) && !(outcome.paths ?? []).includes(path))),
+    "editable paths must not be the task's outcome files or withheld files",
+  );
 export type TaskExecution = z.infer<typeof TaskExecution>;
 
 export const TaskExperiment = z.object({
@@ -330,31 +330,6 @@ export const Holdout = z
 /** What every judge call and optimizer call of a run uses: `model` judges and writes proposals. */
 export const Environment = z.strictObject({ model: Model });
 
-/** Whether a task's candidate runs the definition's search. */
-const runsDefinitionSearch = (task: Task) => Object.values(task.execution.candidates).some((candidate) => "search" in candidate);
-
-/** What is wrong with how a definition's search and holdout name its tasks. */
-function definitionIssues({ search, holdout, tasks }: z.infer<typeof DefinitionObject>): Array<string> {
-  const shared = Object.entries(tasks).filter(([, task]) => runsDefinitionSearch(task));
-  return [
-    ...Object.entries(tasks).flatMap(([id, task]) => (Object.keys(task.execution.candidates).length === 0 ? [`task ${id} needs at least one candidate`] : [])),
-    ...(shared.length > 0 && !search ? ["a candidate that runs the definition's search needs the definition's search"] : []),
-    ...(search ? searchIssues(search, tasks, shared) : []),
-    ...(holdout ?? []).flatMap((id) => (!tasks[id] || search?.tasks.includes(id) ? [`holdout task ${id} must be a task the search does not run on`] : [])),
-  ];
-}
-
-function searchIssues(search: DefinitionSearch, tasks: Record<string, Task>, shared: ReadonlyArray<[string, Task]>): Array<string> {
-  return [
-    ...search.tasks.flatMap((id) => {
-      const task = tasks[id];
-      return !task || !runsDefinitionSearch(task) ? [`search task ${id} must be a task with a candidate that runs the definition's search`] : [];
-    }),
-    // The selected change runs in every task with such a candidate, not only the tasks the search runs on.
-    ...shared.flatMap(([id, task]) => (editableIsNotOutcome(search.optimization.editablePaths, task.execution) ? [] : [`editable paths must not be task ${id}'s outcome files or withheld files`])),
-  ];
-}
-
 /** What agents do wrong, the failure an experiment tests context changes against, in one or two plain sentences. */
 const Problem = z.string().trim().min(1);
 
@@ -373,8 +348,23 @@ const DefinitionObject = z.object({
  * What an experiment definition's default export resolves to: the problem it tests, the parts every task shares, and
  * the tasks by ID.
  */
-export const Definition = DefinitionObject.superRefine((definition, context) => {
-  for (const message of definitionIssues(definition)) {
+export const Definition = DefinitionObject.superRefine(({ search, holdout, tasks }, context) => {
+  const entries = Object.entries(tasks);
+  // The tasks with a candidate that runs the definition's search.
+  const shared = entries.filter(([, task]) => Object.values(task.execution.candidates).some((candidate) => "search" in candidate));
+  const searched = search?.tasks ?? [];
+  const editable = search?.optimization.editablePaths ?? [];
+  const issues = [
+    ...entries.filter(([, task]) => Object.keys(task.execution.candidates).length === 0).map(([id]) => `task ${id} needs at least one candidate`),
+    ...(shared.length > 0 && !search ? ["a candidate that runs the definition's search needs the definition's search"] : []),
+    ...searched.filter((id) => !shared.some(([sharedId]) => sharedId === id)).map((id) => `search task ${id} must be a task with a candidate that runs the definition's search`),
+    // The selected change runs in every task with such a candidate, not only the tasks the search runs on.
+    ...shared
+      .filter(([, { execution }]) => editable.some((path) => execution.withheld.includes(path) || (execution.outcome.paths ?? []).includes(path)))
+      .map(([id]) => `editable paths must not be task ${id}'s outcome files or withheld files`),
+    ...(holdout ?? []).filter((id) => !tasks[id] || searched.includes(id)).map((id) => `holdout task ${id} must be a task the search does not run on`),
+  ];
+  for (const message of issues) {
     context.addIssue({ code: "custom", message });
   }
 });
@@ -615,54 +605,48 @@ export type CalibrationExpectation = z.infer<typeof CalibrationExpectation>;
 export const CalibrationEntry = z.strictObject({ id: CaseId, submission: Submission, expect: CalibrationExpectation });
 export type CalibrationEntry = z.infer<typeof CalibrationEntry>;
 
-/** One rubric and the known submissions it is calibrated on. */
-export const CalibrationTask = z.strictObject({ rubric: Rubric, cases: z.array(CalibrationEntry).min(1) });
-export type CalibrationTask = z.infer<typeof CalibrationTask>;
-
-/** Why a case's expectation cannot be met by any verdict of its task's rubric, or undefined when it can. */
-function unmeetableExpectation(rubric: Rubric, expect: CalibrationExpectation): string | undefined {
-  const requires = (kind: "precision" | "recall") => rubric.checks.some((check) => check.required && check.kind === kind);
-  switch (expect.kind) {
-    case "pass":
-      return undefined;
-    case "fail":
-      return rubric.checks.some((check) => check.required) ? undefined : "`fail` needs a required check in the rubric";
-    case "fail-precision":
-      return requires("precision") ? undefined : "`fail-precision` needs a required precision check in the rubric";
-    case "fail-recall":
-      return requires("recall") ? undefined : "`fail-recall` needs a required recall check in the rubric";
-    case "checks": {
-      const unknown = Object.keys(expect.checks).filter((id) => !rubric.checks.some((check) => check.id === id));
-      return unknown.length === 0 ? undefined : `the rubric has no check ${unknown.join(", ")}`;
-    }
-    default:
-      return expect satisfies never;
-  }
-}
+/**
+ * What a failing expectation needs among its rubric's required checks: one of any kind, or one of a named kind. `any`
+ * is not a check kind; it stands for every required check.
+ */
+const FailureNeeds = {
+  fail: { kind: "any", check: "a required check" },
+  "fail-precision": { kind: "precision", check: "a required precision check" },
+  "fail-recall": { kind: "recall", check: "a required recall check" },
+} as const satisfies Record<Exclude<CalibrationExpectation["kind"], "pass" | "checks">, { kind: string; check: string }>;
 
 /**
- * A calibration file: the judge model and, per task, a rubric with known submissions and the verdict each expects.
- * Parsing it rejects an expectation the rubric cannot meet, so a mistake fails before any paid call.
+ * One rubric and the known submissions it is calibrated on. Parsing it rejects a repeated case ID and an expectation
+ * the rubric cannot meet, so a mistake fails before any paid call.
  */
-export const CalibrationSuite = z
-  .strictObject({
-    model: Model,
-    tasks: z.record(TaskId, CalibrationTask).refine((tasks) => Object.keys(tasks).length > 0, "a calibration suite needs at least one task"),
-  })
-  .superRefine(({ tasks }, context) => {
-    for (const [taskId, task] of Object.entries(tasks)) {
-      const ids = task.cases.map((entry) => entry.id);
-      for (const id of new Set(ids.filter((id, index) => ids.indexOf(id) !== index))) {
-        context.addIssue({ code: "custom", path: ["tasks", taskId, "cases"], message: `case ID ${id} is used more than once` });
-      }
-      for (const [index, entry] of task.cases.entries()) {
-        const reason = unmeetableExpectation(task.rubric, entry.expect);
-        if (reason !== undefined) {
-          context.addIssue({ code: "custom", path: ["tasks", taskId, "cases", index, "expect"], message: `case ${entry.id}: ${reason}` });
-        }
+export const CalibrationTask = z
+  .strictObject({ rubric: Rubric, cases: z.array(CalibrationEntry).min(1) })
+  .superRefine(({ rubric, cases }, context) => {
+    const ids = cases.map((entry) => entry.id);
+    for (const id of new Set(ids.filter((id, index) => ids.indexOf(id) !== index))) {
+      context.addIssue({ code: "custom", path: ["cases"], message: `case ID ${id} is used more than once` });
+    }
+    const required = new Set(rubric.checks.flatMap((check) => (check.required ? ["any", check.kind ?? "any"] : [])));
+    const known = new Set(rubric.checks.map((check) => check.id));
+    for (const [index, { id, expect }] of cases.entries()) {
+      const needs = expect.kind === "pass" || expect.kind === "checks" ? undefined : FailureNeeds[expect.kind];
+      const unknown = expect.kind === "checks" ? Object.keys(expect.checks).filter((check) => !known.has(check)) : [];
+      const reasons = [
+        ...(needs === undefined || required.has(needs.kind) ? [] : [`\`${expect.kind}\` needs ${needs.check} in the rubric`]),
+        ...(unknown.length === 0 ? [] : [`the rubric has no check ${unknown.join(", ")}`]),
+      ];
+      for (const reason of reasons) {
+        context.addIssue({ code: "custom", path: ["cases", index, "expect"], message: `case ${id}: ${reason}` });
       }
     }
   });
+export type CalibrationTask = z.infer<typeof CalibrationTask>;
+
+/** A calibration file: the judge model and, per task, a rubric with known submissions and the verdict each expects. */
+export const CalibrationSuite = z.strictObject({
+  model: Model,
+  tasks: z.record(TaskId, CalibrationTask).refine((tasks) => Object.keys(tasks).length > 0, "a calibration suite needs at least one task"),
+});
 export type CalibrationSuite = z.infer<typeof CalibrationSuite>;
 
 /** One calibration entry composed with its task's rubric into the case the judge scores. */

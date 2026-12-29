@@ -1,7 +1,7 @@
 /** Runs the selected tasks of an experiment definition and writes their raw results. */
 import { randomInt } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { pino } from "pino";
 import type { DestinationStream, Logger } from "pino";
@@ -36,12 +36,10 @@ import type {
 } from "./models.ts";
 import { notStarted, retry, trackBudget } from "./orchestration.ts";
 import type { Budget } from "./orchestration.ts";
-import { openSandbox, sessionRuntime } from "./sandbox.ts";
-import { hostAgyEffects } from "./agy/session.ts";
-import type { SessionJob, SessionRunner } from "./environment.ts";
+import type { HarnessAdapter, SessionJob, SessionRunner } from "./environment.ts";
 import { harnessAdapter } from "./harness.ts";
-import type { HarnessAdapter, RunAccess, SessionEffects } from "./harness.ts";
-import type { ModelCaller } from "./opencode/host.ts";
+import type { RunAccess, SessionEffects } from "./harness.ts";
+import type { ModelCaller } from "./model-calls.ts";
 import { searchContext } from "./search.ts";
 import type { SearchPlan, SearchTask } from "./search.ts";
 
@@ -150,11 +148,10 @@ function describeRun(
   };
 }
 
-/** Resolves selected work before any trials or credential lookups start. */
-export function resolveRun(definition: Definition, options: RunChoices, context: RunStart) {
+/** Resolves selected work for the definition's harness, through `adapter`, before any trials or credential lookups start. */
+export function resolveRun(definition: Definition, options: RunChoices, context: RunStart, adapter: HarnessAdapter) {
   const tasks = selectTasks(definition, options);
   const { harness } = definition.execution;
-  const adapter = harnessAdapter(harness);
   const seeded = Object.values(tasks).filter((task) => (task.execution.seed?.length ?? 0) > 0).map(({ id }) => id);
   if (!adapter.supportsSeed && seeded.length > 0) {
     throw new Error(`the ${harness.kind} harness cannot continue a seeded conversation, which ${seeded.join(", ")} need`);
@@ -162,7 +159,7 @@ export function resolveRun(definition: Definition, options: RunChoices, context:
   const shared = definition.search && resolveSharedSearch(definition.search, tasks, options.only);
   const holdout = definition.holdout?.every((id) => Object.hasOwn(tasks, id)) ? definition.holdout : undefined;
   const configuration = describeRun(definition, tasks, options, context, shared && definition.search, holdout, adapter);
-  return { tasks, shared, configuration, adapter };
+  return { tasks, shared, configuration };
 }
 
 /** Dependencies shared by a run's trials, judgments and optimizer calls. */
@@ -419,10 +416,10 @@ export type RunEffects = SessionEffects & {
   progress: DestinationStream;
 };
 
-function processRunEffects(): RunEffects {
+/** This process's run effects, with `session` as its sessions' host effects. */
+export function processRunEffects(session: SessionEffects): RunEffects {
   return {
-    openSandbox, sessionRuntime, optimize: optimizeContext, now: () => new Date(), progress: pino.destination(2),
-    agy: hostAgyEffects(process.env, homedir()),
+    ...session, optimize: optimizeContext, now: () => new Date(), progress: pino.destination(2),
     random: () => randomInt(2 ** 32) / 2 ** 32,
     onInterrupt: (interrupt) => {
       process.once("SIGINT", interrupt);
@@ -431,13 +428,16 @@ function processRunEffects(): RunEffects {
   };
 }
 
-async function loadDefinition(options: RunOptions, effects: RunEffects) {
+async function loadDefinition(options: RunOptions, access: RunAccess, effects: RunEffects) {
   // Use the real path so a definition reached by symlink is still recorded relative to the repository.
   const file = await realpath(options.definition);
   const { default: load } = DefinitionModule.parse(await import(file));
-  return resolveRun(await load(options.git), { ...options, definitionPath: relative(options.repository, file) }, {
+  const definition = await load(options.git);
+  const adapter = await harnessAdapter(definition.execution.harness, access, effects);
+  const resolved = resolveRun(definition, { ...options, definitionPath: relative(options.repository, file) }, {
     started: effects.now(), runtime: { platform: process.platform, node: process.versions.node },
-  });
+  }, adapter);
+  return { ...resolved, adapter };
 }
 
 async function prepareRunDirectory(runsDir: string, id: RunId, resources: AsyncDisposableStack, progress: DestinationStream) {
@@ -471,17 +471,17 @@ async function sessionsRoot(resources: AsyncDisposableStack): Promise<string> {
 /** Runs each selected task and publishes the run record after session resources are released. */
 export async function run(
   options: RunOptions, access: RunAccess, entrypoint: string, print: (line: string) => void,
-  effects: RunEffects = processRunEffects(),
+  effects: RunEffects,
 ): Promise<void> {
-  const { tasks, shared, configuration, adapter } = await loadDefinition(options, effects);
+  const { tasks, shared, configuration, adapter } = await loadDefinition(options, access, effects);
   const { sessionTimeoutMinutes, maxStepsPerSession } = configuration.execution;
 
   await using resources = new AsyncDisposableStack();
   // First in, so OpenCode stops only after every session and call that uses it.
-  const models = await adapter.open(configuration.environment.model, access, resources);
+  const models = await adapter.open(configuration.environment.model, resources);
   const { runs, out, log } = await prepareRunDirectory(options.runsDir, configuration.run.id, resources, effects.progress);
   const root = await sessionsRoot(resources);
-  const runner = await models.openSessionRunner({ maxStepsPerSession, entrypoint, repository: options.repository, runs, sessionsRoot: root, resources, effects });
+  const runner = await models.openSessionRunner({ maxStepsPerSession, entrypoint, repository: options.repository, runs, sessionsRoot: root, resources });
   const stop = new AbortController();
   resources.defer(effects.onInterrupt(() => stop.abort()));
   const { budgetUSD, concurrency } = configuration.experiment.orchestration;

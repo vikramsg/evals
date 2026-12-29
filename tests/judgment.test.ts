@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { z } from "zod";
 import { caseOf, judgeCase, judgeCaseUnderBudget, judgePrompt, judgmentCostUSD, parseVerdict, requiredCheckScore, verdictSchema } from "../src/judgment.ts";
 import type { Judgment, ModelReport, Outcome, Rubric, SessionReport } from "../src/models.ts";
-import type { ModelCaller } from "../src/opencode/host.ts";
+import type { ModelCaller } from "../src/model-calls.ts";
 import { trackBudget } from "../src/orchestration.ts";
 import type { Budget } from "../src/orchestration.ts";
 
