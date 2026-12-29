@@ -14,10 +14,11 @@ afterEach(async () => {
   await rm(workspace, { recursive: true, force: true });
 });
 
-/** Runs `gh` in the workspace on branch `topic`, with `log` as the output of every `git log`, and collects its streams. */
+/** Runs `gh` in the workspace on branch `topic`, with `log` as the output of every `git log`, and collects its streams and exit code. */
 async function gh(argv: ReadonlyArray<string>, options: { stdin?: string; log?: string } = {}) {
   let out = "";
   let err = "";
+  let code: number | undefined;
   const effects: NonNullable<Parameters<typeof main>[2]> = {
     argv,
     cwd: workspace,
@@ -25,15 +26,12 @@ async function gh(argv: ReadonlyArray<string>, options: { stdin?: string; log?: 
     git: async (args) => (args[0] === "log" ? (options.log ?? "") : "topic\n"),
     out: (text) => (out += text),
     err: (text) => (err += text),
+    setExitCode: (exitCode) => {
+      code = exitCode;
+    },
   };
-  // `main` reports through the process's exit code, which the test process must not keep.
-  const before = process.exitCode;
-  try {
-    await main(config, workspace, effects);
-    return { code: process.exitCode, out, err };
-  } finally {
-    process.exitCode = before;
-  }
+  await main(config, workspace, effects);
+  return { code, out, err };
 }
 
 const published = () => readFile(join(workspace, config.pullRequest), "utf8").catch(() => null);

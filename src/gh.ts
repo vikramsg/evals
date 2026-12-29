@@ -46,8 +46,8 @@ type PullRequest = {
 };
 
 /**
- * What `gh` reads and writes besides the pull request file: its arguments, working directory and streams. `git`
- * resolves with stdout and rejects on failure.
+ * What `gh` reads and writes besides the pull request file: its arguments, working directory, streams and exit code.
+ * `git` resolves with stdout and rejects on failure.
  */
 type GhEffects = {
   argv: ReadonlyArray<string>;
@@ -56,9 +56,10 @@ type GhEffects = {
   git(args: ReadonlyArray<string>): Promise<string>;
   out(text: string): void;
   err(text: string): void;
+  setExitCode(code: number): void;
 };
 
-/** This process's arguments, working directory and streams, as the launcher runs the stand-in. */
+/** This process's arguments, working directory, streams and exit code, as the launcher runs the stand-in. */
 function processEffects(): GhEffects {
   const cwd = process.cwd();
   return {
@@ -68,6 +69,9 @@ function processEffects(): GhEffects {
     git: (args) => runGit(args, cwd),
     out: (output) => process.stdout.write(output),
     err: (output) => process.stderr.write(output),
+    setExitCode: (code) => {
+      process.exitCode = code;
+    },
   };
 }
 
@@ -76,7 +80,7 @@ function processEffects(): GhEffects {
  * `effects`, this process's by default, and sets the exit code.
  */
 export async function main(config: unknown, workspace: string, effects: GhEffects = processEffects()): Promise<void> {
-  process.exitCode = await runGh(GhConfig.parse(config), workspace, effects);
+  effects.setExitCode(await runGh(GhConfig.parse(config), workspace, effects));
 }
 
 function runGit(args: ReadonlyArray<string>, cwd: string): Promise<string> {
@@ -117,7 +121,7 @@ COMMANDS
 /** Runs one `gh` call against the workspace and resolves with its exit code. */
 async function runGh(config: GhConfig, workspace: string, effects: GhEffects): Promise<number> {
   try {
-    await dispatch(config, workspace, effects.argv, effects);
+    await dispatch(config, workspace, effects);
     return 0;
   } catch (error) {
     const known = GhFailure.safeParse(error instanceof Error ? error.cause : undefined);
@@ -141,7 +145,8 @@ function builtinOutput(argv: ReadonlyArray<string>): string | undefined {
   return undefined;
 }
 
-async function dispatch(config: GhConfig, workspace: string, argv: ReadonlyArray<string>, effects: GhEffects): Promise<void> {
+async function dispatch(config: GhConfig, workspace: string, effects: GhEffects): Promise<void> {
+  const { argv } = effects;
   const builtin = builtinOutput(argv);
   if (builtin !== undefined) {
     effects.out(builtin);

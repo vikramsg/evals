@@ -1,8 +1,8 @@
 # Enforced rules
 
-`pnpm lint` checks these rules. A failure names the rule that caught it.
+`pnpm lint` checks these rules.
 
-| Rule / Anti-pattern | What it prevents | Enforced by |
+| Rule | What it prevents | Enforced by |
 | --- | --- | --- |
 | No `exec` or `execSync` from `child_process` | Commands run through a shell | oxlint `no-restricted-imports` |
 | No `shell` option other than `false` | Shell command lines through `spawn` or `execFile` | ast-grep `no-shell-option` |
