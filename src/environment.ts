@@ -1,7 +1,8 @@
 /**
  * The environment every task session shares, and running one session in it on the host side: a fresh directory tree
  * per session, the harness's session in it, and a plain-file capture afterwards. The host never runs git or any other
- * program in a directory a session has written to.
+ * program in a directory a session has written to. It also holds the harness-neutral contract each harness implements:
+ * `HarnessAdapter`, `RunModels` and `RunnerSetup`.
  */
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";

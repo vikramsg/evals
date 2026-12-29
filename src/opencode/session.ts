@@ -6,7 +6,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { captureFiles, runSession } from "../environment.ts";
 import type { HarnessAdapter, SessionJob, SessionRunner } from "../environment.ts";
-import { JsonText } from "../json.ts";
+import { parseJson } from "../json.ts";
 import { SessionReport } from "../models.ts";
 import type { Model, OpenCodeHarness, PermissionRule, SandboxEnvironment } from "../models.ts";
 import { sessionPolicy } from "../sandbox.ts";
@@ -73,7 +73,7 @@ async function readSessionReport(state: string): Promise<SessionReport> {
   if (reportText === undefined || reportText === null) {
     throw new Error("the session wrote no report");
   }
-  return JsonText.pipe(SessionReport).parse(reportText);
+  return parseJson(SessionReport, reportText);
 }
 
 /** Runs each session as the OpenCode agent inside the sandbox. Disposing it closes the sandbox. */

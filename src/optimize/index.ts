@@ -12,7 +12,7 @@
  * higher, so no trial or optimizer model call starts after it and `optimizeContext` returns what was scored.
  */
 import type { Context, ContextChange, ContextOptimization, ContextScore, FileEdit, OptimizationResult, Proposal, ProposalResult, TrialFeedback } from "../models.ts";
-import { JsonText } from "../json.ts";
+import { parseJson } from "../json.ts";
 import { jsonReplyInstruction, unfence } from "../model-calls.ts";
 import type { ModelCaller } from "../model-calls.ts";
 import { optimizeWithAce } from "./ace.ts";
@@ -196,7 +196,7 @@ function structuredCaller(deps: Pick<SearchDeps, "model" | "admit" | "spend">, p
       if (!text.trim()) {
         throw new Error("the reply has no answer text");
       }
-      return JsonText.pipe(schema).parse(text);
+      return parseJson(schema, text);
     } catch (error) {
       return fail(new Error(`the optimizer model call failed: ${error instanceof Error ? error.message : String(error)}`));
     }

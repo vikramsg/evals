@@ -1,5 +1,5 @@
 /**
- * The one way into evals's harnesses: task sessions on OpenCode or agy, and the host OpenCode that answers judge and
+ * The one way into the harnesses: task sessions on OpenCode or agy, and the host OpenCode that answers judge and
  * optimizer calls. Each harness module loads only when used, so the sandboxed session runner, which may read only its
  * own modules, enters through here too.
  */
