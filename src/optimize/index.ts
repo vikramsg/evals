@@ -12,8 +12,7 @@
  * higher, so no trial or optimizer model call starts after it and `optimizeContext` returns what was scored.
  */
 import type { Context, ContextChange, ContextOptimization, ContextScore, FileEdit, OptimizationResult, Proposal, ProposalResult, TrialFeedback } from "../models.ts";
-import { parseJson } from "../json.ts";
-import { jsonReplyInstruction, unfence } from "../harness/index.ts";
+import { jsonReplyInstruction, parseJson, unfence } from "../json.ts";
 import type { ModelCaller } from "../harness/index.ts";
 import { optimizeWithGepa } from "./gepa.ts";
 import type { EvaluateTexts, Example, StructuredCaller } from "./gepa.ts";

@@ -1,7 +1,7 @@
 /**
  * The one way into the harnesses: task sessions on OpenCode or agy, and the host OpenCode that answers judge and
  * optimizer calls. Each harness module loads only when used, so the sandboxed session runner, which may read only its
- * own modules, enters through here too; the helpers re-exported here load with it.
+ * own modules, enters through here too; the module of `captureFiles`, re-exported here, loads with it.
  */
 import type { HarnessProfile, Model } from "../models.ts";
 import type { AgyEffects } from "./agy/session.ts";
@@ -11,7 +11,6 @@ import type { OpenCodeEffects, OpenRunAccess } from "./opencode/session.ts";
 
 export { captureFiles } from "./environment.ts";
 export type { HarnessAdapter, SessionJob, SessionRunner } from "./environment.ts";
-export { jsonReplyInstruction, unfence } from "./model-calls.ts";
 export type { ModelCaller, SingleModelAccess } from "./model-calls.ts";
 
 /** Opens the run's judge and optimizer model, with the sign-in of an OpenCode harness's session model when it has one. */

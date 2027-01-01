@@ -532,7 +532,7 @@ async function readmeConciseOverhaul(source: TaskSource): Promise<TaskInput> {
   };
 }
 
-export default async function suite(git: Git): Promise<BenchmarkInput> {
+export default async function benchmark(git: Git): Promise<BenchmarkInput> {
   const source: TaskSource = { git, agents: await show(git, startingContext, "AGENTS.md") };
   const tasks = {
     "readme-opencode-auth": await readmeOpencodeAuth(source),

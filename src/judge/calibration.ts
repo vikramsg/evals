@@ -1,5 +1,5 @@
 /**
- * Calibrates a judge model on known submissions: judges each case of a {@link CalibrationSuite}, compiled from a suite's
+ * Calibrates a judge model on known submissions: judges each case of a {@link CalibrationSuite}, compiled from a benchmark's
  * tasks or given whole through the API, and compares the judgment with the verdict the case expects.
  */
 import { pino } from "pino";

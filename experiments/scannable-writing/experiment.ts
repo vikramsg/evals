@@ -1,11 +1,11 @@
 /**
- * Scannable writing suite: 5 historical changes in vikramsg/evals (3 search tasks, 2 holdout),
+ * Scannable writing benchmark: 5 historical changes in vikramsg/evals (3 search tasks, 2 holdout),
  * all starting from the same AGENTS.md (0f0a889).
  */
 import { ghStandIn } from "../../src/index.ts";
-import type { Git, SuiteInput } from "../../src/index.ts";
+import type { BenchmarkInput, Git } from "../../src/index.ts";
 
-type TaskInput = SuiteInput["tasks"][string];
+type TaskInput = BenchmarkInput["tasks"][string];
 type FixtureInput = NonNullable<TaskInput["execution"]["fixture"]>;
 type TaskSource = { git: Git; agents: string };
 
@@ -1001,7 +1001,7 @@ async function prParallelPool(source: TaskSource): Promise<TaskInput> {
   };
 }
 
-export default async function suite(git: Git): Promise<SuiteInput> {
+export default async function benchmark(git: Git): Promise<BenchmarkInput> {
   const source: TaskSource = { git, agents: await show(git, startingContext, "AGENTS.md") };
   return {
     problem:

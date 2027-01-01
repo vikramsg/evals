@@ -117,7 +117,7 @@ export function sessionPolicy(
       join(directory, "..", "package.json"),
       runtime.entrypoint,
       ...["json", "models"].map((name) => join(directory, `${name}${extension}`)),
-      ...["index", "environment", "model-calls", "session"].map((name) => join(directory, "harness", `${name}${extension}`)),
+      ...["index", "environment", "session"].map((name) => join(directory, "harness", `${name}${extension}`)),
       ...["runner", "auth", "model", "schema", "transcript"].map((name) => join(directory, "harness", "opencode", `${name}${extension}`)),
     ],
     allowWrite: [environment.home, environment.state, environment.workspace],

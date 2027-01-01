@@ -7,8 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { AskedQuestion, Case, InvalidReply, Judgment, ModelReport, Outcome, OutcomeSpec, Rubric, Submission } from "../models.ts";
-import { safeParseJson } from "../json.ts";
-import { jsonReplyInstruction, unfence } from "../harness/index.ts";
+import { jsonReplyInstruction, safeParseJson, unfence } from "../json.ts";
 import type { ModelCaller } from "../harness/index.ts";
 import { notStarted } from "../orchestration.ts";
 import type { Budget } from "../orchestration.ts";
