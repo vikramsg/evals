@@ -1,6 +1,7 @@
 import type { IConfiguration } from "dependency-cruiser";
 
 const schemas = String.raw`^src/(models\.ts|.+/schema\.ts)$`;
+const entrypoints = String.raw`^src/(cli\.ts|api/)`;
 const harnessInternals = String.raw`^src/harness/(?!index\.ts$)`;
 
 /** How modules under `src/` may depend on each other. `pnpm lint` checks it. */
@@ -43,10 +44,17 @@ const config: IConfiguration = {
     },
     {
       name: "entrypoints-not-imported",
-      comment: "Only src/cli.ts depends on the CLI and API entrypoints; no other module reaches back into them.",
+      comment: "Only src/cli.ts and src/api/ depend on the CLI and API entrypoints; no domain module reaches back into them.",
       severity: "error",
-      from: { path: "^src/", pathNot: String.raw`^src/cli\.ts$` },
-      to: { path: String.raw`^src/(cli|api)\.ts$` },
+      from: { path: "^src/", pathNot: entrypoints },
+      to: { path: entrypoints },
+    },
+    {
+      name: "cli-through-api-index",
+      comment: "src/cli.ts reaches the API only through src/api/index.ts.",
+      severity: "error",
+      from: { path: String.raw`^src/cli\.ts$` },
+      to: { path: String.raw`^src/api/(?!index\.ts$)` },
     },
     {
       name: "no-circular",

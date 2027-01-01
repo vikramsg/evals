@@ -1,7 +1,6 @@
 import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-import type { SkillRequest } from "./models.ts";
+import type { SkillDocument, SkillInstallResult, SkillSummary } from "./models.ts";
 
 function outside(directory: string, path: string): boolean {
   const location = relative(directory, path);
@@ -19,7 +18,7 @@ async function canonicalDirectory(directory: string): Promise<string> {
   }
 }
 
-async function installSkill(source: string, directory: string, name: string, force: boolean): Promise<string> {
+async function copySkill(source: string, directory: string, name: string, force: boolean): Promise<string> {
   const parent = await canonicalDirectory(directory);
   const destination = join(parent, name);
   if (!outside(source, destination) || !outside(destination, source)) {
@@ -56,26 +55,32 @@ async function installSkill(source: string, directory: string, name: string, for
   }
 }
 
-/** Returns the CLI text for a bundled skill, with `show` preserving the file's own newline. */
-export async function skill(request: SkillRequest, root = fileURLToPath(new URL("../skills/", import.meta.url))): Promise<string> {
+/** The bundled skills in `root`, by name. */
+export async function listSkills(root: string): Promise<Array<SkillSummary>> {
   const entries = await readdir(root, { withFileTypes: true });
-  const names = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
-  if (request.kind === "list") {
-    return names.toSorted().map((name) => `${name}\n`).join("");
+  const names = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name).toSorted();
+  return Promise.all(names.map(async (name) => ({ name, path: await realpath(join(root, name)) })));
+}
+
+async function skillDirectory(root: string, name: string): Promise<string> {
+  const skill = (await listSkills(root)).find((entry) => entry.name === name);
+  if (skill === undefined) {
+    throw new Error(`unknown bundled skill: ${name}`);
   }
-  if (!names.includes(request.name)) {
-    throw new Error(`unknown bundled skill: ${request.name}`);
+  return skill.path;
+}
+
+/** The file `file` of the bundled skill `name` in `root`, as stored. Throws when it resolves outside the skill. */
+export async function readSkill(root: string, name: string, file: string): Promise<SkillDocument> {
+  const directory = await skillDirectory(root, name);
+  const resolved = await realpath(resolve(directory, file));
+  if (outside(directory, resolved)) {
+    throw new Error(`file is outside the bundled skill: ${file}`);
   }
-  const directory = await realpath(join(root, request.name));
-  if (request.kind === "path") {
-    return `${directory}\n`;
-  }
-  if (request.kind === "install") {
-    return `${await installSkill(directory, request.directory, request.name, request.force)}\n`;
-  }
-  const file = await realpath(resolve(directory, request.file));
-  if (outside(directory, file)) {
-    throw new Error(`file is outside the bundled skill: ${request.file}`);
-  }
-  return readFile(file, "utf8");
+  return { name, path: directory, file, content: await readFile(resolved, "utf8") };
+}
+
+/** Copies the bundled skill `name` in `root` and its references into the skills directory `directory`, replacing an existing copy only when `force` is set. */
+export async function installSkill(root: string, name: string, { directory, force }: { directory: string; force: boolean }): Promise<SkillInstallResult> {
+  return { name, destination: await copySkill(await skillDirectory(root, name), directory, name, force) };
 }

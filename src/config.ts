@@ -2,25 +2,8 @@ import { readFile } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import { safeParseJson } from "./json.ts";
-import { HarnessName, HarnessProfile, Model, Nonblank } from "./models.ts";
-
-/**
- * The evals settings: where the fixture repository and the runs are, the judge and optimizer `model`, and the harness
- * profiles task sessions can run on, by name, with the one used when `--harness` is not given.
- */
-export const Config = z
-  .strictObject({
-    repo: Nonblank.optional(),
-    runsDir: Nonblank.optional(),
-    model: Model.optional(),
-    harnesses: z.record(HarnessName, HarnessProfile).optional(),
-    defaultHarness: HarnessName.optional(),
-  })
-  .refine(
-    ({ harnesses, defaultHarness }) => defaultHarness === undefined || Object.hasOwn(harnesses ?? {}, defaultHarness),
-    { message: "defaultHarness must name one of harnesses", path: ["defaultHarness"] },
-  );
-export type Config = z.infer<typeof Config>;
+import { Config, Nonblank } from "./models.ts";
+import type { HarnessProfile, Model } from "./models.ts";
 
 const ConfigEnvironment = z.object({
   EVALS_CONFIG: Nonblank.optional(),

@@ -147,7 +147,7 @@ export const HarnessProfile = z.discriminatedUnion("kind", [OpenCodeHarness, Agy
 export type HarnessProfile = z.infer<typeof HarnessProfile>;
 
 /** A harness profile's key in the evals config, which `--harness` names. */
-export const HarnessName = z.string().regex(/^[a-z0-9-]+$/);
+const HarnessName = z.string().regex(/^[a-z0-9-]+$/);
 
 /** A judge-only reference outcome, such as the commit the maintainers accepted. Agents never see it. */
 export const Reference = z.object({ acceptedCommit: CommitId });
@@ -385,16 +385,19 @@ export type Case = z.infer<typeof Case>;
  * A trial's result. `captured` holds O even when the agent changed nothing useful; `error` means the harness or the
  * session failed, so there is nothing to score.
  */
-export const Outcome = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("captured"),
-    trialId: z.string(),
-    files: CapturedFiles,
-    session: SessionReport,
-  }),
-  /** `costUSD` is the session's cost when it ran to a report but its outcome cannot be judged. */
-  z.object({ kind: z.literal("error"), trialId: z.string(), error: z.string(), costUSD: z.number().optional() }),
-]);
+export const CapturedOutcome = z.object({
+  kind: z.literal("captured"),
+  trialId: z.string(),
+  files: CapturedFiles,
+  session: SessionReport,
+});
+export type CapturedOutcome = z.infer<typeof CapturedOutcome>;
+
+/** `costUSD` is the session's cost when it ran to a report but its outcome cannot be judged. */
+export const ErrorOutcome = z.object({ kind: z.literal("error"), trialId: z.string(), error: z.string(), costUSD: z.number().optional() });
+export type ErrorOutcome = z.infer<typeof ErrorOutcome>;
+
+export const Outcome = z.discriminatedUnion("kind", [CapturedOutcome, ErrorOutcome]);
 export type Outcome = z.infer<typeof Outcome>;
 
 /** What one model call made outside a session, such as a judge call, answered, and its usage. */
@@ -414,16 +417,18 @@ export type InvalidReply = z.infer<typeof InvalidReply>;
  * A judge's answer for one blinded outcome, keyed by its blind ID so the judge never sees the variant.
  * `invalidReplies`, oldest first, is present only when a judge call's reply was not a valid verdict.
  */
-export const Judgment = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("scored"),
-    blindId: z.string(),
-    checks: z.record(z.string(), z.object({ passed: z.boolean(), reason: z.string() })),
-    report: ModelReport,
-    invalidReplies: z.array(InvalidReply).optional(),
-  }),
-  z.object({ kind: z.literal("error"), blindId: z.string(), error: z.string(), invalidReplies: z.array(InvalidReply).optional() }),
-]);
+export const ScoredJudgment = z.object({
+  kind: z.literal("scored"),
+  blindId: z.string(),
+  checks: z.record(z.string(), z.object({ passed: z.boolean(), reason: z.string() })),
+  report: ModelReport,
+  invalidReplies: z.array(InvalidReply).optional(),
+});
+export type ScoredJudgment = z.infer<typeof ScoredJudgment>;
+
+const ErrorJudgment = z.object({ kind: z.literal("error"), blindId: z.string(), error: z.string(), invalidReplies: z.array(InvalidReply).optional() });
+
+export const Judgment = z.discriminatedUnion("kind", [ScoredJudgment, ErrorJudgment]);
 export type Judgment = z.infer<typeof Judgment>;
 
 /** A calibration case's key within its task. */
@@ -609,7 +614,10 @@ const comparisonShape = {
   tasks: z.record(TaskId, ComparedTask),
 };
 
-/** A candidate a comparison runs: the file it was read from and the context change it holds. */
+/**
+ * A candidate a comparison runs: where it came from, a path relative to the repository, `inline` or `run:<id>`, and the
+ * context change it holds.
+ */
 export const CandidateRecord = z.object({ source: z.string(), contextChange: ContextChange });
 export type CandidateRecord = z.infer<typeof CandidateRecord>;
 
@@ -652,7 +660,7 @@ const RunState = z.discriminatedUnion("status", [
 export const RunRecord = z.intersection(RunConfiguration, RunState);
 export type RunRecord = z.infer<typeof RunRecord>;
 
-/** A recorded run as `GET /api/run` lists it. */
+/** A recorded run as `GET /api/runs` lists it. */
 export const RunSummary = runShape.run.extend({ command: z.enum(["pilot", "compare", "search"]), status: z.enum(["started", "finished"]) });
 export type RunSummary = z.infer<typeof RunSummary>;
 
@@ -749,48 +757,104 @@ export type HoldoutResult = z.infer<typeof HoldoutResult>;
 
 export const Nonblank = z.string().refine((value) => value.trim() !== "", "must not be empty");
 
-/** Which tasks a command runs: every task, the named ones, or the benchmark's search or holdout tasks. */
+/**
+ * The evals settings: where the fixture repository and the runs are, the judge and optimizer `model`, and the harness
+ * profiles task sessions can run on, by name, with the one used when `--harness` is not given.
+ */
+export const Config = z
+  .strictObject({
+    repo: Nonblank.optional(),
+    runsDir: Nonblank.optional(),
+    model: Model.optional(),
+    harnesses: z.record(HarnessName, HarnessProfile).optional(),
+    defaultHarness: HarnessName.optional(),
+  })
+  .refine(
+    ({ harnesses, defaultHarness }) => defaultHarness === undefined || Object.hasOwn(harnesses ?? {}, defaultHarness),
+    { message: "defaultHarness must name one of harnesses", path: ["defaultHarness"] },
+  );
+export type Config = z.infer<typeof Config>;
+
+/** Which tasks a run runs: every task, the named ones, or the benchmark's search or holdout tasks. */
 const AllTasks = z.object({ kind: z.literal("all") });
 const OnlyTasks = z.object({ kind: z.literal("only"), ids: z.array(TaskId).min(1).readonly() });
 export const TaskSelection = z.discriminatedUnion("kind", [AllTasks, OnlyTasks, z.object({ kind: z.literal("split"), split: z.enum(["search", "holdout"]) })]);
 export type TaskSelection = z.infer<typeof TaskSelection>;
 
-/** A candidate's name and the context change file it is read from. */
-const CandidateSource = z.object({ name: CandidateName, path: Nonblank });
+/** The tasks a search can run: every task or the named ones. A search never runs the holdout. */
+const SearchTaskSelection = z.discriminatedUnion("kind", [AllTasks, OnlyTasks]);
 
-/** A `--candidate <name>=<path>`, split at its first `=` into a {@link CandidateSource}. */
+/**
+ * A candidate a comparison runs, by its name: read from a `.json`, `.patch` or `.diff` file, given inline, or the
+ * candidate a finished search run selected.
+ */
+const FileCandidate = z.strictObject({ name: CandidateName, kind: z.literal("file"), path: Nonblank });
+
+export const CandidateInput = z.discriminatedUnion("kind", [
+  FileCandidate,
+  z.strictObject({ name: CandidateName, kind: z.literal("inline"), contextChange: ContextChange }),
+  z.strictObject({ name: CandidateName, kind: z.literal("run"), runId: RunId }),
+]);
+export type CandidateInput = z.infer<typeof CandidateInput>;
+
+/** A comparison's candidates: at least one, each name used once. */
+const CandidateInputs = z
+  .array(CandidateInput)
+  .min(1)
+  .refine((candidates) => new Set(candidates.map(({ name }) => name)).size === candidates.length, "candidate names must be unique");
+
+/** A `--candidate <name>=<path>`, split at its first `=` into a file {@link CandidateInput}. */
 export const CandidateSpec = z
   .string()
   .regex(/^[^=]+=.+$/, "expected <name>=<path>")
-  .transform((spec) => ({ name: spec.slice(0, spec.indexOf("=")), path: spec.slice(spec.indexOf("=") + 1) }))
-  .pipe(CandidateSource);
+  .transform((spec) => ({ name: spec.slice(0, spec.indexOf("=")), kind: "file" as const, path: spec.slice(spec.indexOf("=") + 1) }))
+  .pipe(FileCandidate);
 
-/** What every command that runs task sessions takes, with the `--repo` and `--out` paths as given. */
-const commandShape = {
-  benchmark: Nonblank,
-  budgetUSD: z.number().positive(),
-  harness: HarnessName.optional(),
-  concurrency: z.int().positive().optional(),
-  judge: Model.optional(),
-  repo: Nonblank.optional(),
-  out: Nonblank.optional(),
-};
-const comparisonCommandShape = { ...commandShape, tasks: TaskSelection, trials: z.int().positive().optional(), resume: RunId.optional() };
+/** What every run takes once its paths are absolute and its harness and judge are resolved. */
+const requestShape = { benchmark: Nonblank, budgetUSD: z.number().positive(), concurrency: z.int().positive().optional() };
+const comparisonRequestShape = { ...requestShape, tasks: TaskSelection, trials: z.int().positive().optional(), resume: RunId.optional() };
 
-/** A parsed `evals pilot`, `evals compare` or `evals search`. */
-export const ExperimentCommand = z.discriminatedUnion("command", [
-  z.object({ command: z.literal("pilot"), ...comparisonCommandShape }),
-  z.object({
-    command: z.literal("compare"),
-    ...comparisonCommandShape,
-    candidates: z
-      .array(CandidateSource)
-      .min(1)
-      .refine((candidates) => new Set(candidates.map(({ name }) => name)).size === candidates.length, "candidate names must be unique"),
-  }),
-  z.object({ command: z.literal("search"), ...commandShape, tasks: z.discriminatedUnion("kind", [AllTasks, OnlyTasks]) }),
+/** A pilot, comparison or search to run, with its benchmark path and any candidate file paths absolute. */
+export const RunRequest = z.discriminatedUnion("command", [
+  z.object({ command: z.literal("pilot"), ...comparisonRequestShape }),
+  z.object({ command: z.literal("compare"), ...comparisonRequestShape, candidates: CandidateInputs }),
+  z.object({ command: z.literal("search"), ...requestShape, tasks: SearchTaskSelection }),
 ]);
-export type ExperimentCommand = z.infer<typeof ExperimentCommand>;
+export type RunRequest = z.infer<typeof RunRequest>;
+
+/**
+ * Where a trial of a recorded run stands: not yet captured, ended without an outcome, captured without a scored
+ * judgment, or captured and scored. A captured outcome whose judgment failed is `captured`, so it is judged again.
+ */
+export const TrialState = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("pending"), trialId: z.string(), variant: Variant }),
+  z.object({ kind: z.literal("errored"), trialId: z.string(), variant: Variant, outcome: ErrorOutcome }),
+  z.object({ kind: z.literal("captured"), trialId: z.string(), variant: Variant, outcome: CapturedOutcome }),
+  z.object({ kind: z.literal("scored"), trialId: z.string(), variant: Variant, outcome: CapturedOutcome, blindId: z.string(), judgment: ScoredJudgment }),
+]);
+export type TrialState = z.infer<typeof TrialState>;
+
+/** The paths of the candidate files a search wrote. */
+const CandidateFiles = z.object({ json: z.string(), patch: z.string() });
+
+/**
+ * What a recorded run produced so far. A pilot or comparison: the result of each task that has one, and the holdout's
+ * pooled decision if it was reached. A search: its optimization result once it was written, and its candidate files
+ * when it selected a change.
+ */
+export const RunResult = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("comparison"), tasks: z.record(z.string(), ExperimentResult), holdout: HoldoutResult.nullable() }),
+  z.object({ kind: z.literal("search"), optimization: OptimizationResult.nullable(), candidate: CandidateFiles.nullable() }),
+]);
+export type RunResult = z.infer<typeof RunResult>;
+
+/** A run as it ended: its record and its result. */
+export const RunOutput = z.object({ run: RunRecord, result: RunResult });
+export type RunOutput = z.infer<typeof RunOutput>;
+
+/** The candidate a search selected: its files, its context change and its unified diff. */
+export const SearchCandidate = CandidateFiles.extend({ contextChange: ContextChange, diff: z.string() });
+export type SearchCandidate = z.infer<typeof SearchCandidate>;
 
 /** Which calibration cases are judged: every case, or those of the tasks in `only` and of those the named `cases`. */
 export const CalibrationSelection = z.object({
@@ -801,9 +865,61 @@ export const CalibrationSelection = z.object({
 });
 export type CalibrationSelection = z.infer<typeof CalibrationSelection>;
 
-/** A parsed `evals calibrate`: the benchmark whose tasks' calibration cases are judged, and with which judge. */
-export const CalibrateCommand = CalibrationSelection.extend({ benchmark: Nonblank, judge: Model.optional(), repo: Nonblank.optional() });
-export type CalibrateCommand = z.infer<typeof CalibrateCommand>;
+/** A bundled agent skill and its directory. */
+export const SkillSummary = z.object({ name: z.string(), path: z.string() });
+export type SkillSummary = z.infer<typeof SkillSummary>;
+
+/** One file of a bundled skill, as stored. */
+export const SkillDocument = SkillSummary.extend({ file: z.string(), content: z.string() });
+export type SkillDocument = z.infer<typeof SkillDocument>;
+
+/** Where a bundled skill was installed. */
+export const SkillInstallResult = z.object({ name: z.string(), destination: z.string() });
+export type SkillInstallResult = z.infer<typeof SkillInstallResult>;
+
+/** What every request that runs task sessions takes; relative paths are relative to the caller's directory. */
+const sessionBody = {
+  benchmark: Nonblank,
+  budgetUSD: z.number().positive(),
+  harness: HarnessName.optional(),
+  concurrency: z.int().positive().optional(),
+  judge: Model.optional(),
+  repo: Nonblank.optional(),
+};
+
+/** The body of `POST /api/runs/pilot`: the baseline alone, three trials per task unless `trials` says otherwise. */
+export const PilotBody = z.strictObject({ ...sessionBody, tasks: TaskSelection.default({ kind: "all" }), trials: z.int().positive().optional() });
+
+/** The body of `POST /api/runs/compare`: the baseline and each candidate in blind, shuffled trials. */
+export const CompareBody = PilotBody.extend({ candidates: CandidateInputs });
+
+/** The body of `POST /api/runs/search`. */
+export const SearchBody = z.strictObject({ ...sessionBody, tasks: SearchTaskSelection.default({ kind: "all" }) });
+
+/** The body of `POST /api/runs/:id/resume`: the pilot or comparison as it was first started, so a change to it since is refused. */
+export const ResumeBody = z.discriminatedUnion("command", [PilotBody.extend({ command: z.literal("pilot") }), CompareBody.extend({ command: z.literal("compare") })]);
+
+/**
+ * The body of `POST /api/calibrate`: a benchmark's calibration cases, judged by `judge` or the config's model, or a suite
+ * given inline with its own model, and which of the cases to judge.
+ */
+export const CalibrateBody = z.discriminatedUnion("kind", [
+  CalibrationSelection.extend({ kind: z.literal("benchmark"), benchmark: Nonblank, repo: Nonblank.optional(), judge: Model.optional() }).strict(),
+  CalibrationSelection.extend({ kind: z.literal("inline"), suite: CalibrationSuite }).strict(),
+]);
+export type CalibrateBody = z.infer<typeof CalibrateBody>;
+
+/** The body of `POST /api/judge`: one case, judged by `model`. */
+export const JudgeBody = z.strictObject({
+  model: Model,
+  case: Case,
+  blindId: z.string().min(1).optional(),
+  // Node's timers cannot wait beyond a signed 32-bit count of milliseconds.
+  timeoutMinutes: z.number().positive().max(2_147_483_647 / 60_000).default(15),
+});
+
+/** The body of `POST /api/skills/:name/install`: the skills directory, relative to the caller's, and whether to replace an existing installation. */
+export const SkillInstallBody = z.strictObject({ directory: Nonblank, force: z.boolean().default(false) });
 
 export const ApiMethod = z.enum(["GET", "POST"]);
 export type ApiMethod = z.infer<typeof ApiMethod>;
@@ -815,6 +931,7 @@ export const DataSource = z.discriminatedUnion("kind", [
 ]);
 export type DataSource = z.infer<typeof DataSource>;
 
+/** One API request: its method, its path with any query string, the runs directory override and the JSON body's source. */
 export const ApiRequest = z.object({
   method: ApiMethod,
   path: Nonblank,
@@ -822,11 +939,3 @@ export const ApiRequest = z.object({
   data: DataSource.optional(),
 });
 export type ApiRequest = z.infer<typeof ApiRequest>;
-
-export const SkillRequest = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("list") }),
-  z.object({ kind: z.literal("show"), name: Nonblank, file: Nonblank }),
-  z.object({ kind: z.literal("path"), name: Nonblank }),
-  z.object({ kind: z.literal("install"), name: Nonblank, directory: Nonblank, force: z.boolean() }),
-]);
-export type SkillRequest = z.infer<typeof SkillRequest>;

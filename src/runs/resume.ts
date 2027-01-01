@@ -2,54 +2,17 @@
  * What earlier invocations of a run left for `--resume`: the run's record, which must describe the same run as the
  * resumed command, and each task's state, complete or with the trials it already captured and judged.
  */
-import { readFile, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { readTaskResult, readTrialStates } from "./artifacts.ts";
 import type { PreservedTrial } from "./experiment.ts";
-import { parseJson, safeParseJson } from "../json.ts";
-import { ExperimentResult, Judgment, Outcome, RunRecord } from "../models.ts";
-import type { HarnessProfile, RunConfiguration } from "../models.ts";
+import { parseJson } from "../json.ts";
+import type { ExperimentResult, HarnessProfile, RunConfiguration, RunRecord, Trial, TrialState } from "../models.ts";
 
 /** A run configuration `--resume` can continue: a pilot's or a comparison's. */
 export type ComparisonConfiguration = Extract<RunConfiguration, { command: "pilot" | "compare" }>;
-
-const RecordedJudgment = z.object({ blindId: z.string(), judgment: Judgment });
-
-function isMissing(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
-
-/** The artifact `file` parsed with `schema`; undefined when it does not exist. Throws, naming it, when it does not parse. */
-async function readArtifact<T>(file: string, schema: z.ZodType<T>): Promise<T | undefined> {
-  let text: string;
-  try {
-    text = await readFile(file, "utf8");
-  } catch (error) {
-    if (isMissing(error)) {
-      return undefined;
-    }
-    throw error;
-  }
-  const parsed = safeParseJson(text, schema);
-  switch (parsed.kind) {
-    case "ok":
-      return parsed.data;
-    case "json":
-      throw new Error(`cannot resume from ${file}: ${parsed.error.message}`, { cause: parsed.error });
-    case "schema":
-      throw new Error(`cannot resume from ${file}:\n${z.prettifyError(parsed.error)}`);
-  }
-}
-
-/** The record of the run in `out`. Throws when it has none. */
-export async function readRunRecord(out: string): Promise<RunRecord> {
-  const record = await readArtifact(join(out, "run.json"), RunRecord);
-  if (record === undefined) {
-    throw new Error(`no recorded run in ${out}`);
-  }
-  return record;
-}
 
 const Json = z.json();
 
@@ -119,25 +82,34 @@ function isComplete(result: ExperimentResult): boolean {
     && Object.values(result.candidates).every((candidate) => candidate.scored === candidate.trials && candidate.decision !== "incomplete");
 }
 
+/** The trial `state` keeps: a captured outcome, with its scored judgment if it has one. */
+function preservedTrial(state: TrialState): PreservedTrial | undefined {
+  switch (state.kind) {
+    case "pending":
+    case "errored":
+      return undefined;
+    case "captured":
+      return { outcome: state.outcome };
+    case "scored":
+      return { outcome: state.outcome, judged: { blindId: state.blindId, judgment: state.judgment } };
+  }
+}
+
 /**
- * The state of the task whose trials are `trialIds` in its directory `dir`. A complete result is kept. Otherwise its
- * result, frozen judgments and assignment are removed, and each captured outcome is kept with its scored judgment, if
- * it has one; a trial without an outcome or with an `error` one runs again.
+ * The state of the task whose trials are `trials` in its directory `dir` under the canonical run directory `root`. A
+ * complete result is kept. Otherwise its result, frozen judgments and assignment are removed, and each captured outcome
+ * is kept with its scored judgment, if it has one; a trial without an outcome or with an `error` one runs again.
  */
-export async function resumeTask(dir: string, trialIds: ReadonlyArray<string>): Promise<TaskState> {
-  const result = await readArtifact(join(dir, "result.json"), ExperimentResult);
+export async function resumeTask(root: string, dir: string, trials: ReadonlyArray<Trial>): Promise<TaskState> {
+  const result = await readTaskResult(root, dir);
   if (result !== undefined && isComplete(result)) {
     return { kind: "complete", result };
   }
-  await Promise.all(["result.json", "judgments.json", "assignment.json"].map((name) => rm(join(dir, name), { force: true })));
-  const preserved = new Map<string, PreservedTrial>();
-  for (const trialId of trialIds) {
-    const outcome = await readArtifact(join(dir, `outcome-${trialId}.json`), Outcome);
-    if (outcome?.kind !== "captured") {
-      continue;
-    }
-    const recorded = await readArtifact(join(dir, `judgment-${trialId}.json`), RecordedJudgment);
-    preserved.set(trialId, { outcome, ...(recorded?.judgment.kind === "scored" && { judged: recorded }) });
-  }
+  await Promise.all(["result.json", "judgments.json", "assignment.json"].map((name) => rm(join(root, dir, name), { force: true })));
+  const states = await readTrialStates(root, dir, trials);
+  const preserved = new Map(states.flatMap((state) => {
+    const kept = preservedTrial(state);
+    return kept ? [[state.trialId, kept] as const] : [];
+  }));
   return { kind: "partial", preserved };
 }

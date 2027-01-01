@@ -1,11 +1,12 @@
 /**
- * Runs `evals pilot`, `evals compare` and `evals search`: plans the run from the benchmark, the harness profile, the judge
- * and the command, records it in `run.json` as it starts, runs it, and records how it ended.
+ * Runs a pilot, comparison or search: plans the run from the benchmark, the harness profile, the judge and the request,
+ * records it in `run.json` as it starts, runs it, and records how it ended. A run moves from planned, with nothing opened,
+ * to active, with its harness and directory open, to finished, with its final record written.
  */
 import { randomInt } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { pino } from "pino";
 import type { DestinationStream, Logger } from "pino";
 import { loadCandidate } from "../benchmark/candidates.ts";
@@ -16,22 +17,22 @@ import type { ResolvedTask, SearchTask } from "../benchmark/index.ts";
 import { harnessAdapter } from "../harness/index.ts";
 import type { HarnessAdapter, RunAccess, SessionEffects } from "../harness/index.ts";
 import { RunId } from "../models.ts";
-import type { Benchmark, CandidateRecord, ExperimentCommand, HarnessProfile, Invocation, Model, Rubric, RunConfiguration, RunRecord } from "../models.ts";
+import type { Benchmark, CandidateInput, CandidateRecord, HarnessProfile, Invocation, Model, Rubric, RunConfiguration, RunOutput, RunRecord, RunRequest } from "../models.ts";
 import { optimizeContext } from "../optimize/index.ts";
 import { trackBudget, workPool } from "../orchestration.ts";
 import type { Budget } from "../orchestration.ts";
-import { writeRun } from "./artifacts.ts";
+import { getRun, readRunResult, readSearchCandidate, writeRun } from "./artifacts.ts";
 import { checkCandidatePaths, planTasks, runComparison } from "./compare.ts";
-import type { ComparisonPlan, RunOutput } from "./compare.ts";
-import { checkResumable, readRunRecord } from "./resume.ts";
+import type { ComparisonPlan, RunFiles } from "./compare.ts";
+import { checkResumable } from "./resume.ts";
 import type { ComparisonConfiguration } from "./resume.ts";
 import { runSearch } from "./search.ts";
 import type { SearchPlan } from "./search.ts";
 import type { RunContext } from "./trials.ts";
 
 export type RunOptions = {
-  /** The parsed command, with its benchmark and candidate paths absolute. */
-  command: ExperimentCommand;
+  /** What to run, with its benchmark and candidate paths absolute. */
+  request: RunRequest;
   /** The fixture repository's root. */
   repository: string;
   git: Git;
@@ -41,6 +42,8 @@ export type RunOptions = {
   harness: { name: string; profile: HarnessProfile };
   /** The judge and optimizer model. */
   judge: Model;
+  /** The module a sandboxed session runs, as `internal session-runner`. */
+  entrypoint: string;
 };
 
 export type RunEffects = SessionEffects & {
@@ -54,15 +57,11 @@ export type RunEffects = SessionEffects & {
 };
 
 /**
- * This process's run effects, with `session` as its sessions' host effects, `print` printing result lines and
- * `onInterrupt` listening for the user's interrupt.
+ * This process's run effects, with `session` as its sessions' host effects and `print` printing result lines. How the
+ * run listens for interrupts is the caller's.
  */
-export function processRunEffects(session: SessionEffects, print: (line: string) => void, onInterrupt: RunEffects["onInterrupt"]): RunEffects {
-  return {
-    ...session, optimize: optimizeContext, now: () => new Date(), progress: pino.destination(2), print,
-    random: () => randomInt(2 ** 32) / 2 ** 32,
-    onInterrupt,
-  };
+export function processRunEffects(session: SessionEffects, print: (line: string) => void): Omit<RunEffects, "onInterrupt"> {
+  return { ...session, optimize: optimizeContext, now: () => new Date(), progress: pino.destination(2), print, random: () => randomInt(2 ** 32) / 2 ** 32 };
 }
 
 type SearchConfiguration = Extract<RunConfiguration, { command: "search" }>;
@@ -112,7 +111,7 @@ function baseConfiguration(benchmark: Benchmark, benchmarkPath: string, options:
   };
 }
 
-function searchWork(benchmark: Benchmark, base: RunBase, selection: Extract<ExperimentCommand, { command: "search" }>["tasks"]): Work {
+function searchWork(benchmark: Benchmark, base: RunBase, selection: Extract<RunRequest, { command: "search" }>["tasks"]): Work {
   const { ids, optimization } = searchTaskIds(benchmark, selection);
   const tasks = ids.map((id) => searchTask(benchmark, id));
   return {
@@ -122,17 +121,29 @@ function searchWork(benchmark: Benchmark, base: RunBase, selection: Extract<Expe
   };
 }
 
-/** Each `--candidate` read into its context change, recorded with its path relative to the repository. */
-async function loadCandidates(command: Extract<ExperimentCommand, { command: "compare" }>, repository: string): Promise<Record<string, CandidateRecord>> {
-  const loaded = await Promise.all(command.candidates.map(async ({ name, path }) => [name, { source: relative(repository, path), contextChange: await loadCandidate(name, path) }] as const));
+/** Where `candidate` comes from and the context change it holds: read from its file, given inline, or selected by a search run. */
+async function candidateRecord(candidate: CandidateInput, { repository, runsDir }: Pick<RunOptions, "repository" | "runsDir">): Promise<CandidateRecord> {
+  switch (candidate.kind) {
+    case "file":
+      return { source: relative(repository, candidate.path), contextChange: await loadCandidate(candidate.name, candidate.path) };
+    case "inline":
+      return { source: "inline", contextChange: candidate.contextChange };
+    case "run":
+      return { source: `run:${candidate.runId}`, contextChange: (await readSearchCandidate(runsDir, candidate.runId)).contextChange };
+  }
+}
+
+/** Each candidate of `request` with the context change it holds, by name. */
+async function loadCandidates(request: Extract<RunRequest, { command: "compare" }>, options: Pick<RunOptions, "repository" | "runsDir">): Promise<Record<string, CandidateRecord>> {
+  const loaded = await Promise.all(request.candidates.map(async (candidate) => [candidate.name, await candidateRecord(candidate, options)] as const));
   return Object.fromEntries(loaded);
 }
 
-async function comparisonWork(benchmark: Benchmark, base: RunBase, command: Extract<ExperimentCommand, { command: "pilot" | "compare" }>, { repository, plan }: { repository: string; plan: FixturePlanner }): Promise<Work> {
+async function comparisonWork(benchmark: Benchmark, base: RunBase, command: Extract<RunRequest, { command: "pilot" | "compare" }>, { options, plan }: { options: RunOptions; plan: FixturePlanner }): Promise<Work> {
   const ids = selectTaskIds(benchmark, command.tasks);
   // A pilot is a quick look at the baseline; a comparison runs the benchmark's trials per variant.
   const tasks = ids.map((id) => resolveTask(benchmark, id, (task) => command.trials ?? (command.command === "pilot" ? 3 : (task.trialsPerVariant ?? 5))));
-  const candidates = command.command === "compare" ? await loadCandidates(command, repository) : {};
+  const candidates = command.command === "compare" ? await loadCandidates(command, options) : {};
   const changes = new Map(Object.entries(candidates).map(([name, { contextChange }]) => [name, contextChange]));
   checkCandidatePaths(tasks, changes);
   const holdout = benchmark.holdout?.every((id) => ids.includes(id)) ? benchmark.holdout : undefined;
@@ -153,10 +164,10 @@ async function comparisonWork(benchmark: Benchmark, base: RunBase, command: Extr
  * resolves the tasks, and plans a comparison's fixtures with `plan`.
  */
 async function planWork(options: RunOptions, plan: FixturePlanner, effects: RunEffects): Promise<Work> {
-  const { benchmark, file } = await loadBenchmark(options.command.benchmark, options.git);
+  const { benchmark, file } = await loadBenchmark(options.request.benchmark, options.git);
   const base = baseConfiguration(benchmark, relative(options.repository, file), options, effects);
-  const { command } = options;
-  return command.command === "search" ? searchWork(benchmark, base, command.tasks) : comparisonWork(benchmark, base, command, { repository: options.repository, plan });
+  const { request } = options;
+  return request.command === "search" ? searchWork(benchmark, base, request.tasks) : comparisonWork(benchmark, base, request, { options, plan });
 }
 
 /** Throws before any session when the harness cannot continue a seeded conversation that a selected task has. */
@@ -192,11 +203,11 @@ type RunPlace = { kind: "new" } | { kind: "resume"; id: RunId; prior: RunRecord 
 
 /** The place `work` is recorded in, with a resumed run's record checked against `work` before any harness opens. */
 async function runPlace(options: RunOptions, work: Work): Promise<RunPlace> {
-  const id = options.command.command === "search" ? undefined : options.command.resume;
+  const id = options.request.command === "search" ? undefined : options.request.resume;
   if (id === undefined || work.kind !== "comparison") {
     return { kind: "new" };
   }
-  const prior = await readRunRecord(join(await realpath(options.runsDir), id));
+  const prior = await getRun(options.runsDir, id);
   checkResumable(id, prior, work.configuration);
   return { kind: "resume", id, prior };
 }
@@ -256,7 +267,7 @@ async function runContext(options: RunOptions & { plan: FixturePlanner }, opened
   };
 }
 
-async function execute(context: RunContext, work: Work, files: RunOutput, optimize: RunEffects["optimize"]) {
+async function execute(context: RunContext, work: Work, files: RunFiles, optimize: RunEffects["optimize"]) {
   if (work.kind === "search") {
     return runSearch(context, work.plan, files, optimize);
   }
@@ -264,35 +275,80 @@ async function execute(context: RunContext, work: Work, files: RunOutput, optimi
   return undefined;
 }
 
-/** Runs the command's work and publishes the run record once it has started and again after session resources are released. */
-export async function run(options: RunOptions, access: RunAccess, entrypoint: string, effects: RunEffects): Promise<void> {
+/** A run checked and planned before anything opens: its work, the harness adapter it runs on and where it is recorded. */
+type PlannedRun = { kind: "planned"; options: RunOptions; plan: FixturePlanner; work: Work; adapter: HarnessAdapter; place: RunPlace };
+
+/** A run whose harness, directory and session runner are open, with the invocation it recorded as started. */
+type ActiveRun = {
+  kind: "active";
+  planned: PlannedRun;
+  resources: AsyncDisposableStack;
+  models: Awaited<ReturnType<HarnessAdapter["open"]>>;
+  runner: RunContext["runner"];
+  root: string;
+  out: string;
+  log: Logger;
+  configuration: RunConfiguration;
+  start: Invocation;
+  invocations: ReadonlyArray<Invocation>;
+  budget: Budget;
+  stop: AbortController;
+};
+
+/** A run whose final record is written, in the runs directory `runs`. */
+type FinishedRun = { kind: "finished"; runs: string; record: RunRecord };
+
+/**
+ * Plans the request's work and refuses it before any harness opens or the run directory exists: a seeded task the
+ * harness cannot continue, or a resumed run it does not match.
+ */
+async function planRun(options: RunOptions, access: RunAccess, effects: RunEffects): Promise<PlannedRun> {
   const plan = fixturePlanner(options.git);
   const work = await planWork(options, plan, effects);
   const adapter = await harnessAdapter(options.harness.profile, access, effects);
   refuseSeeds(adapter, options.harness.profile.kind, work.plan.tasks);
-  const place = await runPlace(options, work);
+  return { kind: "planned", options, plan, work, adapter, place: await runPlace(options, work) };
+}
 
-  await using resources = new AsyncDisposableStack();
+/** Opens the run's harness, directory and session runner on `resources`, and records the run as started. */
+async function startRun(planned: PlannedRun, resources: AsyncDisposableStack, effects: RunEffects): Promise<ActiveRun> {
+  const { options, work, adapter, place } = planned;
   // First in, so OpenCode stops only after every session and call that uses it.
   const models = await adapter.open(options.judge, resources);
   const { runs, out, log, configuration } = await openRunDirectory(options, work, place, { ...effects, resources });
   const root = await sessionsRoot(resources);
-  const runner = await models.openSessionRunner({ maxStepsPerSession: configuration.execution.maxStepsPerSession, entrypoint, repository: options.repository, runs, sessionsRoot: root, resources });
+  const runner = await models.openSessionRunner({ maxStepsPerSession: configuration.execution.maxStepsPerSession, entrypoint: options.entrypoint, repository: options.repository, runs, sessionsRoot: root, resources });
   const stop = new AbortController();
   resources.defer(effects.onInterrupt(() => stop.abort()));
-  const start: Invocation = { status: "started", started: effects.now().toISOString(), budgetUSD: options.command.budgetUSD, concurrency: options.command.concurrency ?? adapter.defaultConcurrency };
+  const start: Invocation = { status: "started", started: effects.now().toISOString(), budgetUSD: options.request.budgetUSD, concurrency: options.request.concurrency ?? adapter.defaultConcurrency };
   const invocations = place.kind === "resume" ? place.prior.invocations : [];
-  const budget = trackBudget(start.budgetUSD, stop.signal);
   await writeRun(out, { ...configuration, status: "started", invocations: [...invocations, start] });
+  return { kind: "active", planned, resources, models, runner, root, out, log, configuration, start, invocations, budget: trackBudget(start.budgetUSD, stop.signal), stop };
+}
+
+/** Runs the work, releases the session resources, and records how the run ended even when the work throws. */
+async function finishRun(active: ActiveRun, effects: RunEffects): Promise<FinishedRun> {
+  const { planned: { options, plan, work }, models, runner, root, out, log, budget, stop } = active;
   let search: Awaited<ReturnType<typeof execute>> = undefined;
+  let record: RunRecord;
   try {
-    const context = await runContext({ ...options, plan }, { runner, model: models.model, log, root }, work, { budget, concurrency: start.concurrency, signal: stop.signal, random: effects.random });
+    const context = await runContext({ ...options, plan }, { runner, model: models.model, log, root }, work, { budget, concurrency: active.start.concurrency, signal: stop.signal, random: effects.random });
     search = await execute(context, work, { out, log, print: effects.print }, effects.optimize);
   } finally {
     try {
-      await resources.disposeAsync();
+      await active.resources.disposeAsync();
     } finally {
-      await writeRun(out, finishedRecord(configuration, invocations, { start, finished: effects.now().toISOString(), budget, stopped: stop.signal.aborted, ...(search && { search }) }));
+      record = finishedRecord(active.configuration, active.invocations, { start: active.start, finished: effects.now().toISOString(), budget, stopped: stop.signal.aborted, ...(search && { search }) });
+      await writeRun(out, record);
     }
   }
+  return { kind: "finished", runs: dirname(out), record };
+}
+
+/** Plans, starts and finishes the request's run, and returns its final record with the result its artifacts hold. */
+export async function run(options: RunOptions, access: RunAccess, effects: RunEffects): Promise<RunOutput> {
+  const planned = await planRun(options, access, effects);
+  await using resources = new AsyncDisposableStack();
+  const finished = await finishRun(await startRun(planned, resources, effects), effects);
+  return { run: finished.record, result: await readRunResult(finished.runs, finished.record.run.id) };
 }

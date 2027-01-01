@@ -1,12 +1,12 @@
-import { access, mkdtemp, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { z } from "zod";
 import { loadCandidate } from "../../src/benchmark/candidates.ts";
 import { applyEdits } from "../../src/benchmark/fixture.ts";
-import { ExperimentCommand, ExperimentResult, Judgment, RunRecord } from "../../src/models.ts";
-import type { ContextChange, ContextScore, HarnessProfile, Model, OptimizationResult, BenchmarkInput } from "../../src/models.ts";
+import { ExperimentResult, Judgment, RunId, RunRecord, RunRequest } from "../../src/models.ts";
+import type { CandidateInput, ContextChange, ContextScore, HarnessProfile, Model, OptimizationResult, BenchmarkInput } from "../../src/models.ts";
 import { SessionRequest } from "../../src/harness/opencode/schema.ts";
 import type { AgyEffects } from "../../src/harness/agy/session.ts";
 import { openModelCaller, openRunAccess } from "../../src/harness/opencode/host.ts";
@@ -74,13 +74,14 @@ async function git([command]: ReadonlyArray<string>): Promise<Buffer> {
 
 /** What a test changes in the command it runs: a pilot of every task within $1 unless it says otherwise. */
 type CommandOverrides = {
-  command?: ExperimentCommand["command"];
+  command?: RunRequest["command"];
   tasks?: { kind: "only"; ids: Array<string> } | { kind: "split"; split: "search" | "holdout" };
   trials?: number;
   concurrency?: number;
   budgetUSD?: number;
   resume?: string;
-  candidates?: Array<{ name: string; path: string }>;
+  /** Candidate files by name and path, or any other candidate input. */
+  candidates?: Array<{ name: string; path: string } | CandidateInput>;
 };
 
 /** The trials per variant `run.json` records for each task. */
@@ -142,13 +143,16 @@ async function fakeRun(label: string, authored: BenchmarkInput, { optimize = noC
   return {
     out: out(), seen, manual,
     /** Runs `command`, a pilot of every task within $1 unless it says otherwise, on `harness`. */
-    start: (command: CommandOverrides = {}, harness: HarnessProfile = opencode) => run({
-      command: ExperimentCommand.parse({ command: "pilot", benchmark: file, budgetUSD: 1, tasks: { kind: "all" }, ...command }),
-      repository: root, runsDir, git, judge: model, harness: { name: harness.kind, profile: harness },
+    start: ({ candidates, ...command }: CommandOverrides = {}, harness: HarnessProfile = opencode) => run({
+      request: RunRequest.parse({
+        command: "pilot", benchmark: file, budgetUSD: 1, tasks: { kind: "all" }, ...command,
+        ...(candidates && { candidates: candidates.map((candidate) => ("kind" in candidate ? candidate : { kind: "file", ...candidate })) }),
+      }),
+      repository: root, runsDir, git, judge: model, harness: { name: harness.kind, profile: harness }, entrypoint: "/evals/cli.js",
     }, {
       openRunAccess: (judgeModel, sessionModel) => (seen.opened.push("run access"), openRunAccess(judgeModel, sessionModel, opencodeEffects(judgeModel))),
       openModelCaller: (judgeModel) => (seen.opened.push("model caller"), openModelCaller(judgeModel, opencodeEffects(judgeModel))),
-    }, "/evals/cli.js", effects),
+    }, effects),
     record: async (runId = id) => RunRecord.parse(JSON.parse(await readFile(join(out(runId), "run.json"), "utf8"))),
     result: async (taskId: string, runId = id) => ExperimentResult.parse(JSON.parse(await readFile(join(out(runId), taskId, "result.json"), "utf8"))),
   };
@@ -167,11 +171,12 @@ const compareManual = (work: { manual: string }, extra: CommandOverrides = {}): 
 
 test("a compare runs the baseline and each candidate blind, each candidate's trials on its changed context", async () => {
   const work = await fakeRun("compare", benchmark({ study: { ...task, trialsPerVariant: 2 } }));
-  await work.start(compareManual(work));
+  const output = await work.start(compareManual(work));
   expect([...work.seen.agents].sort()).toEqual(["base", "base", "new", "new"]);
   expect(await work.result("study")).toMatchObject({ baseline: { trials: 2, scored: 2 }, candidates: { manual: { trials: 2, scored: 2, decision: "not-accepted" } } });
   const record = await work.record();
   expect(record.command === "compare" && record.candidates).toEqual({ manual: { source: "manual.json", contextChange: change } });
+  expect(output).toEqual({ run: record, result: { kind: "comparison", tasks: { study: await work.result("study") }, holdout: null } });
   const judgments = z.array(Judgment).parse(JSON.parse(await readFile(join(work.out, "study", "judgments.json"), "utf8")));
   expect(JSON.stringify(judgments)).not.toMatch(/study-|manual|baseline/);
 });
@@ -433,7 +438,7 @@ describe("search", () => {
   test("writes the selected change as candidate.json and candidate.patch, which compare reads back alike, and runs no comparison", async () => {
     const tasks: Array<ReadonlyArray<string>> = [];
     const work = await fakeRun("search", searching, { optimize: async (_optimization, search) => (tasks.push(search.tasks), optimized(change)) });
-    await work.start({ command: "search" });
+    const output = await work.start({ command: "search" });
     expect(tasks).toEqual([["a", "b"]]);
     expect(JSON.parse(await readFile(join(work.out, "optimization.json"), "utf8"))).toMatchObject({ selectedChange: change });
     const starting = new Map([["AGENTS.md", { content: Buffer.from("base"), executable: false }]]);
@@ -449,6 +454,21 @@ describe("search", () => {
     const record = await work.record();
     expect(record.command === "search" && record.search).toEqual(optimization);
     expect(totals(record).search).toMatchObject({ selected: true });
+    expect(output.result).toEqual({
+      kind: "search", optimization: JSON.parse(await readFile(join(work.out, "optimization.json"), "utf8")),
+      candidate: { json: join(work.out, "candidate.json"), patch: join(work.out, "candidate.patch") },
+    });
+  });
+
+  test("a compare takes a candidate inline or the one a search run selected, recording where each came from", async () => {
+    const work = await fakeRun("search-then-compare", searching, { optimize: async () => optimized(change) });
+    await work.start({ command: "search" });
+    const searched = RunId.parse("2026-12-27T120000Z-0001");
+    await rename(work.out, join(dirname(work.out), searched));
+    const inline: ContextChange = { description: "Inline guidance", edits: [{ kind: "modify", path: "AGENTS.md", find: "base", replace: "inline" }] };
+    const output = await work.start({ command: "compare", tasks: { kind: "only", ids: ["a"] }, trials: 1, candidates: [{ name: "gepa", kind: "run", runId: searched }, { name: "typed", kind: "inline", contextChange: inline }] });
+    expect(output.run.command === "compare" && output.run.candidates).toEqual({ gepa: { source: `run:${searched}`, contextChange: change }, typed: { source: "inline", contextChange: inline } });
+    expect(work.seen.agents.slice(-3).sort()).toEqual(["base", "inline", "new"]);
   });
 
   test("writes no candidate when no change is selected", async () => {
@@ -618,7 +638,7 @@ describe("resume", () => {
 
   test("refuses a run the runs directory has no record of", async () => {
     const { work } = await compared("resume-missing");
-    await expect(work.start({ resume: "2026-12-27T120000Z-0000" })).rejects.toThrow(/no recorded run in .*2026-12-27T120000Z-0000/);
+    await expect(work.start({ resume: "2026-12-27T120000Z-0000" })).rejects.toThrow(/no recorded run 2026-12-27T120000Z-0000/);
   });
 
   test("a stale candidate patch fails before the resumed run records another invocation", async () => {

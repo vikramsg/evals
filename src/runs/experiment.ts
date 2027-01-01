@@ -5,11 +5,9 @@
  * Judgments are handed to `freeze` before any judgment is matched to its trial.
  */
 import { judgmentCostUSD, passes, requiredCheckScore } from "../judge/judgment.ts";
-import type { CandidateResult, CheckSummary, ContextScore, ExperimentResult, HoldoutResult, Judgment, Outcome, Rubric, Trial, TrialFeedback, Variant, VariantSummary } from "../models.ts";
+import type { CandidateResult, CapturedOutcome, CheckSummary, ContextScore, ExperimentResult, HoldoutResult, Judgment, Outcome, Rubric, Trial, TrialFeedback, Variant, VariantSummary } from "../models.ts";
 import { settleAll } from "../orchestration.ts";
 import { outcomeCostUSD } from "./execution.ts";
-
-type CapturedOutcome = Extract<Outcome, { kind: "captured" }>;
 
 /** A captured outcome without its trial ID, as the judge gets it. */
 export type BlindOutcome = Omit<CapturedOutcome, "trialId">;

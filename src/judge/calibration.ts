@@ -166,17 +166,6 @@ async function runCalibration(
   return summarizeCalibration(model, results, { budgetUSD: limits.budgetUSD, spentUSD: budget.spent(), stopped: limits.signal.aborted });
 }
 
-export type CalibrationEffects = {
-  progress: DestinationStream;
-  /** Calls `interrupt` when the user interrupts the command; returns what stops listening. */
-  onInterrupt: (interrupt: () => void) => () => void;
-};
-
-/** This process's calibration effects, with `onInterrupt` listening for the user's interrupt. */
-export function processCalibrationEffects(onInterrupt: CalibrationEffects["onInterrupt"]): CalibrationEffects {
-  return { progress: pino.destination(2), onInterrupt };
-}
-
 /**
  * Judges the cases of `suite` that `options` selects through one model host, opened with `openModelCaller` for the
  * suite's model. An unknown task or case fails before the host opens, and so does a `signal` that already aborted.
@@ -210,22 +199,4 @@ export function benchmarkCalibration(benchmark: Benchmark, model: Model, only?: 
     throw new Error("no task of the benchmark has calibration cases");
   }
   return { model, tasks: Object.fromEntries(tasks) };
-}
-
-/**
- * Calibrates the selected cases of `suite` with {@link calibrateSuite}, prints the {@link CalibrationResult} as one JSON
- * line and returns it. An interrupt aborts the calibration.
- */
-export async function calibrate(
-  suite: CalibrationSuite,
-  options: CalibrationSelection,
-  openModelCaller: (model: Model) => Promise<SingleModelAccess>,
-  { print, ...effects }: CalibrationEffects & { print: (line: string) => void },
-): Promise<CalibrationResult> {
-  const stop = new AbortController();
-  using interrupts = new DisposableStack();
-  interrupts.defer(effects.onInterrupt(() => stop.abort()));
-  const result = await calibrateSuite(suite, options, stop.signal, { openModelCaller, progress: effects.progress });
-  print(JSON.stringify(result));
-  return result;
 }
