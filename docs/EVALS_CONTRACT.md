@@ -1,6 +1,6 @@
 # Evaluation contract
 
-When an agent session fails at a task, can changing only its context make fresh sessions succeed reliably? A suite states that failure as its problem, and every run records it. This contract says what an experiment holds fixed, what it varies, and when a context change counts as an improvement. Terms are defined in the [glossary](../GLOSSARY.md).
+When an agent session fails at a task, can changing only its context make fresh sessions succeed reliably? A benchmark states that failure as its problem, and every run records it. This contract says what an experiment holds fixed, what it varies, and when a context change counts as an improvement. Terms are defined in the [glossary](../GLOSSARY.md).
 
 ## What is held fixed and what varies
 
@@ -47,7 +47,7 @@ An optimization may generate Δ instead of a person writing it.
 - A search ends by freezing its selected Δ as a candidate; it decides nothing.
 - A separate comparison runs that Δ against the baseline, like any hand-written Δ.
 - Only fresh trials, each scored as a pass or fail, count toward acceptance.
-- A suite searches on its non-holdout tasks and reserves the holdout tasks for comparison.
+- A benchmark searches on its non-holdout tasks and reserves the holdout tasks for comparison.
 - A pooled holdout decision requires results for every holdout task, and the candidate must pass strictly more trials than the baseline.
 
 ## Data flow

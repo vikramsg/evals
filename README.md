@@ -29,21 +29,20 @@ npm install -g @vikramsg/evals
 
 ## Run an experiment
 
-- A suite is a TypeScript module whose default export takes `git` and returns the problem, the tasks with their rubrics and calibration cases, and optionally a holdout and a search.
+- A benchmark is a TypeScript module whose default export takes `git` and returns the problem, the tasks with their rubrics and calibration cases, and optionally a holdout and a search.
 - A candidate is a context change in a `.json` file or a `.patch` or `.diff` unified diff.
 
 ```sh
-evals pilot ./suite.ts --budget-usd 2                    # run the baseline alone
-evals calibrate ./suite.ts --budget-usd 1                # check the judge on the suite's calibration cases
-evals search ./suite.ts --budget-usd 15                  # search for a candidate on the non-holdout tasks
-evals compare ./suite.ts --candidate manual=./manual.patch --candidate gepa=./candidate.json --budget-usd 15
-evals compare ./suite.ts --candidate manual=./manual.patch --budget-usd 15 --resume <run-id>   # continue an interrupted or budget-stopped run, keeping its judged trials
+evals pilot ./benchmark.ts --budget-usd 2                    # run the baseline alone
+evals calibrate ./benchmark.ts --budget-usd 1                # check the judge on the benchmark's calibration cases
+evals search ./benchmark.ts --budget-usd 15                  # search for a candidate on the non-holdout tasks
+evals compare ./benchmark.ts --candidate manual=./manual.patch --candidate gepa=./candidate.json --budget-usd 15
+evals compare ./benchmark.ts --candidate manual=./manual.patch --budget-usd 15 --resume <run-id>   # continue an interrupted or budget-stopped run, keeping its judged trials
 ```
 
 - `search` writes the change it selects as `candidate.json` and `candidate.patch` in its run directory, for `compare` to take.
-- `--harness <name>` runs task sessions on another harness profile of the config, and `--judge <provider>/<model>[#<variant>]` picks another judge model.
 
-See `evals <command> --help` for flags, and `evals api get /api/schema/suite` and `evals api get /api/doc` for the suite and API schemas.
+See `evals <command> --help` for flags and [API](#api) for routes and JSON Schemas.
 
 See [experiments](experiments/README.md) for this repository's own context evaluations and recorded runs.
 
@@ -84,17 +83,20 @@ See `evals skill --help` for flags and subcommands.
 
 ## API
 
+Every action is a route under `/api/`; `pilot`, `compare`, `search`, `calibrate` and `skill` are shortcuts for them.
+
 ```sh
-evals api get /api/doc               # routes and JSON Schemas
-evals api get /api/run               # list runs
-evals api get /api/run/<id>/result   # one run's results
+evals api get /api/doc                               # every route and its JSON Schemas
+evals api get /api/schemas/benchmark                 # the benchmark schema
+evals api get /api/runs/<id>/tasks/<taskId>/trials   # a task's trials: outcomes and judgments
+evals api post /api/runs/pilot --data @pilot.json    # the same as evals pilot, from a JSON body
 ```
 
-See `evals api --help` for `--out` and `--data`.
+See `evals api --help` for flags.
 
 ## Develop
 
-The [architecture](docs/ARCHITECTURE.md) shows how the commands share one judging path. `pnpm lint` checks the [enforced rules](docs/enforced-rules.md).
+The [architecture](docs/ARCHITECTURE.md) shows the `/api/` boundary and how the commands share one judging path. `pnpm lint` checks the [enforced rules](docs/enforced-rules.md).
 
 ```sh
 pnpm typecheck

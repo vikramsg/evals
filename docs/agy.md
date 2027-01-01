@@ -10,7 +10,7 @@ How task sessions on the Antigravity CLI (`agy`) differ from sessions on OpenCod
 { "harnesses": { "agy": { "kind": "agy", "model": "gemini-4-neon-high" } } }
 ```
 
-Run a command on it with `--harness agy`, such as `evals pilot ./suite.ts --harness agy --budget-usd 1`.
+Run a command on it with `--harness agy`, such as `evals pilot ./benchmark.ts --harness agy --budget-usd 1`.
 
 ## How agy differs from OpenCode
 
@@ -18,13 +18,13 @@ Run a command on it with `--harness agy`, such as `evals pilot ./suite.ts --harn
 | --- | --- | --- |
 | Where the harness runs | In the sandbox runtime, with a fresh home | On the host, with the host `HOME` and network access |
 | What is sandboxed | The whole harness | Only shell commands, in `agy`'s no-network `--sandbox` |
-| The suite's and task's `permissions` | Applied by OpenCode to every action, including edits | Applied to each action `agy` asks about, which excludes workspace edits |
+| The benchmark's and task's `permissions` | Applied by OpenCode to every action, including edits | Applied to each action `agy` asks about, which excludes workspace edits |
 | Session credential | A provider credential stored in OpenCode, or Claude Code sign-in | The user's `agy` sign-in |
 | Cost | Counts toward `--budget-usd` | Reported as 0, so never counts toward `--budget-usd` |
 | `seed` history | Supported | Not supported |
 
-- `agy` runs in `accept-edits` mode, so it edits files in the workspace without asking, and the suite's and task's `permissions` do not apply to those edits.
-- For each action `agy` asks about, evals denies paths outside the workspace, `agy`'s data directory `~/.gemini/`, unsandboxed commands, web fetches and MCP tools, then applies the suite's and the task's `permissions`.
+- `agy` runs in `accept-edits` mode, so it edits files in the workspace without asking, and the benchmark's and task's `permissions` do not apply to those edits.
+- For each action `agy` asks about, evals denies paths outside the workspace, `agy`'s data directory `~/.gemini/`, unsandboxed commands, web fetches and MCP tools, then applies the benchmark's and the task's `permissions`.
 - Because `agy` runs with the host `HOME`, global `~/.gemini/` config such as hooks or skills can still load, even though the agent cannot read `~/.gemini/`. Keep that config out of the way of an eval, or account for it as part of the harness.
 - Judgment and optimization call the judge model through OpenCode.
 - `agy` sessions appear in the user's `agy` history.
