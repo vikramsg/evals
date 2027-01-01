@@ -80,6 +80,6 @@ Use `evals <command> --help` for flags, `evals api get /api/schema/suite` for th
   - The harness and judge.
   - Search and holdout results.
   - Cost.
-  - The unified diff of every compared candidate, and of GEPA's best proposal whenever a search ran.
+  - The unified diff of GEPA's best proposal (if a search ran) and of the adopted candidate (if different).
 
 Keep credentials, local paths and raw session IDs out of committed files and messages.
