@@ -105,11 +105,6 @@ test("invalid or missing data fails before resolving credentials", async () => {
     .rejects.toThrow(/trialId/);
 });
 
-test("GET rejects data before reading the file", async () => {
-  await expect(api({ method: "GET", path: "/api/doc", data: { kind: "file", path: "file" } }, new AbortController().signal, apiContext(cwd)))
-    .rejects.toThrow(/does not accept --data/);
-});
-
 test("cancellation aborts an in-flight judge request", async () => {
   const stop = new AbortController();
   const started = Promise.withResolvers<void>();

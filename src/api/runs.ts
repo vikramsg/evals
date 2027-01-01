@@ -12,11 +12,12 @@ import type { Call, Route } from "./route.ts";
 
 type SessionBody = z.infer<typeof SearchBody> | z.infer<typeof PilotBody>;
 
-/** Listens for the request's signal to abort, calling `interrupt` at once when it already has. */
+/** Listens for the request's signal to abort; when it already has, calls `interrupt` at once and listens for nothing. */
 function interruptOn(signal: AbortSignal): RunEffects["onInterrupt"] {
   return (interrupt) => {
     if (signal.aborted) {
       interrupt();
+      return () => {};
     }
     signal.addEventListener("abort", interrupt, { once: true });
     return () => signal.removeEventListener("abort", interrupt);

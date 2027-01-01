@@ -6,7 +6,7 @@
 import { randomInt } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { pino } from "pino";
 import type { DestinationStream, Logger } from "pino";
 import { loadCandidate } from "../benchmark/candidates.ts";
@@ -276,16 +276,16 @@ async function execute(context: RunContext, work: Work, files: RunFiles, optimiz
 }
 
 /** A run checked and planned before anything opens: its work, the harness adapter it runs on and where it is recorded. */
-type PlannedRun = { kind: "planned"; options: RunOptions; plan: FixturePlanner; work: Work; adapter: HarnessAdapter; place: RunPlace };
+type PlannedRun = { options: RunOptions; plan: FixturePlanner; work: Work; adapter: HarnessAdapter; place: RunPlace };
 
-/** A run whose harness, directory and session runner are open, with the invocation it recorded as started. */
+/** A run whose harness, directory and session runner are open, with the invocation it recorded as started. It owns `resources`. */
 type ActiveRun = {
-  kind: "active";
   planned: PlannedRun;
   resources: AsyncDisposableStack;
   models: Awaited<ReturnType<HarnessAdapter["open"]>>;
   runner: RunContext["runner"];
   root: string;
+  runs: string;
   out: string;
   log: Logger;
   configuration: RunConfiguration;
@@ -296,7 +296,7 @@ type ActiveRun = {
 };
 
 /** A run whose final record is written, in the runs directory `runs`. */
-type FinishedRun = { kind: "finished"; runs: string; record: RunRecord };
+type FinishedRun = { runs: string; record: RunRecord };
 
 /**
  * Plans the request's work and refuses it before any harness opens or the run directory exists: a seeded task the
@@ -307,12 +307,16 @@ async function planRun(options: RunOptions, access: RunAccess, effects: RunEffec
   const work = await planWork(options, plan, effects);
   const adapter = await harnessAdapter(options.harness.profile, access, effects);
   refuseSeeds(adapter, options.harness.profile.kind, work.plan.tasks);
-  return { kind: "planned", options, plan, work, adapter, place: await runPlace(options, work) };
+  return { options, plan, work, adapter, place: await runPlace(options, work) };
 }
 
-/** Opens the run's harness, directory and session runner on `resources`, and records the run as started. */
-async function startRun(planned: PlannedRun, resources: AsyncDisposableStack, effects: RunEffects): Promise<ActiveRun> {
+/**
+ * Opens the run's harness, directory and session runner, and records the run as started. What it opened is released
+ * here if opening fails, and otherwise handed to the active run.
+ */
+async function startRun(planned: PlannedRun, effects: RunEffects): Promise<ActiveRun> {
   const { options, work, adapter, place } = planned;
+  await using resources = new AsyncDisposableStack();
   // First in, so OpenCode stops only after every session and call that uses it.
   const models = await adapter.open(options.judge, resources);
   const { runs, out, log, configuration } = await openRunDirectory(options, work, place, { ...effects, resources });
@@ -323,12 +327,12 @@ async function startRun(planned: PlannedRun, resources: AsyncDisposableStack, ef
   const start: Invocation = { status: "started", started: effects.now().toISOString(), budgetUSD: options.request.budgetUSD, concurrency: options.request.concurrency ?? adapter.defaultConcurrency };
   const invocations = place.kind === "resume" ? place.prior.invocations : [];
   await writeRun(out, { ...configuration, status: "started", invocations: [...invocations, start] });
-  return { kind: "active", planned, resources, models, runner, root, out, log, configuration, start, invocations, budget: trackBudget(start.budgetUSD, stop.signal), stop };
+  return { planned, models, runner, root, runs, out, log, configuration, start, invocations, budget: trackBudget(start.budgetUSD, stop.signal), stop, resources: resources.move() };
 }
 
-/** Runs the work, releases the session resources, and records how the run ended even when the work throws. */
+/** Runs the work, releases the run's resources, and records how the run ended even when the work throws. */
 async function finishRun(active: ActiveRun, effects: RunEffects): Promise<FinishedRun> {
-  const { planned: { options, plan, work }, models, runner, root, out, log, budget, stop } = active;
+  const { planned: { options, plan, work }, models, runner, root, runs, out, log, budget, stop } = active;
   let search: Awaited<ReturnType<typeof execute>> = undefined;
   let record: RunRecord;
   try {
@@ -342,13 +346,12 @@ async function finishRun(active: ActiveRun, effects: RunEffects): Promise<Finish
       await writeRun(out, record);
     }
   }
-  return { kind: "finished", runs: dirname(out), record };
+  return { runs, record };
 }
 
 /** Plans, starts and finishes the request's run, and returns its final record with the result its artifacts hold. */
 export async function run(options: RunOptions, access: RunAccess, effects: RunEffects): Promise<RunOutput> {
   const planned = await planRun(options, access, effects);
-  await using resources = new AsyncDisposableStack();
-  const finished = await finishRun(await startRun(planned, resources, effects), effects);
+  const finished = await finishRun(await startRun(planned, effects), effects);
   return { run: finished.record, result: await readRunResult(finished.runs, finished.record.run.id) };
 }

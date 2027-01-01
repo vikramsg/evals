@@ -54,8 +54,11 @@ test("rejects an unknown path, schema or method that does not apply to a path", 
   await expect(send(cwd, { method: "POST", path: "/api/doc" })).rejects.toThrow(/unknown API route/);
 });
 
-test("rejects --out on routes that do not use runs, and --data on a GET before reading it", async () => {
+test("rejects --out on routes that do not use runs", async () => {
   await expect(get("/api/doc", "custom")).rejects.toThrow(/does not accept --out/);
+});
+
+test("rejects --data on a GET before reading it", async () => {
   await expect(send(cwd, { method: "GET", path: "/api/doc", data: { kind: "file", path: "file" } })).rejects.toThrow(/does not accept --data/);
 });
 
