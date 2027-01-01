@@ -20,7 +20,7 @@ Write only what the reader of the text needs. Notes, logs and command output you
 
 ### Structure for scanning
 
-Apply these rules to every reader-facing text—docs, opening summaries, "Why" sections, and PR descriptions:
+Apply these rules to every reader-facing doc as well as PR descriptions:
 
 - **One fact or rule per block:** keep every paragraph, opening overview, and list item to 1–2 short sentences (under ~35–40 words). Never pack 3+ distinct facts, conditions, or steps into one unbroken block.
 - **Split compound bullets:** a bold label does not make a multi-sentence bullet scannable. If an item needs 3+ sentences or distinct sub-rules, promote it to a subheading or split into sub-bullets.
