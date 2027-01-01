@@ -3,9 +3,9 @@
  * from the same `AGENTS.md`, the context a candidate may change.
  */
 import { ghStandIn } from "../../src/index.ts";
-import type { Git, SuiteInput } from "../../src/index.ts";
+import type { Git, BenchmarkInput } from "../../src/index.ts";
 
-type TaskInput = SuiteInput["tasks"][string];
+type TaskInput = BenchmarkInput["tasks"][string];
 type FixtureInput = NonNullable<TaskInput["execution"]["fixture"]>;
 
 /** What every task is built from: the host repository and the starting context every fixture shares. */
@@ -532,7 +532,7 @@ async function readmeConciseOverhaul(source: TaskSource): Promise<TaskInput> {
   };
 }
 
-export default async function suite(git: Git): Promise<SuiteInput> {
+export default async function benchmark(git: Git): Promise<BenchmarkInput> {
   const source: TaskSource = { git, agents: await show(git, startingContext, "AGENTS.md") };
   const tasks = {
     "readme-opencode-auth": await readmeOpencodeAuth(source),

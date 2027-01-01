@@ -3,10 +3,10 @@
  * a fake model endpoint so no paid model is called.
  */
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { judgeCase } from "../../src/judgment.ts";
+import { judgeCase } from "../../src/judge/judgment.ts";
 import { ContextOptimization } from "../../src/models.ts";
 import type { Model, Rubric } from "../../src/models.ts";
-import { openModelCaller } from "../../src/opencode/host.ts";
+import { openModelCaller } from "../../src/harness/opencode/host.ts";
 import { optimizeContext } from "../../src/optimize/index.ts";
 import type { SearchDeps } from "../../src/optimize/index.ts";
 import { startFakeUpstream } from "./fake-upstream.ts";

@@ -5,10 +5,10 @@
  */
 import { dirname, extname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { runTrial } from "../../src/execution.ts";
-import { hostGit } from "../../src/fixture.ts";
-import type { FixturePlan } from "../../src/fixture.ts";
-import { ghStandIn } from "../../src/gh.ts";
+import { runTrial } from "../../src/runs/execution.ts";
+import { hostGit } from "../../src/benchmark/fixture.ts";
+import type { FixturePlan } from "../../src/benchmark/fixture.ts";
+import { ghStandIn } from "../../src/benchmark/gh.ts";
 import type { Trial } from "../../src/models.ts";
 import { denyQuestions, startRealHost } from "./host.ts";
 
@@ -28,7 +28,7 @@ const document = '---\ntitle: "docs: explain widgets"\nbase: "main"\nhead: "main
 function run(id: string) {
   const { entrypoint } = real.host.runtime;
   // The stand-in module sits beside the entrypoint under test, so a packaged run uses the package's own `gh`.
-  const gh = { ...ghStandIn({ repository: "octo/widgets", pullRequest }), module: join(dirname(entrypoint), `gh${extname(entrypoint)}`) };
+  const gh = { ...ghStandIn({ repository: "octo/widgets", pullRequest }), module: join(dirname(entrypoint), "benchmark", `gh${extname(entrypoint)}`) };
   return runTrial(
     { runner: real.host, git: hostGit(real.repository, process.env) },
     { id, experimentId: "real", variant: "baseline", index: 0 } satisfies Trial,

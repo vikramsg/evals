@@ -5,7 +5,7 @@ import type { DummyRuleMap } from "oxlint";
 /** Raw JSON text is decoded only in src/json.ts, which parses the value with a schema right away. */
 const jsonParse = { object: "JSON", property: "parse", message: "Parse JSON text with `parseJson` or `safeParseJson` from src/json.ts." };
 /** The environment is read at the process boundary and passed inward. */
-const processEnv = { object: "process", property: "env", message: "Read the environment in src/cli.ts, src/config.ts or src/credentials.ts and pass it in." };
+const processEnv = { object: "process", property: "env", message: "Read the environment in src/cli.ts, src/config.ts or src/harness/credentials.ts and pass it in." };
 /** Programs start from an argument array; `exec` and `execSync` run a shell command line. */
 const noShell = { importNames: ["exec", "execSync"], message: "Start programs with `execFile` or `spawn` and an argument array, never through a shell." };
 /** Package code and test helpers stay in small, shallow functions. */
@@ -45,7 +45,7 @@ export default defineConfig({
     },
     {
       // The process boundary: these modules read the environment.
-      files: ["src/cli.ts", "src/config.ts", "src/credentials.ts"],
+      files: ["src/cli.ts", "src/config.ts", "src/harness/credentials.ts"],
       rules: { "no-restricted-properties": ["error", jsonParse] },
     },
     {

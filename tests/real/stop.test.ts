@@ -3,9 +3,9 @@
  * endpoint so no paid model is called. A synthetic fixture publishes a complete stop file with a Node script.
  */
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { runTrial } from "../../src/execution.ts";
-import { hostGit } from "../../src/fixture.ts";
-import type { FixturePlan } from "../../src/fixture.ts";
+import { runTrial } from "../../src/runs/execution.ts";
+import { hostGit } from "../../src/benchmark/fixture.ts";
+import type { FixturePlan } from "../../src/benchmark/fixture.ts";
 import type { StopCondition, Trial } from "../../src/models.ts";
 import { denyQuestions, startRealHost } from "./host.ts";
 

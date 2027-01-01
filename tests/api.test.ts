@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { api } from "../src/api.ts";
 import type { ApiContext } from "../src/api.ts";
 import { RunRecord } from "../src/models.ts";
-import type { ModelCaller } from "../src/model-calls.ts";
+import type { ModelCaller } from "../src/harness/model-calls.ts";
 
 const id = "2026-12-26T120000Z-0a1b";
 const fixture = { baseCommit: "a".repeat(40), changeCommit: "b".repeat(40), exclude: [], baseEdits: [] };
@@ -19,7 +19,7 @@ const invocation = { started: "2026-12-26T12:00:00.000Z", budgetUSD: 1, concurre
 const record = RunRecord.parse({
   command: "pilot",
   status: "finished",
-  run: { id, started: "2026-12-26T12:00:00.000Z", suite: { path: "experiment.ts" }, harness: "opencode" },
+  run: { id, started: "2026-12-26T12:00:00.000Z", benchmark: { path: "experiment.ts" }, harness: "opencode" },
   finished: "2026-12-26T12:00:30.000Z",
   problem: "Agents write notes nobody reads.",
   environment: { runtime: { platform: "linux", node: "26.8.1" }, model },
@@ -86,7 +86,7 @@ test("documents all registered methods, paths, and their generated schemas witho
   ]);
 });
 
-test("returns the JSON Schema of a suite's input", async () => {
+test("returns the JSON Schema of a benchmark's input", async () => {
   expect(await request("/api/schema/suite")).toMatchObject({
     type: "object",
     required: expect.arrayContaining(["problem", "tasks"]),

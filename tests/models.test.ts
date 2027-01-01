@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { ContextOptimization, FixturePath, ModelSpec, Suite, SuiteTaskExecution, UpstreamRepository } from "../src/models.ts";
+import { ContextOptimization, FixturePath, ModelSpec, Benchmark, BenchmarkTaskExecution, UpstreamRepository } from "../src/models.ts";
 
 describe("FixturePath", () => {
   test("accepts nested relative paths", () => {
@@ -40,10 +40,10 @@ describe("ContextOptimization", () => {
 
 const turn = (role: string) => ({ role, text: `${role} text` });
 
-describe("SuiteTaskExecution", () => {
+describe("BenchmarkTaskExecution", () => {
   const common = { prompt: "Update the docs.", withheld: ["README.md"], outcome: { kind: "files", paths: ["README.md"] } };
 
-  const parses = (standIns: Array<object>) => SuiteTaskExecution.safeParse({ ...common, standIns }).success;
+  const parses = (standIns: Array<object>) => BenchmarkTaskExecution.safeParse({ ...common, standIns }).success;
 
   test("takes stand-ins with unique command names and absolute module paths", () => {
     const standIn = { name: "gh", module: "/evals/dist/gh.js", config: { repository: "octo/widgets" } };
@@ -54,9 +54,9 @@ describe("SuiteTaskExecution", () => {
   });
 
   test("takes seed turns that alternate from a user turn to an assistant turn, so the prompt is the next user turn", () => {
-    expect(SuiteTaskExecution.safeParse({ ...common, seed: [turn("user"), turn("assistant")] }).success).toBe(true);
+    expect(BenchmarkTaskExecution.safeParse({ ...common, seed: [turn("user"), turn("assistant")] }).success).toBe(true);
     for (const seed of [[turn("user"), turn("user")], [turn("assistant"), turn("user")], [turn("user"), turn("assistant"), turn("user")]]) {
-      expect(SuiteTaskExecution.safeParse({ ...common, seed }).success).toBe(false);
+      expect(BenchmarkTaskExecution.safeParse({ ...common, seed }).success).toBe(false);
     }
   });
 });
@@ -81,21 +81,21 @@ describe("ModelSpec", () => {
   });
 });
 
-describe("Suite", () => {
+describe("Benchmark", () => {
   const fixture = { baseCommit: "a".repeat(40), changeCommit: "b".repeat(40), exclude: [], baseEdits: [] };
   const rubric = { task: "Grade it.", materials: "", checks: [{ id: "good", question: "Is it good?", required: true, kind: "recall" }], example: "" };
   const task = (outcome: object = { kind: "response" }, execution: object = {}) => ({ execution: { prompt: "Review.", withheld: [], outcome, ...execution }, judgment: rubric, target: 2 / 3 });
   const base = { problem: "Agents review without naming what to cut.", fixture, search: optimization(["REVIEW.md"]) };
 
-  test("accepts tasks on the suite's fixture or their own, with a holdout and a search", () => {
-    expect(Suite.safeParse({ ...base, holdout: ["c"], tasks: { a: task(), b: task(), c: task() } }).success).toBe(true);
+  test("accepts tasks on the benchmark's fixture or their own, with a holdout and a search", () => {
+    expect(Benchmark.safeParse({ ...base, holdout: ["c"], tasks: { a: task(), b: task(), c: task() } }).success).toBe(true);
     const { fixture: _, ...unfixed } = base;
-    expect(Suite.safeParse({ ...unfixed, tasks: { a: task({ kind: "response" }, { fixture }) } }).success).toBe(true);
+    expect(Benchmark.safeParse({ ...unfixed, tasks: { a: task({ kind: "response" }, { fixture }) } }).success).toBe(true);
   });
 
   test("refuses a task without a fixture, an unknown holdout task, an editable outcome or withheld file, candidates and a harness", () => {
     const { fixture: _, ...unfixed } = base;
-    for (const suite of [
+    for (const benchmark of [
       { ...unfixed, tasks: { a: task() } },
       { ...base, holdout: ["missing"], tasks: { a: task() } },
       { ...base, tasks: { a: task({ kind: "files", paths: ["REVIEW.md"] }) } },
@@ -104,11 +104,11 @@ describe("Suite", () => {
       { ...base, harness: { kind: "opencode", model: { providerID: "azure", id: "m" }, agent: "build" }, tasks: { a: task() } },
       { ...base, tasks: {} },
     ]) {
-      expect(Suite.safeParse(suite).success).toBe(false);
+      expect(Benchmark.safeParse(benchmark).success).toBe(false);
     }
   });
 
-  const calibrated = (calibration: Array<object>) => Suite.safeParse({ ...base, tasks: { a: { ...task(), calibration } } });
+  const calibrated = (calibration: Array<object>) => Benchmark.safeParse({ ...base, tasks: { a: { ...task(), calibration } } });
 
   test("refuses calibration cases the task's rubric cannot meet or that repeat an ID", () => {
     const submission = { files: {}, response: "Cut the intro." };

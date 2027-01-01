@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
-import { applyEdits } from "../src/fixture.ts";
+import { applyEdits } from "../src/benchmark/fixture.ts";
 import { optimizeContext } from "../src/optimize/index.ts";
 import type { SearchDeps } from "../src/optimize/index.ts";
-import type { ModelCaller } from "../src/model-calls.ts";
+import type { ModelCaller } from "../src/harness/model-calls.ts";
 import { ContextChange } from "../src/models.ts";
 import type { ContextOptimization, ContextScore, Proposal } from "../src/models.ts";
 
