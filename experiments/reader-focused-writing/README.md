@@ -1,6 +1,6 @@
 # Reader-focused writing
 
-Agents dump implementation details and build notes into docs and PR descriptions instead of writing only what the intended reader needs. Definition: [experiment.ts](experiment.ts).
+Agents dump implementation details and build notes into docs and PR descriptions instead of writing only what the intended reader needs. Suite: [experiment.ts](experiment.ts); hand-written candidate: [manual.json](manual.json).
 
 ## Runs
 

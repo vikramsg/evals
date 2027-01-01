@@ -149,6 +149,8 @@ type PendingQuestion = { questions: Array<AskedQuestion>; answer(response: Creat
 /** One agy session's state, shared by agy's requests and notifications and the driver. */
 type LiveSession = {
   readonly sessions: AgySessions;
+  /** The session's permission rules, which decide what agy asks about. */
+  readonly permissions: SessionJob["permissions"];
   readonly workspace: string;
   readonly scope: PermissionScope;
   turn: TurnState;
@@ -222,7 +224,7 @@ async function onPermission(live: LiveSession, request: RequestPermissionRequest
     return cancelled;
   }
   const patch = toolCallPatch(request.toolCall);
-  const decision = await decidePermission(callAfter(live.transcript, patch), live.scope, live.sessions.harness.permissions);
+  const decision = await decidePermission(callAfter(live.transcript, patch), live.scope, live.permissions);
   if (live.turn.kind !== "running") {
     return cancelled;
   }
@@ -239,7 +241,7 @@ async function onPermission(live: LiveSession, request: RequestPermissionRequest
 /** Declines a question the rules deny or that is no form; holds any other unanswered until the turn is cancelled. */
 function onElicitation(live: LiveSession, request: CreateElicitationRequest): Promise<CreateElicitationResponse> {
   const form = ElicitationForm.safeParse(request);
-  if (!form.success || live.turn.kind !== "running" || ruleEffect(live.sessions.harness.permissions, "question", ["*"]) === "deny") {
+  if (!form.success || live.turn.kind !== "running" || ruleEffect(live.permissions, "question", ["*"]) === "deny") {
     return Promise.resolve({ action: "decline" });
   }
   const answer = Promise.withResolvers<CreateElicitationResponse>();
@@ -359,10 +361,11 @@ async function shutdown(live: LiveSession, connection: ClientConnection, child: 
   }
 }
 
-function liveSession(sessions: AgySessions, environment: SandboxEnvironment): LiveSession {
+function liveSession(sessions: AgySessions, environment: SandboxEnvironment, permissions: SessionJob["permissions"]): LiveSession {
   const readOnly = [environment.upstream, environment.standIns].filter((directory) => directory !== undefined);
   return {
     sessions,
+    permissions,
     workspace: environment.workspace,
     scope: { workspace: environment.workspace, readOnly, denied: [sessions.dataDirectory] },
     turn: { kind: "idle" },
@@ -377,7 +380,7 @@ async function driveAgy(sessions: AgySessions, job: SessionJob, environment: San
   const deadline = AbortSignal.any([job.signal, AbortSignal.timeout(job.timeoutMs)]);
   deadline.throwIfAborted();
   const child = sessions.start(agyArguments, { cwd: environment.workspace, env: sessionEnvironment(sessions.env, job, environment) });
-  const live = liveSession(sessions, environment);
+  const live = liveSession(sessions, environment, job.permissions);
   const connection = connectAgy(live, child);
   try {
     const sessionId = await abortable(handshake(connection.agent, sessions.harness, environment.workspace), deadline);
@@ -405,7 +408,7 @@ function agySessionRunner(sessions: AgySessions): SessionRunner {
 export function agyHarness(harness: AgyHarness, openModelCaller: (model: Model) => Promise<SingleModelAccess>, effects: AgyEffects): HarnessAdapter {
   return {
     // agy sessions share one Google sign-in and its rate limits.
-    defaultConcurrency: 3,
+    defaultConcurrency: harness.concurrency ?? 3,
     supportsSeed: false,
     async open(model, resources) {
       const caller = resources.use(await openModelCaller(model));

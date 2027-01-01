@@ -52,6 +52,7 @@ export async function runTrial(
   trial: Trial,
   task: Pick<TrialExecution, "prompt" | "outcome" | "seed" | "bin" | "simulationErrorPaths" | "standIns"> & {
     stopCondition: StopCondition;
+    permissions: SessionJob["permissions"];
     plan: FixturePlan;
     upstream?: SessionJob["upstream"];
     timeoutMs: number;
@@ -62,6 +63,7 @@ export async function runTrial(
     seed: task.seed ?? [],
     prompt: task.prompt,
     stopCondition: task.stopCondition,
+    permissions: task.permissions,
     ...(task.bin !== undefined && { bin: task.bin }),
     ...(task.standIns !== undefined && { standIns: task.standIns }),
     prepare: (workspace) => writeFixture(git, task.plan, workspace),

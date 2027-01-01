@@ -1,0 +1,11 @@
+{
+  "description": "Reader-focused writing rules for docs and pull request descriptions",
+  "edits": [
+    {
+      "kind": "modify",
+      "path": "AGENTS.md",
+      "find": "## Ideal Reviewer agent",
+      "replace": "## Writing for the reader\n\nWrite only what the reader of the text needs. Notes, logs and command output you are given are source material, not text to copy.\n\n- READMEs and user docs: say what users install, configure, run and observe. Leave out internal implementation details (source modules, internal architecture, plumbing or runtime mechanics users cannot act on), and point to `--help`, API docs or schemas instead of duplicating reference tables or internal file layouts.\n- Pull request descriptions: state what changes, why, and any decisions or assumptions a reviewer must weigh, then summarize each meaningful check and its result in one short line. Leave out raw command output, API dumps, opaque IDs, trivial checks, notes about untouched code, private helper lists and function-by-function diff walks.\n- Docs describe the system as it is: no change history (\"now\", \"no longer\", what was replaced), PR or review references, or build/test logs.\n- Never narrate your process, abandoned attempts, or the notes you were given.\n\n## Ideal Reviewer agent"
+    }
+  ]
+}

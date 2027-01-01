@@ -7,27 +7,28 @@ import type { ApiContext } from "../src/api.ts";
 import { RunRecord } from "../src/models.ts";
 import type { ModelCaller } from "../src/model-calls.ts";
 
-const id = "2026-12-26T120000Z";
+const id = "2026-12-26T120000Z-0a1b";
+const fixture = { baseCommit: "a".repeat(40), changeCommit: "b".repeat(40), exclude: [], baseEdits: [] };
 const task = {
-  execution: { prompt: "Write a note.", withheld: [], outcome: { kind: "response" }, candidates: {} },
+  execution: { prompt: "Write a note.", withheld: [], outcome: { kind: "response" }, fixture, permissions: [] },
   judgment: { checks: { required: [], reported: [], precision: [], recall: [] } },
   experiment: { trialsPerVariant: 1, target: 1 },
 } as const;
 const model = { providerID: "azure", id: "model", variant: "high" } as const;
+const invocation = { started: "2026-12-26T12:00:00.000Z", budgetUSD: 1, concurrency: 1 };
 const record = RunRecord.parse({
-  run: { id, started: "2026-12-26T12:00:00.000Z", finished: "2026-12-26T12:00:30.000Z", definition: { path: "experiment.ts" } },
+  command: "pilot",
+  status: "finished",
+  run: { id, started: "2026-12-26T12:00:00.000Z", suite: { path: "experiment.ts" }, harness: "opencode" },
+  finished: "2026-12-26T12:00:30.000Z",
   problem: "Agents write notes nobody reads.",
   environment: { runtime: { platform: "linux", node: "26.8.1" }, model },
-  execution: {
-    harness: { kind: "opencode", model, agent: "build", permissions: [] },
-    sessionTimeoutMinutes: 30,
-    maxStepsPerSession: 200,
-    fixture: { baseCommit: "a".repeat(40), changeCommit: "b".repeat(40), exclude: [], baseEdits: [] },
-  },
+  execution: { harness: { kind: "opencode", model, agent: "build" }, sessionTimeoutMinutes: 30, maxStepsPerSession: 200 },
   judgment: { judgmentTimeoutMinutes: 15, judgmentsPerOutcome: 1 },
-  experiment: { orchestration: { concurrency: 1, order: "shuffled", budgetUSD: 1 }, acceptance: "higher-than-baseline-and-at-least-target" },
+  experiment: { order: "shuffled", acceptance: "higher-than-baseline-and-at-least-target" },
   tasks: { first: task, second: task },
-  totals: { spentUSD: 0.25, stopped: true, overBudget: false, searches: { shared: { searchUSD: 0.15, optimizerUSD: 0.1, trials: 1, optimizerCalls: 1, selected: false } } },
+  invocations: [{ status: "finished", ...invocation, finished: "2026-12-26T12:00:30.000Z", spentUSD: 0.25, stopped: true, overBudget: false }],
+  totals: { spentUSD: 0.25, stopped: true, overBudget: false },
 });
 
 let cwd: string;
@@ -68,9 +69,9 @@ test("documents all registered methods, paths, and their generated schemas witho
   const document = await api({ method: "GET", path: "/api/doc" }, new AbortController().signal, context({ runsDir: unexpected }));
   expect(document).toMatchObject([
     { method: "GET", path: "/api/doc", output: { type: "array" } },
-    { method: "GET", path: "/api/schema/definition", output: { type: "object" } },
+    { method: "GET", path: "/api/schema/suite", output: { type: "object" } },
     { method: "GET", path: "/api/run", output: { type: "array" } },
-    { method: "GET", path: "/api/run/:id", parameters: { required: ["id"] }, output: { type: "object", properties: { environment: {} } } },
+    { method: "GET", path: "/api/run/:id", parameters: { required: ["id"] }, output: { allOf: expect.any(Array) } },
     { method: "GET", path: "/api/run/:id/result", output: { type: "object", properties: { tasks: {}, holdout: {} } } },
     {
       method: "POST", path: "/api/judge",
@@ -85,21 +86,21 @@ test("documents all registered methods, paths, and their generated schemas witho
   ]);
 });
 
-test("returns the JSON Schema of a definition's input", async () => {
-  expect(await request("/api/schema/definition")).toMatchObject({
+test("returns the JSON Schema of a suite's input", async () => {
+  expect(await request("/api/schema/suite")).toMatchObject({
     type: "object",
     required: expect.arrayContaining(["problem", "tasks"]),
     properties: { problem: { type: "string", minLength: 1 }, tasks: { type: "object" } },
   });
 });
 
-test("lists finalized runs newest first in the default runs directory and omits an unfinished run", async () => {
-  const older = "2026-12-25T120000Z";
-  const olderRun = { ...record, run: { ...record.run, id: older, started: "2026-12-25T12:00:00.000Z" } };
+test("lists recorded runs newest first in the default runs directory, started or finished, and omits a directory without a record", async () => {
+  const older = "2026-12-25T120000Z-ffff";
+  const olderRun = RunRecord.parse({ ...record, status: "started", invocations: [{ status: "started", ...invocation }], run: { ...record.run, id: older, started: "2026-12-25T12:00:00.000Z" } });
   await artifact(`default/${older}/run.json`, olderRun);
   await artifact(`default/${id}/run.json`, record);
-  await artifact("default/2026-12-27T120000Z/first/result.json", {});
-  expect(await request("/api/run")).toEqual([record.run, olderRun.run]);
+  await artifact("default/2026-12-27T120000Z-0000/first/result.json", {});
+  expect(await request("/api/run")).toEqual([{ ...record.run, command: "pilot", status: "finished" }, { ...olderRun.run, command: "pilot", status: "started" }]);
 });
 
 test("a missing or empty runs directory lists no runs", async () => {
@@ -150,7 +151,8 @@ test("a missing recorded run fails", async () => {
 });
 
 test("an invalid run artifact fails instead of appearing in the list", async () => {
-  await artifact(`custom/${id}/run.json`, { run: record.run });
+  const { environment: _, ...missing } = record;
+  await artifact(`custom/${id}/run.json`, missing);
   await expect(request("/api/run", "custom")).rejects.toThrow(/environment/);
 });
 
@@ -293,7 +295,7 @@ test("calibrate judges every case through one host for the suite's model, releas
 });
 
 test.each([
-  { name: "an unknown task", body: { ...calibrateInput, only: "missing" }, message: /no task with id missing/ },
+  { name: "an unknown task", body: { ...calibrateInput, only: ["missing"] }, message: /no task missing/ },
   { name: "an unknown case", body: { ...calibrateInput, cases: ["missing"] }, message: /no case missing/ },
 ])("calibrate with $name fails before opening a host", async ({ body, message }) => {
   await expect(api({ ...calibrate, data: inline(JSON.stringify(body)) }, new AbortController().signal, context())).rejects.toThrow(message);

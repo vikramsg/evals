@@ -77,7 +77,7 @@ async function fakeHost(behave: (request: SessionRequest) => Promise<SandboxRun>
     async [Symbol.asyncDispose]() {},
   };
   const runtime = { node, entrypoint: "/install/evals/dist/cli.js", dependencies: ["/install/node_modules"], repository: "/repo", runs: "/artifacts" };
-  const harness: OpenCodeHarness = { kind: "opencode", model: azureModel, agent: "build", permissions: [] };
+  const harness: OpenCodeHarness = { kind: "opencode", model: azureModel, agent: "build" };
   const access = { model: () => Promise.reject(new Error("no model calls")), session: launch, [Symbol.asyncDispose]: async () => {} };
   const adapter = openCodeHarness(harness, async () => access, { sessionRuntime: async () => runtime, openSandbox: async () => sandbox });
   const models = await adapter.open(azureModel, resources);
@@ -100,6 +100,7 @@ const job = (prepare: SessionJob["prepare"] = async () => {}): SessionJob => ({
   seed: [],
   prompt: "Do it",
   stopCondition: { kind: "completion" },
+  permissions: [],
   prepare,
   timeoutMs: 10_000,
   signal: new AbortController().signal,
@@ -239,6 +240,7 @@ describe("runTrial", () => {
   const task = {
     prompt: "Deploy it.",
     stopCondition: { kind: "completion" as const },
+    permissions: [],
     plan,
     timeoutMs: 10_000,
   };

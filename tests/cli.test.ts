@@ -1,18 +1,18 @@
 import { describe, expect, test } from "vitest";
 import { resolve } from "node:path";
 import { createProgram } from "../src/cli.ts";
-import type { CliHandlers, RunCommand } from "../src/cli.ts";
-import type { ApiRequest, CalibrationSelection, SkillRequest } from "../src/models.ts";
+import type { CliHandlers } from "../src/cli.ts";
+import type { ApiRequest, CalibrateCommand, ExperimentCommand, SkillRequest } from "../src/models.ts";
 
 function program(overrides: Partial<CliHandlers> = {}) {
-  const runs: Array<RunCommand> = [];
-  const calibrations: Array<CalibrationSelection> = [];
+  const runs: Array<ExperimentCommand> = [];
+  const calibrations: Array<CalibrateCommand> = [];
   const requests: Array<string> = [];
   const apiCalls: Array<ApiRequest> = [];
   const skills: Array<SkillRequest> = [];
   const outputs: Array<string> = [];
   const cli = createProgram({
-    run: async (options) => { runs.push(options); },
+    experiment: async (command) => { runs.push(command); },
     calibrate: async (selection) => { calibrations.push(selection); },
     sessionRunner: async (path) => { requests.push(path); },
     api: async (options) => { apiCalls.push(options); },
@@ -46,58 +46,78 @@ test.each(["-v", "--version"])("version succeeds without running anything: %s", 
   expect(cli.runs).toEqual([]);
 });
 
-describe("run", () => {
-  test("dispatches typed options and all named candidates in order", async () => {
+describe("pilot, compare and search", () => {
+  test("pilot dispatches typed options, the tasks in order and the parsed judge", async () => {
     const cli = program();
-    await cli.parse(["run", "definition.ts", "--budget-usd", "2.5", "--only", "task", "--trials", "4", "--concurrency", "2", "--candidate", "a", "--candidate", "b", "--repo", "repo", "--out", "out"]);
+    await cli.parse(["pilot", "suite.ts", "--budget-usd", "2.5", "--only", "a", "--only", "b", "--trials", "4", "--concurrency", "2", "--harness", "agy", "--judge", "azure/gpt#high", "--repo", "repo", "--out", "out"]);
     expect(cli.runs).toEqual([{
-      definition: "definition.ts", budgetUSD: 2.5, only: "task", trials: 4, concurrency: 2, repo: "repo", out: "out",
-      candidates: { kind: "named", names: ["a", "b"] },
+      command: "pilot", suite: "suite.ts", budgetUSD: 2.5, tasks: { kind: "only", ids: ["a", "b"] }, trials: 4, concurrency: 2, harness: "agy",
+      judge: { providerID: "azure", id: "gpt", variant: "high" }, repo: "repo", out: "out",
     }]);
   });
 
-  test("selects all candidates by default", async () => {
+  test("compare dispatches each candidate's name and path in order, a split and a run to resume", async () => {
     const cli = program();
-    await cli.parse(["run", "definition.ts", "--budget-usd", "3"]);
-    expect(cli.runs[0]?.candidates).toEqual({ kind: "all" });
+    await cli.parse(["compare", "suite.ts", "--budget-usd", "3", "--candidate", "manual=manual.json", "--candidate", "gepa=runs/x/candidate.patch", "--split", "holdout", "--resume", "2026-12-29T175500Z-a3f9"]);
+    expect(cli.runs).toEqual([{
+      command: "compare", suite: "suite.ts", budgetUSD: 3, tasks: { kind: "split", split: "holdout" }, resume: "2026-12-29T175500Z-a3f9",
+      candidates: [{ name: "manual", path: "manual.json" }, { name: "gepa", path: "runs/x/candidate.patch" }],
+    }]);
   });
 
-  test("baseline-only dispatches a run without candidates", async () => {
+  test("search selects every task by default", async () => {
     const cli = program();
-    await cli.parse(["run", "definition.ts", "--budget-usd", "3", "--baseline-only"]);
-    expect(cli.runs[0]?.candidates).toEqual({ kind: "baseline-only" });
+    await cli.parse(["search", "suite.ts", "--budget-usd", "3"]);
+    expect(cli.runs).toEqual([{ command: "search", suite: "suite.ts", budgetUSD: 3, tasks: { kind: "all" } }]);
   });
 
   test.each([
-    [["run", "definition.ts"]],
-    [["run", "--budget-usd", "1"]],
-    [["run", "definition.ts", "--budget-usd", "0"]],
-    [["run", "definition.ts", "--budget-usd", "Infinity"]],
-    [["run", "definition.ts", "--budget-usd", "1", "--only", ""]],
-    [["run", "definition.ts", "--budget-usd", "1", "--trials", "1.5"]],
-    [["run", "definition.ts", "--budget-usd", "1", "--concurrency", "-1"]],
-    [["run", "definition.ts", "--budget-usd", "1", "--candidate", "a", "--baseline-only"]],
+    [["run", "suite.ts", "--budget-usd", "1"]],
+    [["pilot", "suite.ts"]],
+    [["pilot", "--budget-usd", "1"]],
+    [["pilot", "suite.ts", "--budget-usd", "0"]],
+    [["pilot", "suite.ts", "--budget-usd", "Infinity"]],
+    [["pilot", "suite.ts", "--budget-usd", "1", "--only", ""]],
+    [["pilot", "suite.ts", "--budget-usd", "1", "--trials", "1.5"]],
+    [["pilot", "suite.ts", "--budget-usd", "1", "--concurrency", "-1"]],
+    [["pilot", "suite.ts", "--budget-usd", "1", "--only", "a", "--split", "search"]],
+    [["pilot", "suite.ts", "--budget-usd", "1", "--split", "other"]],
+    [["pilot", "suite.ts", "--budget-usd", "1", "--judge", "gpt"]],
+    [["pilot", "suite.ts", "--budget-usd", "1", "--resume", "2026-12-29T175500Z"]],
+    [["pilot", "suite.ts", "--budget-usd", "1", "--candidate", "manual=manual.json"]],
+    [["compare", "suite.ts", "--budget-usd", "1"]],
+    [["compare", "suite.ts", "--budget-usd", "1", "--candidate", "baseline=b.json"]],
+    [["compare", "suite.ts", "--budget-usd", "1", "--candidate", "a=a.json", "--candidate", "a=b.json"]],
+    [["search", "suite.ts", "--budget-usd", "1", "--trials", "2"]],
+    [["search", "suite.ts", "--budget-usd", "1", "--resume", "2026-12-29T175500Z-a3f9"]],
   ])("invalid inputs do not dispatch: %j", async (args) => {
     const cli = program();
     await expect(cli.parse(args)).rejects.toMatchObject({ exitCode: 1 });
     expect(cli.runs).toEqual([]);
   });
+
+  test.each(["manual", "manual=", "=manual.json"])("a --candidate other than <name>=<path> fails saying so: %s", async (value) => {
+    const cli = program();
+    await expect(cli.parse(["compare", "suite.ts", "--budget-usd", "1", "--candidate", value])).rejects.toMatchObject({ exitCode: 1 });
+    expect(cli.outputs.join("")).toContain("expected <name>=<path>");
+    expect(cli.runs).toEqual([]);
+  });
 });
 
 describe("calibrate", () => {
-  test("dispatches the file, budget, task, case IDs in order and concurrency", async () => {
+  test("dispatches the suite, budget, tasks and case IDs in order, judge, concurrency and repository", async () => {
     const cli = program();
-    await cli.parse(["calibrate", "calibration.json", "--budget-usd", "0.5", "--only", "notes", "--case", "good", "--case", "bad", "--concurrency", "2"]);
-    expect(cli.calibrations).toEqual([{ file: "calibration.json", budgetUSD: 0.5, only: "notes", cases: ["good", "bad"], concurrency: 2 }]);
+    await cli.parse(["calibrate", "suite.ts", "--budget-usd", "0.5", "--only", "notes", "--only", "docs", "--case", "good", "--case", "bad", "--concurrency", "2", "--judge", "azure/gpt", "--repo", "repo"]);
+    expect(cli.calibrations).toEqual([{ suite: "suite.ts", budgetUSD: 0.5, only: ["notes", "docs"], cases: ["good", "bad"], concurrency: 2, judge: { providerID: "azure", id: "gpt" }, repo: "repo" }]);
   });
 
   test.each([
-    [["calibrate", "calibration.json"]],
+    [["calibrate", "suite.ts"]],
     [["calibrate", "--budget-usd", "1"]],
-    [["calibrate", "calibration.json", "--budget-usd", "0"]],
-    [["calibrate", "calibration.json", "--budget-usd", "1", "--case", "Not An ID"]],
-    [["calibrate", "calibration.json", "--budget-usd", "1", "--concurrency", "0"]],
-    [["calibrate", "calibration.json", "--budget-usd", "1", "--repo", "repo"]],
+    [["calibrate", "suite.ts", "--budget-usd", "0"]],
+    [["calibrate", "suite.ts", "--budget-usd", "1", "--case", "Not An ID"]],
+    [["calibrate", "suite.ts", "--budget-usd", "1", "--concurrency", "0"]],
+    [["calibrate", "suite.ts", "--budget-usd", "1", "--harness", "opencode"]],
   ])("invalid inputs do not dispatch: %j", async (args) => {
     const cli = program();
     await expect(cli.parse(args)).rejects.toMatchObject({ exitCode: 1 });

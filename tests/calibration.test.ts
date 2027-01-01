@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
-import { calibrate, calibrateSuite } from "../src/calibration.ts";
+import { calibrate, calibrateSuite, suiteCalibration } from "../src/calibration.ts";
 import type { CalibrationEffects } from "../src/calibration.ts";
-import { CalibrationSuite } from "../src/models.ts";
+import { CalibrationSuite, Suite } from "../src/models.ts";
 import type { CalibrationExpectation, CalibrationSelection, Model, Rubric } from "../src/models.ts";
 import type { ModelCaller, SingleModelAccess } from "../src/model-calls.ts";
 
@@ -80,7 +80,7 @@ function hosts(call: ModelCaller) {
 }
 
 /** Calibrates the cases of `calibrating` that `selection` names against `judge`, within $1 unless it says otherwise. */
-const calibrateWith = (calibrating: CalibrationSuite, judge: ModelCaller, selection: Partial<Omit<CalibrationSelection, "file">> = {}, log = progress()) =>
+const calibrateWith = (calibrating: CalibrationSuite, judge: ModelCaller, selection: Partial<CalibrationSelection> = {}, log = progress()) =>
   calibrateSuite(calibrating, { budgetUSD: 1, ...selection }, new AbortController().signal, { openModelCaller: hosts(judge).open, progress: log.stream });
 
 const withCases = (cases: Array<unknown>, checks: Rubric["checks"] = rubric.checks) => ({ model, tasks: { notes: { rubric: { ...rubric, checks }, cases } } });
@@ -122,13 +122,14 @@ describe("calibrateSuite", () => {
   });
 
   test("selects one task's cases, and of those the named case IDs", async () => {
-    expect(await selectedIds({ only: "notes", cases: ["incomplete", "good"] })).toEqual(["notes/good", "notes/incomplete"]);
+    expect(await selectedIds({ only: ["notes"], cases: ["incomplete", "good"] })).toEqual(["notes/good", "notes/incomplete"]);
     expect(await selectedIds({ cases: ["good"] })).toEqual(["notes/good", "other/good"]);
+    expect(await selectedIds({ only: ["other", "notes"], cases: ["good"] })).toEqual(["notes/good", "other/good"]);
   });
 
   test("judges every case, compares it with its expectation and logs each verdict", async () => {
     const log = progress();
-    const result = await calibrateWith(suite, fakeJudge().caller, { only: "notes" }, log);
+    const result = await calibrateWith(suite, fakeJudge().caller, { only: ["notes"] }, log);
     expect(result).toMatchObject({ model, calibrated: true, totals: { cases: 3, matched: 3, mismatched: 0, errors: 0, stopped: false, overBudget: false } });
     expect(result.totals.spentUSD).toBeCloseTo(0.003);
     expect(result.results.map(({ caseId, verdict }) => [caseId, verdict.kind])).toEqual([["good", "matched"], ["imprecise", "matched"], ["incomplete", "matched"]]);
@@ -203,35 +204,32 @@ describe("expectations", () => {
   });
 });
 
-/** Effects reading `file` as the suite, recording the interrupt handler and whether it was removed. */
-function calibrationEffects(file = JSON.stringify(suiteInput)) {
+/** Effects recording the interrupt handler and whether it was removed, and each printed line. */
+function calibrationEffects() {
   const interrupts: Array<() => void> = [];
   const removed: Array<boolean> = [];
-  const value: CalibrationEffects = {
-    read: async (path) => {
-      expect(path).toBe("/calibration.json");
-      return file;
-    },
+  const printed: Array<string> = [];
+  const value: CalibrationEffects & { print: (line: string) => void } = {
+    print: (line) => void printed.push(line),
     progress: progress().stream,
     onInterrupt: (interrupt) => {
       interrupts.push(interrupt);
       return () => void removed.push(true);
     },
   };
-  return { value, interrupts, removed };
+  return { value, interrupts, removed, printed };
 }
 
 describe("calibrate", () => {
-  test("judges every case through one host for the file's model, releases it and prints the result once", async () => {
+  test("judges every case through one host for the suite's model, releases it and prints the result once", async () => {
     const judge = fakeJudge();
     const host = hosts(judge.caller);
-    const printed: Array<string> = [];
     const run = calibrationEffects();
-    const result = await calibrate({ file: "/calibration.json", budgetUSD: 1 }, host.open, (line) => printed.push(line), run.value);
+    const result = await calibrate(suite, { budgetUSD: 1 }, host.open, run.value);
     expect(host.opened).toEqual([model]);
     expect(host.released()).toBe(1);
     expect(judge.prompts).toHaveLength(4);
-    expect(printed.map((line) => JSON.parse(line) as unknown)).toEqual([result]);
+    expect(run.printed.map((line) => JSON.parse(line) as unknown)).toEqual([result]);
     expect(run.removed).toEqual([true]);
   });
 
@@ -251,7 +249,7 @@ describe("calibrate", () => {
       run.interrupts[0]?.();
       return aborted;
     });
-    const result = await calibrate({ file: "/calibration.json", budgetUSD: 1, concurrency: 1 }, host.open, () => {}, run.value);
+    const result = await calibrate(suite, { budgetUSD: 1, concurrency: 1 }, host.open, run.value);
     expect(calls).toBe(2);
     expect(result.results.map(({ verdict }) => verdict)).toEqual([
       { kind: "matched" },
@@ -264,21 +262,33 @@ describe("calibrate", () => {
   });
 
   test.each([
-    { name: "an unknown task", selection: { only: "missing" }, message: /no task with id missing; the calibration file declares notes, other/ },
+    { name: "an unknown task", selection: { only: ["missing"] }, message: /no task missing; the calibration suite declares notes, other/ },
     { name: "an unknown case", selection: { cases: ["missing"] }, message: /no case missing/ },
-    { name: "a case ID that is not in the selected task", selection: { only: "other", cases: ["imprecise"] }, message: /no case imprecise in task other/ },
+    { name: "a case ID that is not in the selected task", selection: { only: ["other"], cases: ["imprecise"] }, message: /no case imprecise in task other/ },
   ])("$name fails before opening a host", async ({ selection, message }) => {
     const host = hosts(fakeJudge().caller);
-    await expect(calibrate({ file: "/calibration.json", budgetUSD: 1, ...selection }, host.open, () => {}, calibrationEffects().value)).rejects.toThrow(message);
+    await expect(calibrate(suite, { budgetUSD: 1, ...selection }, host.open, calibrationEffects().value)).rejects.toThrow(message);
     expect(host.opened).toEqual([]);
   });
+});
 
-  test.each([
-    { name: "a file that is not JSON", file: "{ not json", message: /\/calibration\.json is not valid JSON/ },
-    { name: "a file that is not a calibration suite", file: JSON.stringify({ model, tasks: {} }), message: /\/calibration\.json is not a valid calibration file:[\s\S]*at least one task/ },
-  ])("$name fails before opening a host, naming the file and the problem", async ({ file, message }) => {
-    const host = hosts(fakeJudge().caller);
-    await expect(calibrate({ file: "/calibration.json", budgetUSD: 1 }, host.open, () => {}, calibrationEffects(file).value)).rejects.toThrow(message);
-    expect(host.opened).toEqual([]);
+const fixture = { baseCommit: "a".repeat(40), changeCommit: "b".repeat(40), exclude: [], baseEdits: [] };
+/** A suite task judged on `rubric`, with `calibration` cases when given. */
+const task = (calibration?: Array<object>) => ({ execution: { prompt: "Write.", withheld: [], outcome: { kind: "files", paths: ["note.md"] } }, judgment: rubric, target: 1, ...(calibration && { calibration }) });
+
+describe("suiteCalibration", () => {
+  const calibrated = Suite.parse({
+    problem: "Notes miss the change.",
+    fixture,
+    tasks: { notes: task(suiteInput.tasks.notes.cases), plain: task(), other: task(suiteInput.tasks.other.cases) },
+  });
+
+  test("compiles the calibrated tasks' cases with each task's own rubric and the judge model", () => {
+    expect(suiteCalibration(calibrated, model)).toEqual(suite);
+  });
+
+  test("refuses a selected task without calibration cases, and a suite without any", () => {
+    expect(() => suiteCalibration(calibrated, model, ["notes", "plain"])).toThrow(/task plain has no calibration cases/);
+    expect(() => suiteCalibration(Suite.parse({ problem: "Notes miss the change.", fixture, tasks: { plain: task() } }), model)).toThrow(/no task of the suite has calibration cases/);
   });
 });

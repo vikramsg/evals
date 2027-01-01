@@ -7,16 +7,16 @@ import type { ExperimentSteps } from "./experiment.ts";
 import { readContext, taskPaths } from "./fixture.ts";
 import type { FixturePlan, FixturePlanner } from "./fixture.ts";
 import { settleAll } from "./orchestration.ts";
-import type { ContextOptimization, ContextScore, FixtureSource, OptimizationResult, Proposal, Rubric, Trial, TrialExecution, TrialFeedback } from "./models.ts";
+import type { Context, ContextOptimization, ContextScore, FixtureSource, OptimizationResult, PermissionRule, Proposal, Rubric, Trial, TrialExecution, TrialFeedback } from "./models.ts";
 
-export type SearchTask = { id: string; execution: TrialExecution; fixture: FixtureSource; judgment: Rubric };
+/** A selected task as its trials run: its suite fixture and permissions resolved. */
+export type SearchTask = { id: string; execution: TrialExecution; fixture: FixtureSource; permissions: ReadonlyArray<PermissionRule>; judgment: Rubric };
 type StartingTask = { task: SearchTask; starting: FixturePlan };
 
 export type SearchPlan = {
-  /** The definition's problem, which the optimizer rewrites the context to address. */
+  /** The suite's problem, which the optimizer rewrites the context to address. */
   problem: string;
   tasks: ReadonlyArray<SearchTask>;
-  otherConsumers: ReadonlyArray<SearchTask>;
   optimization: ContextOptimization;
 };
 
@@ -26,16 +26,12 @@ async function startingTask(plan: FixturePlanner, task: SearchTask): Promise<Sta
 }
 
 async function prepareSearch(search: SearchPlan, plan: FixturePlanner) {
-  const { tasks, otherConsumers, optimization } = search;
-  const [starting, others] = await Promise.all([
-    Promise.all(tasks.map((task) => startingTask(plan, task))),
-    Promise.all(otherConsumers.map((task) => startingTask(plan, task))),
-  ]);
-  const members = [...starting, ...others];
-  const [contexts, ...remaining] = members.map(({ starting }) => optimization.editablePaths.map((path) => readContext(starting, path)));
+  const { tasks, optimization } = search;
+  const starting = await Promise.all(tasks.map((task) => startingTask(plan, task)));
+  const [contexts, ...remaining] = starting.map(({ starting }) => optimization.editablePaths.map((path) => readContext(starting, path)));
   const initial = JSON.stringify(contexts);
   if (contexts === undefined || remaining.some((candidate) => JSON.stringify(candidate) !== initial)) {
-    throw new Error(`the editable files must start the same in every task using the search: ${members.map(({ task }) => task.id).join(", ")}`);
+    throw new Error(`the editable files must start the same in every searched task: ${starting.map(({ task }) => task.id).join(", ")}`);
   }
   const forbidden = starting.flatMap(({ task, starting }) => taskPaths(starting, task.execution, contexts));
   return { starting, contexts, taskPaths: [...new Set(forbidden)].sort() };
@@ -127,8 +123,11 @@ async function prepareSearchTask(
   };
 }
 
-/** Freezes the optimization result before returning a change that a comparison can use. */
-export async function searchContext(search: SearchPlan, dir: string, effects: SearchEffects): Promise<OptimizationResult> {
+/**
+ * Searches for a context change and freezes the optimization result before returning it, with the starting contents of
+ * the editable files.
+ */
+export async function searchContext(search: SearchPlan, dir: string, effects: SearchEffects): Promise<{ result: OptimizationResult; contexts: ReadonlyArray<Context> }> {
   const prepared = await prepareSearch(search, effects.plan);
   const batches = join(dir, "search");
   await mkdir(batches, { recursive: true });
@@ -141,5 +140,5 @@ export async function searchContext(search: SearchPlan, dir: string, effects: Se
     evaluate: (proposal, examples) => evaluateSearchBatch(prepared.starting, examples, (task, slots) => prepareSearchTask(task, { slots, proposal, directory: batches }, effects)),
   });
   await writeFile(join(dir, "optimization.json"), JSON.stringify(result, null, 2), { flag: "wx" });
-  return result;
+  return { result, contexts: prepared.contexts };
 }

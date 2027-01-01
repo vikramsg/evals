@@ -112,6 +112,13 @@ describe("applyEdits", () => {
     expect(() => applyEdits(files, [{ kind: "modify", path: "a.md", find: "x", replace: "y" }])).toThrow(/exactly once/);
     expect(() => applyEdits(files, [{ kind: "modify", path: "a.md", find: "z", replace: "y" }])).toThrow(/exactly once/);
   });
+
+  test("applies a patch whose context matches, even where its text repeats, and refuses one whose context does not", () => {
+    const files = tree({ "a.md": "x\nx\ny\n" });
+    const patch = "--- a/a.md\n+++ b/a.md\n@@ -2,2 +2,2 @@\n x\n-y\n+z\n";
+    expect(text(applyEdits(files, [{ kind: "patch", path: "a.md", patch }]).get("a.md"))).toBe("x\nx\nz\n");
+    expect(() => applyEdits(tree({ "a.md": "x\nw\n" }), [{ kind: "patch", path: "a.md", patch }])).toThrow(/cannot patch a.md: its hunks do not apply/);
+  });
 });
 
 describe("readTree", () => {

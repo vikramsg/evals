@@ -7,10 +7,24 @@
 import { outcomeCostUSD } from "./execution.ts";
 import { judgmentCostUSD, passes, requiredCheckScore } from "./judgment.ts";
 import { settleAll } from "./orchestration.ts";
-import type { CandidateResult, CheckSummary, ContextScore, ExperimentResult, HoldoutResult, Judgment, Outcome, Rubric, Task, Trial, TrialFeedback, Variant, VariantSummary } from "./models.ts";
+import type { CandidateResult, CheckSummary, ContextScore, ExperimentResult, HoldoutResult, Judgment, Outcome, Rubric, Trial, TrialFeedback, Variant, VariantSummary } from "./models.ts";
+
+type CapturedOutcome = Extract<Outcome, { kind: "captured" }>;
 
 /** A captured outcome without its trial ID, as the judge gets it. */
-export type BlindOutcome = Omit<Extract<Outcome, { kind: "captured" }>, "trialId">;
+export type BlindOutcome = Omit<CapturedOutcome, "trialId">;
+
+/** A judgment under the blind ID it was made under. */
+type BlindJudgment = { blindId: string; judgment: Judgment };
+
+/** What an experiment compares on: the rubric its outcomes are judged on, its trials per variant and target pass rate. */
+export type ExperimentTask = { judgment: Rubric; trialsPerVariant: number; target: number };
+
+/**
+ * A trial an earlier invocation of the run already captured, with the scored judgment it got, if any. It does not run
+ * again; an unjudged one is judged under a fresh blind ID.
+ */
+export type PreservedTrial = { outcome: CapturedOutcome; judged?: BlindJudgment };
 
 /** How an experiment's trials run and are judged. Every trial and judgment is requested at once; each bounds its own concurrency. */
 export type ExperimentSteps = {
@@ -18,6 +32,8 @@ export type ExperimentSteps = {
   runTrial: (trial: Trial) => Promise<Outcome>;
   /** Judges one captured outcome under a blind ID. */
   judge: (blindId: string, outcome: BlindOutcome) => Promise<Judgment>;
+  /** Persists one trial's judgment as soon as it is made, so a resumed run keeps it. */
+  recordJudgment: (trialId: string, judged: BlindJudgment) => Promise<void>;
   /** Persists the judgments; called once, before they are matched to variants. */
   freeze: (judgments: ReadonlyArray<Judgment>) => Promise<void>;
   /** A fresh blind ID, unrelated to the trial or its variant. */
@@ -72,8 +88,8 @@ function variantSummary(rubric: Rubric, trials: ReadonlyArray<Trial>, { assignme
  * or the baseline without a captured outcome or a scored judgment makes that candidate's comparison `incomplete`;
  * otherwise it is `accepted` when its pass rate is strictly higher than the baseline's and at least the target.
  */
-function summarize(experimentId: string, task: Pick<Task, "judgment" | "experiment">, trials: ReadonlyArray<Trial>, judged: Judged): ExperimentResult {
-  const { target } = task.experiment;
+function summarize(experimentId: string, task: ExperimentTask, trials: ReadonlyArray<Trial>, judged: Judged): ExperimentResult {
+  const { target } = task;
   const baseline = variantSummary(task.judgment, trials, judged, "baseline");
   const names = [...new Set(trials.flatMap((trial) => (trial.variant === "baseline" ? [] : [trial.variant])))];
   const candidates = Object.fromEntries(
@@ -97,14 +113,10 @@ function comparePassRates(baseline: number | null, candidate: number | null, tar
 const pool = (summaries: ReadonlyArray<VariantSummary | undefined>) =>
   summaries.reduce((sum, summary) => ({ trials: sum.trials + (summary?.trials ?? 0), passes: sum.passes + (summary?.passes ?? 0) }), { trials: 0, passes: 0 });
 
-/** The result of a candidate whose search selected no change: nothing ran for it, and it is not accepted. */
-export const notCompared: CandidateResult = { trials: 0, scored: 0, passes: 0, passRate: null, checks: {}, decision: "not-accepted" };
-
 /**
  * Pools the holdout tasks' results per candidate: a candidate is accepted when it passes strictly more holdout trials
  * than the baseline. A holdout task without a complete comparison for the candidate, or without any result for it,
- * makes its decision `incomplete`, and so does a mix of compared tasks and tasks whose search selected no change; when
- * none was compared it is `not-accepted`.
+ * makes its decision `incomplete`.
  */
 export function poolHoldout(tasks: ReadonlyArray<string>, results: ReadonlyMap<string, ExperimentResult>): HoldoutResult {
   const ran = tasks.map((id) => results.get(id));
@@ -124,11 +136,6 @@ function holdoutDecision(entries: ReadonlyArray<CandidateResult | undefined>, pa
   if (entries.some((entry) => entry === undefined || entry.decision === "incomplete")) {
     return "incomplete";
   }
-  // Only `notCompared` has no trials: every experiment runs at least one per variant.
-  const compared = entries.filter((entry) => entry?.trials !== 0).length;
-  if (compared > 0 && compared < entries.length) {
-    return "incomplete";
-  }
   return passes > baseline ? "accepted" : "not-accepted";
 }
 
@@ -138,6 +145,14 @@ type Judged = { assignment: Record<string, string>; judgments: Array<Judgment> }
 type Blind = { blindId: string; trialId: string; judgment: Judgment };
 /** How one trial ended, with its judgment when it was captured and judged. */
 type Ran = { outcome: Outcome; blind?: Blind };
+
+/** Judges a captured outcome under a fresh blind ID and records the judgment. */
+async function judgeOutcome({ trialId, ...blind }: CapturedOutcome, steps: ExperimentSteps): Promise<Blind> {
+  const blindId = steps.blindId();
+  const judgment = await steps.judge(blindId, blind);
+  await steps.recordJudgment(trialId, { blindId, judgment });
+  return { blindId, trialId, judgment };
+}
 
 /**
  * Runs `trial` and, once its outcome is captured, judges it under a fresh blind ID. With `halt`, a trial without an
@@ -152,9 +167,12 @@ async function runThenJudge(trial: Trial, steps: ExperimentSteps, halt?: AbortCo
   if (halt?.signal.aborted) {
     return { outcome };
   }
-  const blindId = steps.blindId();
-  const { trialId, ...blind } = outcome;
-  return { outcome, blind: { blindId, trialId, judgment: await steps.judge(blindId, blind) } };
+  return { outcome, blind: await judgeOutcome(outcome, steps) };
+}
+
+/** A preserved trial's outcome, with its judgment kept or, when it has none, made now. */
+async function judgePreserved(trial: Trial, { outcome, judged }: PreservedTrial, steps: ExperimentSteps): Promise<Ran> {
+  return { outcome, blind: judged ? { ...judged, trialId: trial.id } : await judgeOutcome(outcome, steps) };
 }
 
 /** Freezes the judgments of `ran` in a shuffled order, then matches each blind ID to its trial. */
@@ -165,26 +183,30 @@ async function freezeBlind(ran: ReadonlyArray<Ran>, steps: ExperimentSteps): Pro
   return { assignment: Object.fromEntries(blinded.map(({ blindId, trialId }) => [blindId, trialId])), judgments };
 }
 
+/** The trials of the experiment with ID `experimentId`: `trialsPerVariant` of the baseline and of each of `candidates`. */
+export function experimentTrials(experimentId: string, trialsPerVariant: number, candidates: ReadonlyArray<string>): Array<Trial> {
+  return ["baseline", ...candidates].flatMap((variant) =>
+    Array.from({ length: trialsPerVariant }, (_, index): Trial => ({ id: `${experimentId}-${variant}-${index}`, experimentId, variant, index })),
+  );
+}
+
 /**
  * Runs the experiment of the task with ID `experimentId`: the baseline and each of `candidates`, or the baseline alone
- * when there are none. How its trials run is up to `steps`.
+ * when there are none. How its trials run is up to `steps`. Trials in `preserved` do not run again; they come first in
+ * the order, and the others follow shuffled.
  */
 export async function runExperiment(
   experimentId: string,
-  task: Pick<Task, "judgment" | "experiment">,
-  candidates: ReadonlyArray<string>,
+  task: ExperimentTask,
+  { candidates, preserved = new Map() }: { candidates: ReadonlyArray<string>; preserved?: ReadonlyMap<string, PreservedTrial> },
   steps: ExperimentSteps,
 ): Promise<ExperimentRun> {
-  const trials = ["baseline", ...candidates].flatMap((variant) =>
-    Array.from({ length: task.experiment.trialsPerVariant }, (_, index): Trial => ({
-      id: `${experimentId}-${variant}-${index}`,
-      experimentId,
-      variant,
-      index,
-    })),
-  );
-  const order = shuffle(trials, steps.random);
-  const ran = await settleAll(order.map((trial) => runThenJudge(trial, steps)));
+  const trials = experimentTrials(experimentId, task.trialsPerVariant, candidates);
+  const order = [...trials.filter(({ id }) => preserved.has(id)), ...shuffle(trials.filter(({ id }) => !preserved.has(id)), steps.random)];
+  const ran = await settleAll(order.map((trial) => {
+    const kept = preserved.get(trial.id);
+    return kept ? judgePreserved(trial, kept, steps) : runThenJudge(trial, steps);
+  }));
   const outcomes = ran.map(({ outcome }) => outcome);
   const { assignment, judgments } = await freezeBlind(ran, steps);
   return { trials, order: order.map((trial) => trial.id), outcomes, assignment, judgments, result: summarize(experimentId, task, trials, { assignment, judgments }) };

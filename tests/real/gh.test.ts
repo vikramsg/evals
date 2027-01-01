@@ -10,7 +10,7 @@ import { hostGit } from "../../src/fixture.ts";
 import type { FixturePlan } from "../../src/fixture.ts";
 import { ghStandIn } from "../../src/gh.ts";
 import type { Trial } from "../../src/models.ts";
-import { startRealHost } from "./host.ts";
+import { denyQuestions, startRealHost } from "./host.ts";
 
 let real: Awaited<ReturnType<typeof startRealHost>>;
 beforeAll(async () => {
@@ -32,7 +32,7 @@ function run(id: string) {
   return runTrial(
     { runner: real.host, git: hostGit(real.repository, process.env) },
     { id, experimentId: "real", variant: "baseline", index: 0 } satisfies Trial,
-    { prompt: "Open the pull request.", stopCondition: { kind: "file-created", path: pullRequest }, outcome: { kind: "files", paths: [pullRequest] }, standIns: [gh], plan, timeoutMs: 120_000 },
+    { prompt: "Open the pull request.", permissions: denyQuestions, stopCondition: { kind: "file-created", path: pullRequest }, outcome: { kind: "files", paths: [pullRequest] }, standIns: [gh], plan, timeoutMs: 120_000 },
     AbortSignal.timeout(150_000),
   ).then(({ outcome }) => outcome);
 }

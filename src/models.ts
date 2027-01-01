@@ -1,6 +1,6 @@
 /**
  * Data models for context evaluations. Each schema validates and serializes one value that crosses a boundary: the
- * experiment definition, the resolved run configuration, what a trial produced, and what a judge decided. Workflow logic lives in the modules that act.
+ * suite, the resolved run configuration, what a trial produced, and what a judge decided. Workflow logic lives in the modules that act.
  */
 import { z } from "zod";
 
@@ -23,11 +23,15 @@ export const FixturePath = z
   );
 export type FixturePath = z.infer<typeof FixturePath>;
 
-/** One edit to a fixture file. `modify` replaces a unique match; an empty `find` requires an empty file. */
+/**
+ * One edit to a fixture file. `modify` replaces a unique match; an empty `find` requires an empty file. `patch` applies
+ * a one-file unified diff whose context lines must match exactly.
+ */
 export const FileEdit = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("add"), path: FixturePath, content: z.string(), executable: z.boolean().optional() }),
   z.object({ kind: z.literal("modify"), path: FixturePath, find: z.string(), replace: z.string() }),
   z.object({ kind: z.literal("delete"), path: FixturePath }),
+  z.object({ kind: z.literal("patch"), path: FixturePath, patch: z.string().min(1) }),
 ]);
 export type FileEdit = z.infer<typeof FileEdit>;
 
@@ -110,20 +114,40 @@ export const PermissionRule = z.object({
 });
 export type PermissionRule = z.infer<typeof PermissionRule>;
 
+/**
+ * A model given as `<providerID>/<model ID>`, optionally followed by `#<variant>`, such as `azure/gpt-6.2-sol#high`. The
+ * model ID may contain `/`.
+ */
+export const ModelSpec = z
+  .string()
+  .regex(/^[^/#]+\/[^#]+(#.+)?$/, "must be <provider>/<model> or <provider>/<model>#<variant>")
+  .transform((spec) => {
+    const slash = spec.indexOf("/");
+    const hash = spec.indexOf("#");
+    const providerID = spec.slice(0, slash);
+    return hash === -1 ? { providerID, id: spec.slice(slash + 1) } : { providerID, id: spec.slice(slash + 1, hash), variant: spec.slice(hash + 1) };
+  });
+
+/** Sessions at once unless the command sets `--concurrency`; omitted means the harness's own default. */
+const HarnessConcurrency = z.int().positive().optional();
+
 /** Task sessions run as an OpenCode agent on `model`, inside the sandbox runtime. */
-export const OpenCodeHarness = z.strictObject({ kind: z.literal("opencode"), model: Model, agent: z.string().min(1), permissions: z.array(PermissionRule) });
+export const OpenCodeHarness = z.strictObject({ kind: z.literal("opencode"), model: Model, agent: z.string().min(1), concurrency: HarnessConcurrency });
 export type OpenCodeHarness = z.infer<typeof OpenCodeHarness>;
 
 /**
  * Task sessions run in the Antigravity CLI (`agy acp`) on the host under agy's own sandbox. `model` is an agy model ID,
  * such as `gemini-4-neon-high`, which names its thinking level.
  */
-export const AgyHarness = z.strictObject({ kind: z.literal("agy"), model: z.string().min(1), permissions: z.array(PermissionRule) });
+export const AgyHarness = z.strictObject({ kind: z.literal("agy"), model: z.string().min(1), concurrency: HarnessConcurrency });
 export type AgyHarness = z.infer<typeof AgyHarness>;
 
-/** The agent program every task session runs, with its model and permissions. Held fixed across variants. */
-export const ExecutionHarness = z.discriminatedUnion("kind", [OpenCodeHarness, AgyHarness]);
-export type ExecutionHarness = z.infer<typeof ExecutionHarness>;
+/** The agent program every task session runs, with its model. Held fixed across variants. */
+export const HarnessProfile = z.discriminatedUnion("kind", [OpenCodeHarness, AgyHarness]);
+export type HarnessProfile = z.infer<typeof HarnessProfile>;
+
+/** A harness profile's key in the evals config, which `--harness` names. */
+export const HarnessName = z.string().regex(/^[a-z0-9-]+$/);
 
 /** A judge-only reference outcome, such as the commit the maintainers accepted. Agents never see it. */
 export const Reference = z.object({ acceptedCommit: CommitId });
@@ -164,9 +188,9 @@ export type Rubric = z.infer<typeof Rubric>;
 
 /**
  * A search for the context change instead of a given one. Each proposal edits only `editablePaths`, starting from the
- * fixture's files, and runs on `trialsPerProposal` fresh trials of each task it searches on. The environment's model
- * writes the proposals, billed at the cost OpenCode reports. Search scores only select a change; the experiment then compares it afresh.
- * Each task's trial slot is one search example.
+ * fixture's files, and runs on `trialsPerProposal` fresh trials of each task it searches on. The judge model writes
+ * the proposals, billed at the cost OpenCode reports. Search scores only select a change; `evals compare` then compares
+ * it afresh. Each task's trial slot is one search example.
  */
 export const ContextOptimization = z.strictObject({
   maxProposals: z.int().positive(),
@@ -222,7 +246,7 @@ const trialShape = {
   outcome: OutcomeSpec,
   /** Omitted means `completion`. */
   stopCondition: StopCondition.optional(),
-  /** The task's own fixture source; omitted means the definition's. */
+  /** The task's own fixture source; omitted means the suite's. */
   fixture: FixtureSource.optional(),
   /** Earlier turns, alternating and starting with `user`; `prompt` is the user turn after the last assistant turn. */
   seed: z
@@ -250,153 +274,11 @@ const trialShape = {
 export const TrialExecution = z.strictObject(trialShape);
 export type TrialExecution = z.infer<typeof TrialExecution>;
 
-/**
- * One candidate context: a given context change, an optimization that searches for one, or the change the
- * definition's `search` selects.
- */
-export const Candidate = z.union([
-  z.strictObject({ contextChange: ContextChange }),
-  z.strictObject({ optimization: ContextOptimization }).refine(({ optimization }) => optimization.trialsPerProposal >= 2, "a one-task search needs at least two trials per proposal"),
-  z.strictObject({ search: z.literal("definition") }),
-]);
-export type Candidate = z.infer<typeof Candidate>;
+/** A task's key in a suite or a calibration suite. */
+export const TaskId = z.string().regex(/^[a-z0-9-]+$/);
 
-/** How a task's trials run, and the candidate contexts its experiment compares with the starting context. */
-export const TaskExecution = z
-  .strictObject({ ...trialShape, candidates: z.record(CandidateName, Candidate) })
-  .refine(
-    // A proposal must not write the outcome it is scored on, nor a file the task withholds from the agent.
-    ({ candidates, withheld, outcome }) => Object.values(candidates).every((candidate) =>
-      !("optimization" in candidate) || candidate.optimization.editablePaths.every((path) => !withheld.includes(path) && !(outcome.paths ?? []).includes(path))),
-    "editable paths must not be the task's outcome files or withheld files",
-  );
-export type TaskExecution = z.infer<typeof TaskExecution>;
-
-export const TaskExperiment = z.object({
-  trialsPerVariant: z.int().positive(),
-  /** The pass rate a candidate must reach, an experiment input rather than a measured value. */
-  target: z.number().gt(0).lte(1),
-});
-
-/** One task: how its trials run, how their outcomes are judged, and how many trials the comparison needs. */
-export const Task = z.object({ execution: TaskExecution, judgment: Rubric, experiment: TaskExperiment });
-export type Task = z.infer<typeof Task>;
-
-/** A task's key in a definition or a calibration suite. */
-export const TaskId = z
-  .string()
-  .regex(/^[a-z0-9-]+$/)
-  .refine((id) => id !== "shared-search", "`shared-search` names the definition search's output directory");
-
-/**
- * One search for a context change across `tasks`: each example is one task's trial slot, and the selected change
- * then runs as every candidate `{ search: "definition" }`.
- */
-export const DefinitionSearch = z
-  .object({ tasks: z.array(TaskId).min(1), optimization: ContextOptimization })
-  .refine(({ tasks }) => new Set(tasks).size === tasks.length, "search task IDs must be unique")
-  .refine(({ tasks, optimization }) => tasks.length * optimization.trialsPerProposal >= 2, "a search needs at least two examples: tasks times trials per proposal");
-export type DefinitionSearch = z.infer<typeof DefinitionSearch>;
-
-/**
- * Tasks whose results decide together whether each candidate is accepted: their passes are pooled, and a candidate
- * must pass strictly more of them than the baseline. Each task's own decisions are still reported.
- */
-export const Holdout = z
-  .array(TaskId)
-  .min(1)
-  .refine((tasks) => new Set(tasks).size === tasks.length, "holdout task IDs must be unique");
-
-/** What every judge call and optimizer call of a run uses: `model` judges and writes proposals. */
-export const Environment = z.strictObject({ model: Model });
-
-/** What agents do wrong, the failure an experiment tests context changes against, in one or two plain sentences. */
+/** What agents do wrong, the failure a suite tests context changes against, in one or two plain sentences. */
 const Problem = z.string().trim().min(1);
-
-/** A definition's fields, before the checks across its search, holdout and tasks. */
-const DefinitionObject = z.object({
-  problem: Problem,
-  environment: Environment,
-  execution: z.object({ harness: ExecutionHarness, fixture: FixtureSource }),
-  judgment: z.object({ reference: Reference.optional() }),
-  search: DefinitionSearch.optional(),
-  holdout: Holdout.optional(),
-  tasks: z.record(TaskId, Task).refine((tasks) => Object.keys(tasks).length > 0, "a definition needs at least one task"),
-});
-
-/**
- * What an experiment definition's default export resolves to: the problem it tests, the parts every task shares, and
- * the tasks by ID.
- */
-export const Definition = DefinitionObject.superRefine(({ search, holdout, tasks }, context) => {
-  const entries = Object.entries(tasks);
-  // The tasks with a candidate that runs the definition's search.
-  const shared = entries.filter(([, task]) => Object.values(task.execution.candidates).some((candidate) => "search" in candidate));
-  const searched = search?.tasks ?? [];
-  const editable = search?.optimization.editablePaths ?? [];
-  const issues = [
-    ...entries.filter(([, task]) => Object.keys(task.execution.candidates).length === 0).map(([id]) => `task ${id} needs at least one candidate`),
-    ...(shared.length > 0 && !search ? ["a candidate that runs the definition's search needs the definition's search"] : []),
-    ...searched.filter((id) => !shared.some(([sharedId]) => sharedId === id)).map((id) => `search task ${id} must be a task with a candidate that runs the definition's search`),
-    // The selected change runs in every task with such a candidate, not only the tasks the search runs on.
-    ...shared
-      .filter(([, { execution }]) => editable.some((path) => execution.withheld.includes(path) || (execution.outcome.paths ?? []).includes(path)))
-      .map(([id]) => `editable paths must not be task ${id}'s outcome files or withheld files`),
-    ...(holdout ?? []).filter((id) => !tasks[id] || searched.includes(id)).map((id) => `holdout task ${id} must be a task the search does not run on`),
-  ];
-  for (const message of issues) {
-    context.addIssue({ code: "custom", message });
-  }
-});
-export type Definition = z.infer<typeof Definition>;
-export type DefinitionInput = z.input<typeof Definition>;
-
-export const RunId = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{6}Z$/).brand<"RunId">();
-export type RunId = z.infer<typeof RunId>;
-
-/**
- * The resolved configuration of one run, written to the run's `run.json`: the definition's problem, its shared parts
- * with the limits the run applied, and the selected tasks, with the candidates the run compares, their checks but without the
- * judge's materials or example, which the definition rebuilds from its commits. A task with no candidates runs its
- * baseline only. Credentials are never part of it.
- */
-export const RunConfiguration = z.object({
-  run: z.object({ id: RunId, started: z.iso.datetime(), definition: z.object({ path: z.string() }) }),
-  problem: Problem,
-  environment: z.object({
-    runtime: z.object({ platform: z.string(), node: z.string() }),
-    model: Model,
-  }),
-  execution: z.object({ harness: ExecutionHarness, sessionTimeoutMinutes: z.number().positive(), maxStepsPerSession: z.int().positive(), fixture: FixtureSource }),
-  judgment: z.object({
-    judgmentTimeoutMinutes: z.number().positive(),
-    judgmentsPerOutcome: z.literal(1),
-    reference: Reference.optional(),
-  }),
-  experiment: z.object({
-    orchestration: z.object({ concurrency: z.int().positive(), order: z.literal("shuffled"), budgetUSD: z.number().positive() }),
-    /** A candidate is accepted when its pass rate is strictly higher than the baseline's and at least the target. */
-    acceptance: z.literal("higher-than-baseline-and-at-least-target"),
-    search: DefinitionSearch.optional(),
-    holdout: Holdout.optional(),
-  }),
-  tasks: z.record(
-    TaskId,
-    z.object({
-      execution: TaskExecution,
-      judgment: z.object({
-        checks: z.object({
-          required: z.array(z.string()),
-          reported: z.array(z.string()),
-          precision: z.array(z.string()),
-          recall: z.array(z.string()),
-        }),
-      }),
-      experiment: TaskExperiment,
-    }),
-  ),
-});
-export type RunConfiguration = z.infer<typeof RunConfiguration>;
 
 /** The starting content of one context file an optimization may change: the fixture's file after its base edits. */
 export const Context = z.object({ path: FixturePath, content: z.string() });
@@ -441,18 +323,6 @@ export const OptimizationResult = z.object({
   cost: z.object({ searchUSD: z.number(), optimizerUSD: z.number(), trials: z.int(), optimizerCalls: z.int() }),
 });
 export type OptimizationResult = z.infer<typeof OptimizationResult>;
-
-/** The finalized run artifact, including its stop status and measured costs. */
-export const RunRecord = RunConfiguration.extend({
-  run: RunConfiguration.shape.run.extend({ finished: z.iso.datetime() }),
-  totals: z.object({
-    spentUSD: z.number(),
-    stopped: z.boolean(),
-    overBudget: z.boolean(),
-    searches: z.record(z.string(), OptimizationResult.shape.cost.extend({ selected: z.boolean() })).optional(),
-  }),
-});
-export type RunRecord = z.infer<typeof RunRecord>;
 
 export const Trial = z.object({ id: z.string(), experimentId: z.string(), variant: Variant, index: z.int().nonnegative() });
 export type Trial = z.infer<typeof Trial>;
@@ -629,6 +499,163 @@ export const CalibrationSuite = z.strictObject({
 });
 export type CalibrationSuite = z.infer<typeof CalibrationSuite>;
 
+/** How a suite task's trials run: the trial itself and permission rules added after the suite's. */
+export const SuiteTaskExecution = TrialExecution.extend({ permissions: z.array(PermissionRule).optional() });
+
+/**
+ * One task of a suite: how its trials run, how their outcomes are judged, the known submissions that calibrate its
+ * rubric, the pass rate a candidate must reach, and how many trials per variant `evals compare` runs.
+ */
+export const SuiteTask = z
+  .strictObject({
+    execution: SuiteTaskExecution,
+    judgment: Rubric,
+    /** Known submissions for this task's rubric and the verdict each expects, which `evals calibrate` judges. */
+    calibration: z.array(CalibrationEntry).min(1).optional(),
+    /** The pass rate a candidate must reach, an input rather than a measured value. */
+    target: z.number().gt(0).lte(1),
+    /** Trials per variant of `evals compare`; omitted means 5. `evals pilot` runs 3 unless `--trials` says otherwise. */
+    trialsPerVariant: z.int().positive().optional(),
+  })
+  .superRefine(({ judgment, calibration }, context) => {
+    if (calibration === undefined) {
+      return;
+    }
+    const checked = CalibrationTask.safeParse({ rubric: judgment, cases: calibration });
+    for (const issue of checked.success ? [] : checked.error.issues) {
+      context.addIssue({ code: "custom", path: ["calibration", ...issue.path.slice(1)], message: issue.message });
+    }
+  });
+export type SuiteTask = z.infer<typeof SuiteTask>;
+
+/**
+ * Tasks kept out of search, whose results decide together whether each candidate is accepted: their passes are pooled,
+ * and a candidate must pass strictly more of them than the baseline. Each task's own decisions are still reported.
+ */
+export const Holdout = z
+  .array(TaskId)
+  .min(1)
+  .refine((tasks) => new Set(tasks).size === tasks.length, "holdout task IDs must be unique");
+
+/** A suite's fields, before the checks across its fixture, search, holdout and tasks. */
+const SuiteObject = z.strictObject({
+  problem: Problem,
+  /** The fixture source of every task that names none of its own. */
+  fixture: FixtureSource.optional(),
+  /** Permission rules of every task session; a task's own rules come after them, and the last matching rule wins. */
+  permissions: z.array(PermissionRule).optional(),
+  /** A judge-only reference outcome every judgment may use. */
+  reference: Reference.optional(),
+  holdout: Holdout.optional(),
+  /** How `evals search` searches for a context change on the suite's non-holdout tasks. */
+  search: ContextOptimization.optional(),
+  tasks: z.record(TaskId, SuiteTask).refine((tasks) => Object.keys(tasks).length > 0, "a suite needs at least one task"),
+});
+
+/**
+ * What a suite module's default export resolves to: what a context change is measured against. The harness, the judge
+ * model and the candidates are not part of it; the evals config and the command give them.
+ */
+export const Suite = SuiteObject.superRefine(({ fixture, holdout, search, tasks }, context) => {
+  const entries = Object.entries(tasks);
+  const editable = search?.editablePaths ?? [];
+  const issues = [
+    ...entries.filter(([, task]) => !fixture && !task.execution.fixture).map(([id]) => `task ${id} needs a fixture: give the suite's or its own`),
+    ...(holdout ?? []).filter((id) => !Object.hasOwn(tasks, id)).map((id) => `holdout task ${id} is not a task of the suite`),
+    // A proposal must not write the outcome it is scored on, nor a file the task withholds from the agent.
+    ...entries
+      .filter(([, { execution }]) => editable.some((path) => execution.withheld.includes(path) || (execution.outcome.paths ?? []).includes(path)))
+      .map(([id]) => `editable paths must not be task ${id}'s outcome files or withheld files`),
+  ];
+  for (const message of issues) {
+    context.addIssue({ code: "custom", message });
+  }
+});
+export type Suite = z.infer<typeof Suite>;
+export type SuiteInput = z.input<typeof Suite>;
+
+/** A run's directory name: its UTC start time to the second and four random hex digits, such as `2026-12-29T175500Z-a3f9`. */
+export const RunId = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{6}Z-[0-9a-f]{4}$/).brand<"RunId">();
+export type RunId = z.infer<typeof RunId>;
+
+/** A selected task as a run runs it: its suite fixture and permissions resolved. */
+const ResolvedTaskExecution = TrialExecution.extend({ fixture: FixtureSource, permissions: z.array(PermissionRule) });
+
+const RecordedChecks = z.object({
+  checks: z.object({ required: z.array(z.string()), reported: z.array(z.string()), precision: z.array(z.string()), recall: z.array(z.string()) }),
+});
+
+/** A selected task in `run.json`: its checks, but not the judge's materials or example, which the suite rebuilds. */
+const SearchedTask = z.object({ execution: ResolvedTaskExecution, judgment: RecordedChecks });
+const ComparedTask = SearchedTask.extend({ experiment: z.object({ trialsPerVariant: z.int().positive(), target: z.number().gt(0).lte(1) }) });
+
+/** What every command's `run.json` records. Credentials are never part of it. */
+const runShape = {
+  run: z.object({ id: RunId, started: z.iso.datetime(), suite: z.object({ path: z.string() }), harness: HarnessName }),
+  problem: Problem,
+  environment: z.object({ runtime: z.object({ platform: z.string(), node: z.string() }), model: Model }),
+  execution: z.object({ harness: HarnessProfile, sessionTimeoutMinutes: z.number().positive(), maxStepsPerSession: z.int().positive() }),
+  judgment: z.object({ judgmentTimeoutMinutes: z.number().positive(), judgmentsPerOutcome: z.literal(1), reference: Reference.optional() }),
+};
+
+const comparisonShape = {
+  experiment: z.object({
+    order: z.literal("shuffled"),
+    /** A candidate is accepted when its pass rate is strictly higher than the baseline's and at least the target. */
+    acceptance: z.literal("higher-than-baseline-and-at-least-target"),
+    /** Present when every holdout task is selected, so the run pools their results. */
+    holdout: Holdout.optional(),
+  }),
+  tasks: z.record(TaskId, ComparedTask),
+};
+
+/** A candidate a comparison runs: the file it was read from and the context change it holds. */
+export const CandidateRecord = z.object({ source: z.string(), contextChange: ContextChange });
+export type CandidateRecord = z.infer<typeof CandidateRecord>;
+
+/**
+ * The resolved configuration of one run, written to its `run.json` when it starts: `pilot` runs the baseline alone,
+ * `compare` the baseline and each candidate, `search` searches for a context change.
+ */
+export const RunConfiguration = z.discriminatedUnion("command", [
+  z.object({ command: z.literal("pilot"), ...runShape, ...comparisonShape }),
+  z.object({ command: z.literal("compare"), ...runShape, ...comparisonShape, candidates: z.record(CandidateName, CandidateRecord) }),
+  z.object({ command: z.literal("search"), ...runShape, search: ContextOptimization, tasks: z.record(TaskId, SearchedTask) }),
+]);
+export type RunConfiguration = z.infer<typeof RunConfiguration>;
+
+const invocationStart = { started: z.iso.datetime(), budgetUSD: z.number().positive(), concurrency: z.int().positive() };
+const RunStop = z.object({ spentUSD: z.number(), stopped: z.boolean(), overBudget: z.boolean() });
+
+/**
+ * One command invocation that worked on a run: the first, and one per `--resume`. A `started` invocation that is not
+ * the last ended without recording its spending, such as a crashed process.
+ */
+export const Invocation = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("started"), ...invocationStart }),
+  z.object({ status: z.literal("finished"), ...invocationStart, finished: z.iso.datetime(), ...RunStop.shape }),
+]);
+export type Invocation = z.infer<typeof Invocation>;
+
+const RunState = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("started"), invocations: z.array(Invocation).min(1) }),
+  z.object({
+    status: z.literal("finished"),
+    finished: z.iso.datetime(),
+    invocations: z.array(Invocation).min(1),
+    /** The spending of every finished invocation together, and how the last one stopped. */
+    totals: RunStop.extend({ search: OptimizationResult.shape.cost.extend({ selected: z.boolean() }).optional() }),
+  }),
+]);
+
+/** A run's `run.json`: its configuration, and whether its last invocation is still working or has finished. */
+export const RunRecord = z.intersection(RunConfiguration, RunState);
+export type RunRecord = z.infer<typeof RunRecord>;
+
+/** A recorded run as `GET /api/run` lists it. */
+export const RunSummary = runShape.run.extend({ command: z.enum(["pilot", "compare", "search"]), status: z.enum(["started", "finished"]) });
+export type RunSummary = z.infer<typeof RunSummary>;
+
 /** One calibration entry composed with its task's rubric into the case the judge scores. */
 export const CalibrationCase = z.strictObject({ taskId: TaskId, id: CaseId, case: Case, expect: CalibrationExpectation });
 export type CalibrationCase = z.infer<typeof CalibrationCase>;
@@ -693,8 +720,7 @@ const Decision = z.enum(["accepted", "not-accepted", "incomplete"]);
 /**
  * One candidate's decision against the shared baseline. `incomplete` means a trial of the candidate or the baseline
  * has no outcome or no judgment, so they cannot be compared; `accepted` means the candidate's observed pass rate is
- * strictly higher and meets the target. `not-accepted` with no trials means its search selected no change, so no
- * comparison ran.
+ * strictly higher and meets the target.
  */
 export const CandidateResult = VariantSummary.extend({ decision: Decision });
 export type CandidateResult = z.infer<typeof CandidateResult>;
@@ -711,9 +737,8 @@ export type ExperimentResult = z.infer<typeof ExperimentResult>;
 const Pooled = z.object({ trials: z.int(), passes: z.int() });
 
 /**
- * The pooled decision over a definition's holdout tasks, per candidate name. A candidate's decision is `incomplete`
- * when a holdout task has no result for it or an incomplete one. A task whose search selected no change has a
- * `not-accepted` result with no trials, so it pools no passes.
+ * The pooled decision over a suite's holdout tasks, per candidate name. A candidate's decision is `incomplete` when a
+ * holdout task has no result for it or an incomplete one.
  */
 export const HoldoutResult = z.object({
   tasks: z.array(z.string()),
@@ -724,32 +749,61 @@ export type HoldoutResult = z.infer<typeof HoldoutResult>;
 
 export const Nonblank = z.string().refine((value) => value.trim() !== "", "must not be empty");
 
-export const CandidateSelection = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("all") }),
-  z.object({ kind: z.literal("named"), names: z.array(Nonblank).min(1).readonly() }),
-  z.object({ kind: z.literal("baseline-only") }),
-]);
-export type CandidateSelection = z.infer<typeof CandidateSelection>;
+/** Which tasks a command runs: every task, the named ones, or the suite's search or holdout tasks. */
+const AllTasks = z.object({ kind: z.literal("all") });
+const OnlyTasks = z.object({ kind: z.literal("only"), ids: z.array(TaskId).min(1).readonly() });
+export const TaskSelection = z.discriminatedUnion("kind", [AllTasks, OnlyTasks, z.object({ kind: z.literal("split"), split: z.enum(["search", "holdout"]) })]);
+export type TaskSelection = z.infer<typeof TaskSelection>;
 
-export const RunSelection = z.object({
-  definition: Nonblank,
+/** A candidate's name and the context change file it is read from. */
+const CandidateSource = z.object({ name: CandidateName, path: Nonblank });
+
+/** A `--candidate <name>=<path>`, split at its first `=` into a {@link CandidateSource}. */
+export const CandidateSpec = z
+  .string()
+  .regex(/^[^=]+=.+$/, "expected <name>=<path>")
+  .transform((spec) => ({ name: spec.slice(0, spec.indexOf("=")), path: spec.slice(spec.indexOf("=") + 1) }))
+  .pipe(CandidateSource);
+
+/** What every command that runs task sessions takes, with the `--repo` and `--out` paths as given. */
+const commandShape = {
+  suite: Nonblank,
   budgetUSD: z.number().positive(),
-  only: Nonblank.optional(),
-  trials: z.int().positive().optional(),
-  candidates: CandidateSelection,
+  harness: HarnessName.optional(),
   concurrency: z.int().positive().optional(),
-});
-export type RunSelection = z.infer<typeof RunSelection>;
+  judge: Model.optional(),
+  repo: Nonblank.optional(),
+  out: Nonblank.optional(),
+};
+const comparisonCommandShape = { ...commandShape, tasks: TaskSelection, trials: z.int().positive().optional(), resume: RunId.optional() };
 
-/** Which calibration cases `evals calibrate` judges: every case in `file`, or those of task `only` and the named `cases`. */
+/** A parsed `evals pilot`, `evals compare` or `evals search`. */
+export const ExperimentCommand = z.discriminatedUnion("command", [
+  z.object({ command: z.literal("pilot"), ...comparisonCommandShape }),
+  z.object({
+    command: z.literal("compare"),
+    ...comparisonCommandShape,
+    candidates: z
+      .array(CandidateSource)
+      .min(1)
+      .refine((candidates) => new Set(candidates.map(({ name }) => name)).size === candidates.length, "candidate names must be unique"),
+  }),
+  z.object({ command: z.literal("search"), ...commandShape, tasks: z.discriminatedUnion("kind", [AllTasks, OnlyTasks]) }),
+]);
+export type ExperimentCommand = z.infer<typeof ExperimentCommand>;
+
+/** Which calibration cases are judged: every case, or those of the tasks in `only` and of those the named `cases`. */
 export const CalibrationSelection = z.object({
-  file: Nonblank,
   budgetUSD: z.number().positive(),
-  only: TaskId.optional(),
+  only: z.array(TaskId).min(1).readonly().optional(),
   cases: z.array(CaseId).min(1).readonly().optional(),
   concurrency: z.int().positive().optional(),
 });
 export type CalibrationSelection = z.infer<typeof CalibrationSelection>;
+
+/** A parsed `evals calibrate`: the suite whose tasks' calibration cases are judged, and with which judge. */
+export const CalibrateCommand = CalibrationSelection.extend({ suite: Nonblank, judge: Model.optional(), repo: Nonblank.optional() });
+export type CalibrateCommand = z.infer<typeof CalibrateCommand>;
 
 export const ApiMethod = z.enum(["GET", "POST"]);
 export type ApiMethod = z.infer<typeof ApiMethod>;
