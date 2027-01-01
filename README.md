@@ -15,8 +15,11 @@ npm install -g @vikramsg/evals
 ## Credentials
 
 - Judge and optimizer calls go through OpenCode, so `opencode auth login` for the provider of the judge model (`model` in the config, or `--judge`) is required before running experiments.
-- OpenCode sessions on `claude-agent` sign in with Claude Code (`claude auth login`), not OpenCode; for longer runs, set `EVALS_CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.
-- OpenCode sessions on other providers need an API key stored in OpenCode (OAuth sign-ins are refused), and a `baseURL` or Azure `resourceName` in the global OpenCode config, `~/.config/opencode/opencode.json` or `.jsonc`.
+- OpenCode sessions on `claude-agent` sign in with Claude Code (`claude auth login`), not OpenCode.
+  - For longer runs, set `EVALS_CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.
+- OpenCode sessions on other providers need:
+  - An API key stored in OpenCode; OAuth sign-ins are refused.
+  - A `baseURL` or Azure `resourceName` in the global OpenCode config, `~/.config/opencode/opencode.json` or `.jsonc`.
 - agy sessions need `agy` on `PATH` and signed in (`agy acp --login`).
 
 ## Session isolation
@@ -26,7 +29,8 @@ npm install -g @vikramsg/evals
 
 ## Run an experiment
 
-A suite is a TypeScript module whose default export takes `git` and returns the problem, the tasks with their rubrics and calibration cases, and optionally a holdout and a search. A candidate is a context change in a `.json` file or a `.patch` or `.diff` unified diff.
+- A suite is a TypeScript module whose default export takes `git` and returns the problem, the tasks with their rubrics and calibration cases, and optionally a holdout and a search.
+- A candidate is a context change in a `.json` file or a `.patch` or `.diff` unified diff.
 
 ```sh
 evals pilot ./suite.ts --budget-usd 2                    # run the baseline alone
@@ -60,9 +64,13 @@ Commands read `~/.config/evals/config.json` or `$XDG_CONFIG_HOME/evals/config.js
 }
 ```
 
-- `repo` is the fixture worktree, by default the Git root of the current directory; `runsDir` is where runs are written, by default `.evals/runs` in it.
+- `repo` is the fixture worktree, by default the Git root of the current directory.
+- `runsDir` is where runs are written, by default `.evals/runs` in `repo`.
 - `model` is the judge and optimizer model.
-- `harnesses` names the agents task sessions can run in: OpenCode (`kind: "opencode"`, an OpenCode model and agent) or the Antigravity CLI (`kind: "agy"`, an agy model ID). Each may set `concurrency`. Sessions run on `defaultHarness` when set, else on the OpenCode profile (the one named `opencode` if there are several). agy cannot continue earlier turns, so tasks with a `seed` need OpenCode.
+- `harnesses` names the agents task sessions can run in; each profile may set `concurrency`:
+  - `kind: "opencode"` runs OpenCode with an OpenCode model and agent.
+  - `kind: "agy"` runs the Antigravity CLI with an agy model ID. agy cannot continue earlier turns, so tasks with a `seed` need OpenCode.
+- `defaultHarness` is the profile sessions run on; when unset, they run on the OpenCode profile (the one named `opencode` if there are several).
 - Select another file with `evals --config <file>` or `EVALS_CONFIG`.
 - `EVALS_REPO` and `EVALS_RUNS_DIR` override the file; flags override both.
 

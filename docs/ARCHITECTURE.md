@@ -32,14 +32,46 @@ A case is a rubric and a submission. Every judge call scores one case and return
 
 ## Blindness
 
-A submission holds only what the judge scores: the captured files, the final response when the task's outcome is the response, and the question the session stopped at. It has no trial ID, variant, context or session metadata, and its schema rejects any other field, so a judge cannot tell which variant produced it. Each judge call sees only `{ rubric, submission }` under a random blind ID.
+A submission holds only what the judge scores:
 
-Each judgment is written to the trial's `judgment-<trialId>.json` as it returns, so `--resume` can keep it. A task's judgments are frozen in `judgments.json`, in shuffled order, before they are matched to variants and pass rates are computed.
+- The captured files.
+- The final response, when the task's outcome is the response.
+- The question the session stopped at.
+
+It cannot reveal which variant produced it:
+
+- It has no trial ID, variant, context or session metadata.
+- Its schema rejects any other field.
+- Each judge call sees only `{ rubric, submission }`, under a random blind ID.
+
+Judgments are stored before they are unblinded:
+
+- Each judgment is written to the trial's `judgment-<trialId>.json` as it returns, so `--resume` can keep it.
+- A task's judgments are frozen in `judgments.json`, in shuffled order, before they are matched to variants and pass rates are computed.
 
 ## Budget and concurrency
 
-`evals pilot`, `evals compare`, `evals search` and `evals calibrate` schedule paid work with [`src/orchestration.ts`](../src/orchestration.ts): no new work once `--budget-usd` is spent or the user interrupts.
+`evals pilot`, `evals compare`, `evals search` and `evals calibrate` schedule paid work with [`src/orchestration.ts`](../src/orchestration.ts).
 
-A run's sessions and its judgments each have a pool shared by all its tasks, and each pool runs at most `--concurrency` at once, by default the harness profile's `concurrency` or the harness's own default. Each outcome is judged as soon as it is captured, while other sessions still run. Calibration runs at most `--concurrency` judgments at once, 8 by default.
+### Stopping
 
-When the budget is spent, running work finishes; when the user interrupts, running work is cancelled. `--resume <run-id>` continues such a pilot or comparison under a new budget: complete tasks are kept, captured outcomes and their scored judgments are reused, and only missing trials and judgments run.
+| Trigger | New work | Running work |
+| --- | --- | --- |
+| `--budget-usd` is spent | Not started | Finishes |
+| The user interrupts | Not started | Cancelled |
+
+### Concurrency
+
+- A run's sessions share one pool across all its tasks; its judgments share another.
+- Each pool runs at most `--concurrency` at once.
+- `--concurrency` defaults to the harness profile's `concurrency`, else the harness's own default.
+- Each outcome is judged as soon as it is captured, while other sessions still run.
+- Calibration runs at most `--concurrency` judgments at once, 8 by default.
+
+### Resuming
+
+`--resume <run-id>` continues a stopped pilot or comparison under a new budget:
+
+- Complete tasks are kept.
+- Captured outcomes and their scored judgments are reused.
+- Only missing trials and judgments run.
