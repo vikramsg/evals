@@ -38,7 +38,7 @@ A submission holds only what the judge scores:
 - The final response, when the task's outcome is the response.
 - The question the session stopped at.
 
-It cannot reveal which variant produced it:
+A judge cannot tell which variant produced a submission:
 
 - It has no trial ID, variant, context or session metadata.
 - Its schema rejects any other field.
@@ -70,8 +70,4 @@ Judgments are stored before they are unblinded:
 
 ### Resuming
 
-`--resume <run-id>` continues a stopped pilot or comparison under a new budget:
-
-- Complete tasks are kept.
-- Captured outcomes and their scored judgments are reused.
-- Only missing trials and judgments run.
+`--resume <run-id>` continues a stopped pilot or comparison under a new budget. It reuses each complete task's `result.json`, each captured `outcome-<trialId>.json` and each scored `judgment-<trialId>.json`. The [evaluation contract](EVALS_CONTRACT.md#resuming-a-comparison) states what resuming guarantees.

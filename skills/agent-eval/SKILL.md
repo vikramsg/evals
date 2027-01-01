@@ -31,11 +31,11 @@ Use `evals <command> --help` for flags, `evals api get /api/schema/suite` for th
 ### 2. Reproduce on one task first
 
 - Write a suite module whose default export takes `git` and returns a `Suite` with one minimal task:
-  - the prompt, with earlier turns as a `seed`;
-  - the starting change and withheld target files;
-  - the outcome to capture;
-  - a rubric with required `precision` and `recall` checks;
-  - a target.
+  - The prompt, with earlier turns as a `seed`.
+  - The starting change and withheld target files.
+  - The outcome to capture.
+  - A rubric with required `precision` and `recall` checks.
+  - A target.
 - Exclude anything that gives away the answer.
 - Use a `stopCondition` when the evidence appears before the session ends.
 - The judge runs blind with no tools, so put all the evidence it needs in the outcome and `materials`.
@@ -58,8 +58,8 @@ Use `evals <command> --help` for flags, `evals api get /api/schema/suite` for th
 
 ### 5. Search or draft Δ
 
-- Run `evals search <suite>`; it writes `candidate.json` and `candidate.patch` in its run directory.
-- Read the diff before comparing.
+- Run `evals search <suite>`, which writes `candidate.json` and `candidate.patch` in its run directory.
+  - Read the diff before comparing.
 - Or write a `.patch` or `.json` candidate by hand.
 
 ### 6. Compare
@@ -75,11 +75,11 @@ Use `evals <command> --help` for flags, `evals api get /api/schema/suite` for th
 - Commit one concise summary for the run behind the adopt or reject decision.
 - Skip pilots and aborted runs; their artifacts stay in the runs directory.
 - The summary holds:
-  - the problem;
-  - the run ID, suite commit and `@vikramsg/evals` version;
-  - the harness and judge;
-  - search and holdout results;
-  - cost;
-  - the unified diff of the selected or best candidate.
+  - The problem.
+  - The run ID, suite commit and `@vikramsg/evals` version.
+  - The harness and judge.
+  - Search and holdout results.
+  - Cost.
+  - The unified diff of the selected or best candidate.
 
 Keep credentials, local paths and raw session IDs out of committed files and messages.
