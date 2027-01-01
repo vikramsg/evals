@@ -38,16 +38,9 @@ A submission holds only what the judge scores:
 - The final response, when the task's outcome is the response.
 - The question the session stopped at.
 
-A judge cannot tell which variant produced a submission:
+A judge cannot tell which variant produced a submission.
 
-- It has no trial ID, variant, context or session metadata.
-- Its schema rejects any other field.
-- Each judge call sees only `{ rubric, submission }`, under a random blind ID.
-
-Judgments are stored before they are unblinded:
-
-- Each judgment is written to the trial's `judgment-<trialId>.json` as it returns, so `--resume` can keep it.
-- A task's judgments are frozen in `judgments.json`, in shuffled order, before they are matched to variants and pass rates are computed.
+Judgments are stored before they are unblinded.
 
 ## Budget and concurrency
 
@@ -64,9 +57,6 @@ Judgments are stored before they are unblinded:
 
 - A run's sessions share one pool across all its tasks; its judgments share another.
 - Each pool runs at most `--concurrency` at once.
-- `--concurrency` defaults to the harness profile's `concurrency`, else the harness's own default.
-- Each outcome is judged as soon as it is captured, while other sessions still run.
-- Calibration runs at most `--concurrency` judgments at once, 8 by default.
 
 ### Resuming
 
