@@ -9,11 +9,11 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { z } from "zod";
-import { applyEdits, fixturePlanner, hostGit, prepareUpstreamCopies } from "../../src/fixture.ts";
-import { runTrial } from "../../src/execution.ts";
-import type { Git } from "../../src/fixture.ts";
+import { applyEdits, fixturePlanner, hostGit, prepareUpstreamCopies } from "../../src/benchmark/fixture.ts";
+import { runTrial } from "../../src/runs/execution.ts";
+import type { Git } from "../../src/benchmark/fixture.ts";
 import type { ContextChange, FixtureSource, Trial } from "../../src/models.ts";
-import { sessionPolicy } from "../../src/sandbox.ts";
+import { sessionPolicy } from "../../src/harness/sandbox.ts";
 import { denyQuestions, fakeRealKey, startRealHost } from "./host.ts";
 import type { UpstreamRequest } from "./fake-upstream.ts";
 
@@ -65,7 +65,7 @@ describe("sandbox isolation", () => {
       own: join(environment.workspace, "own"),
       upstream: join(environment.upstream, "pinned"),
       sibling: join(sibling, "canary"),
-      source: join(packageRoot, "src/execution.ts"),
+      source: join(packageRoot, "src/runs/execution.ts"),
       example: join(packageRoot, "tests/real/session.test.ts"),
       userConfig: join(homedir(), ".config/opencode/opencode.json"),
       repository: join(repository, "canary"),

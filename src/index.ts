@@ -1,6 +1,6 @@
-export { applyEdits, hostGit, readTree } from "./fixture.ts";
-export { ghStandIn } from "./gh.ts";
-export type { FileEntry, FixturePlan, Git, Tree } from "./fixture.ts";
+export { applyEdits, hostGit, readTree } from "./benchmark/fixture.ts";
+export { ghStandIn } from "./benchmark/gh.ts";
+export type { FileEntry, FixturePlan, Git, Tree } from "./benchmark/fixture.ts";
 export {
   AgyHarness,
   AskedQuestion,
@@ -55,9 +55,9 @@ export {
   StandIn,
   StopCondition,
   Submission,
-  Suite,
-  SuiteTask,
-  SuiteTaskExecution,
+  Benchmark,
+  BenchmarkTask,
+  BenchmarkTaskExecution,
   TaskId,
   Trial,
   TrialExecution,
@@ -66,4 +66,4 @@ export {
   Variant,
   VariantSummary,
 } from "./models.ts";
-export type { SuiteInput } from "./models.ts";
+export type { BenchmarkInput } from "./models.ts";

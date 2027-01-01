@@ -106,44 +106,44 @@ function sessionOptions(command: Command): Command {
 /** The options of the commands that run a baseline and maybe candidates, on top of {@link sessionOptions}. */
 function comparisonOptions(command: Command): Command {
   return sessionOptions(command)
-    .addOption(new Option("--split <split>", "run only the suite's search or holdout tasks").choices(["search", "holdout"]).conflicts("only"))
+    .addOption(new Option("--split <split>", "run only the benchmark's search or holdout tasks").choices(["search", "holdout"]).conflicts("only"))
     .option("--trials <count>", "trials per variant", Number)
     .option("--resume <run-id>", "continue this run: skip its complete tasks and run only the trials it is missing");
 }
 
-/** The parsed command, from the flags commander collected for `name` on `suite`. */
-function experimentCommand(command: Command, name: ExperimentCommand["command"], suite: string, flags: ExperimentFlags): ExperimentCommand {
+/** The parsed command, from the flags commander collected for `name` on `benchmark`. */
+function experimentCommand(command: Command, name: ExperimentCommand["command"], benchmark: string, flags: ExperimentFlags): ExperimentCommand {
   const { budgetUsd, only, split, judge, candidate, ...options } = flags;
   return parseCommand(command, ExperimentCommand, {
-    ...options, command: name, suite, budgetUSD: budgetUsd, judge: judgeModel(command, judge), tasks: taskSelection({ only, split }),
+    ...options, command: name, benchmark, budgetUSD: budgetUsd, judge: judgeModel(command, judge), tasks: taskSelection({ only, split }),
     ...(candidate && { candidates: candidate.map((spec) => parseCommand(command, CandidateSpec, spec)) }),
   });
 }
 
 function addExperimentCommands(program: Command, handlers: CliHandlers): void {
-  comparisonOptions(program.command("pilot").description("Run the baseline alone, three trials per task unless --trials says otherwise").argument("<suite>", "path to the suite module"))
-    .action((suite: string, flags: ExperimentFlags, command: Command) => handlers.experiment(experimentCommand(command, "pilot", suite, flags)));
-  comparisonOptions(program.command("compare").description("Compare the baseline with each candidate in blind, shuffled trials").argument("<suite>", "path to the suite module"))
+  comparisonOptions(program.command("pilot").description("Run the baseline alone, three trials per task unless --trials says otherwise").argument("<benchmark>", "path to the benchmark module"))
+    .action((benchmark: string, flags: ExperimentFlags, command: Command) => handlers.experiment(experimentCommand(command, "pilot", benchmark, flags)));
+  comparisonOptions(program.command("compare").description("Compare the baseline with each candidate in blind, shuffled trials").argument("<benchmark>", "path to the benchmark module"))
     .requiredOption("--candidate <name=path>", "compare the context change in this .json, .patch or .diff file (repeatable)", collect)
-    .action((suite: string, flags: ExperimentFlags, command: Command) => handlers.experiment(experimentCommand(command, "compare", suite, flags)));
-  sessionOptions(program.command("search").description("Search for a context change on the suite's non-holdout tasks and write it as a candidate").argument("<suite>", "path to the suite module"))
-    .action((suite: string, flags: ExperimentFlags, command: Command) => handlers.experiment(experimentCommand(command, "search", suite, flags)));
+    .action((benchmark: string, flags: ExperimentFlags, command: Command) => handlers.experiment(experimentCommand(command, "compare", benchmark, flags)));
+  sessionOptions(program.command("search").description("Search for a context change on the benchmark's non-holdout tasks and write it as a candidate").argument("<benchmark>", "path to the benchmark module"))
+    .action((benchmark: string, flags: ExperimentFlags, command: Command) => handlers.experiment(experimentCommand(command, "search", benchmark, flags)));
 }
 
 function addCalibrateCommand(program: Command, handlers: CliHandlers): void {
   program
     .command("calibrate")
-    .description("Judge the suite's calibration cases and check each verdict is the one expected")
-    .argument("<suite>", "path to the suite module")
+    .description("Judge the benchmark's calibration cases and check each verdict is the one expected")
+    .argument("<benchmark>", "path to the benchmark module")
     .requiredOption("--budget-usd <amount>", "stop admitting cases after recording this cost in USD", Number)
     .option("--only <task>", "judge only this task's cases (repeatable)", collect)
     .option("--case <id>", "judge only cases with this ID (repeatable)", collect)
     .option("--judge <model>", "judge model, as <provider>/<model>[#<variant>]")
     .option("--concurrency <count>", "maximum parallel judgments (default: 8)", Number)
     .option("--repo <path>", "fixture worktree (default: Git root of the current directory)")
-    .action(async (suite: string, flags: CalibrateFlags, command: Command) => {
+    .action(async (benchmark: string, flags: CalibrateFlags, command: Command) => {
       const { budgetUsd, case: cases, judge, ...options } = flags;
-      await handlers.calibrate(parseCommand(command, CalibrateCommand, { ...options, suite, budgetUSD: budgetUsd, cases, judge: judgeModel(command, judge) }));
+      await handlers.calibrate(parseCommand(command, CalibrateCommand, { ...options, benchmark, budgetUSD: budgetUsd, cases, judge: judgeModel(command, judge) }));
     });
 }
 
@@ -193,19 +193,14 @@ function addSkillCommands(program: Command, handlers: CliHandlers, paths: Paths)
 
 /** Opens the user's OpenCode for calls to `model`, reading its config only when called. */
 async function openUserModelCaller(model: Model) {
-  const { userModelCaller } = await import("./harness.ts");
+  const { userModelCaller } = await import("./harness/index.ts");
   return userModelCaller(process.env, homedir())(model);
 }
 
-/**
- * Opens the user's OpenCode for a run, for its judge and optimizer calls and any OpenCode sessions. Takes the credential
- * overrides out of the environment first, so no program started afterwards, agy included, inherits them.
- */
+/** Opens the user's OpenCode for a run, for its judge and optimizer calls and any OpenCode sessions. */
 async function runAccessOpener() {
-  const [credentials, { userRunAccess }] = await Promise.all([import("./credentials.ts"), import("./harness.ts")]);
-  const overrides = credentials.takeCredentialOverrides(process.env);
-  const resolveCredential = credentials.credentialResolver(overrides, credentials.hostCredentialSources(process.env, process.platform, homedir()));
-  return userRunAccess(process.env, homedir(), resolveCredential);
+  const { userRunAccess } = await import("./harness/index.ts");
+  return userRunAccess(process.env, homedir());
 }
 
 /** Calls `interrupt` on the first SIGINT; the returned function stops listening. */
@@ -221,7 +216,7 @@ if (import.meta.main) {
   const program = createProgram({
     async experiment(command) {
       const [{ run, processRunEffects }, { hostGit, repositoryRoot }, { linePrinter }, { loadConfig, resolveHarness, resolveJudge, resolveRunsDir }, { hostSessionEffects }] = await Promise.all([
-        import("./run.ts"), import("./fixture.ts"), import("./print.ts"), import("./config.ts"), import("./harness.ts"),
+        import("./runs/index.ts"), import("./benchmark/fixture.ts"), import("./print.ts"), import("./config.ts"), import("./harness/index.ts"),
       ]);
       // Taken before the repository lookup, so no git command inherits the credentials.
       const openRunAccess = await runAccessOpener();
@@ -234,34 +229,34 @@ if (import.meta.main) {
       const runsDir = await resolveRunsDir(config, cwd, command.out, async () => repository);
       const stdout = linePrinter(process.stdout);
       const effects = processRunEffects(await hostSessionEffects(process.env, homedir()), stdout.print, onInterrupt);
-      const absolute = { ...command, suite: resolve(cwd, command.suite), ...(command.command === "compare" && { candidates: command.candidates.map(({ name, path }) => ({ name, path: resolve(cwd, path) })) }) };
+      const absolute = { ...command, benchmark: resolve(cwd, command.benchmark), ...(command.command === "compare" && { candidates: command.candidates.map(({ name, path }) => ({ name, path: resolve(cwd, path) })) }) };
       await run({ command: absolute, repository, git, runsDir, harness, judge }, openRunAccess, import.meta.filename, effects);
       await stdout.flushed();
     },
     async calibrate(command) {
-      const [{ calibrate, processCalibrationEffects, suiteCalibration }, { hostGit, repositoryRoot }, { linePrinter }, { loadConfig, resolveJudge }, { loadSuite }] = await Promise.all([
-        import("./calibration.ts"), import("./fixture.ts"), import("./print.ts"), import("./config.ts"), import("./suite.ts"),
+      const [{ calibrate, processCalibrationEffects, benchmarkCalibration }, { hostGit, repositoryRoot }, { linePrinter }, { loadConfig, resolveJudge }, { loadBenchmark }] = await Promise.all([
+        import("./judge/calibration.ts"), import("./benchmark/fixture.ts"), import("./print.ts"), import("./config.ts"), import("./benchmark/index.ts"),
       ]);
       const cwd = process.cwd();
       const config = await loadConfig(configOptions(cwd));
       const judge = resolveJudge(config, command.judge);
       const repository = await repositoryRoot(resolve(cwd, command.repo ?? config.repo ?? "."), process.env);
-      const { suite } = await loadSuite(resolve(cwd, command.suite), hostGit(repository, process.env));
+      const { benchmark } = await loadBenchmark(resolve(cwd, command.benchmark), hostGit(repository, process.env));
       const stdout = linePrinter(process.stdout);
-      // OpenCode's config is read only once the suite and selection are valid.
-      const result = await calibrate(suiteCalibration(suite, judge, command.only), command, openUserModelCaller, { print: stdout.print, ...processCalibrationEffects(onInterrupt) });
+      // OpenCode's config is read only once the benchmark and selection are valid.
+      const result = await calibrate(benchmarkCalibration(benchmark, judge, command.only), command, openUserModelCaller, { print: stdout.print, ...processCalibrationEffects(onInterrupt) });
       await stdout.flushed();
       if (!result.calibrated) {
         process.exitCode = 1;
       }
     },
     async sessionRunner(requestPath) {
-      const { runSessionRequest } = await import("./harness.ts");
+      const { runSessionRequest } = await import("./harness/index.ts");
       await runSessionRequest(requestPath, process.env);
     },
     async api(options) {
       const [{ api }, { repositoryRoot }, { linePrinter }, { pino }] = await Promise.all([
-        import("./api.ts"), import("./fixture.ts"), import("./print.ts"), import("pino"),
+        import("./api.ts"), import("./benchmark/fixture.ts"), import("./print.ts"), import("pino"),
       ]);
       const cwd = process.cwd();
       const context: ApiContext = {

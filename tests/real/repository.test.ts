@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { hostGit, repositoryRoot } from "../../src/fixture.ts";
+import { hostGit, repositoryRoot } from "../../src/benchmark/fixture.ts";
 
 let directory: string;
 beforeEach(async () => {

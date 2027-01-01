@@ -7,7 +7,7 @@ const config: KnipConfig = {
     "src/index.ts!",
     "src/cli.ts!",
     // The gh stand-in, which its launcher imports by path to call `main`.
-    "src/gh.ts!",
+    "src/benchmark/gh.ts!",
     // Definitions `evals run` loads.
     "experiments/*/experiment.ts",
     // The isolation probe tests/real/session.test.ts runs by path inside the sandbox.

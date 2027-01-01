@@ -1,7 +1,7 @@
 import type { IConfiguration } from "dependency-cruiser";
 
 const schemas = String.raw`^src/(models\.ts|.+/schema\.ts)$`;
-const harnessInternals = String.raw`^src/(agy|opencode)/|^src/sandbox\.ts$`;
+const harnessInternals = String.raw`^src/harness/(?!index\.ts$)`;
 
 /** How modules under `src/` may depend on each other. `pnpm lint` checks it. */
 const config: IConfiguration = {
@@ -17,22 +17,36 @@ const config: IConfiguration = {
       name: "agy-not-opencode",
       comment: "The agy harness and the OpenCode harness do not depend on each other.",
       severity: "error",
-      from: { path: "^src/agy/" },
-      to: { path: "^src/opencode/" },
+      from: { path: "^src/harness/agy/" },
+      to: { path: "^src/harness/opencode/" },
     },
     {
       name: "opencode-not-agy",
       comment: "The OpenCode harness and the agy harness do not depend on each other.",
       severity: "error",
-      from: { path: "^src/opencode/" },
-      to: { path: "^src/agy/" },
+      from: { path: "^src/harness/opencode/" },
+      to: { path: "^src/harness/agy/" },
     },
     {
       name: "harness-internals-through-harness",
-      comment: "Only src/harness.ts reaches a harness's modules or the sandbox; every other module goes through it.",
+      comment: "Modules outside src/harness/ reach the harnesses, the sandbox and their helpers only through src/harness/index.ts.",
       severity: "error",
-      from: { path: "^src/", pathNot: [harnessInternals, String.raw`^src/harness\.ts$`] },
+      from: { path: "^src/", pathNot: "^src/harness/" },
       to: { path: harnessInternals },
+    },
+    {
+      name: "domains-not-runs",
+      comment: "The benchmark, judge, harness and optimizer modules do not depend on how runs are orchestrated.",
+      severity: "error",
+      from: { path: "^src/(benchmark|judge|harness|optimize)/" },
+      to: { path: "^src/runs/" },
+    },
+    {
+      name: "entrypoints-not-imported",
+      comment: "Only src/cli.ts depends on the CLI and API entrypoints; no other module reaches back into them.",
+      severity: "error",
+      from: { path: "^src/", pathNot: String.raw`^src/cli\.ts$` },
+      to: { path: String.raw`^src/(cli|api)\.ts$` },
     },
     {
       name: "no-circular",

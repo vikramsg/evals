@@ -1,12 +1,12 @@
 import { resolve } from "node:path";
 import type { DestinationStream } from "pino";
 import { z } from "zod";
-import { getRun, listRuns, runResults } from "./artifacts.ts";
-import { calibrateSuite } from "./calibration.ts";
-import { judgeCase, newBlindId } from "./judgment.ts";
-import { CalibrationResult, CalibrationSelection, CalibrationSuite, Case, ExperimentResult, HoldoutResult, Judgment, Model, RunId, RunRecord, RunSummary, Suite } from "./models.ts";
+import { getRun, listRuns, runResults } from "./runs/artifacts.ts";
+import { calibrateSuite } from "./judge/calibration.ts";
+import { judgeCase, newBlindId } from "./judge/judgment.ts";
+import { CalibrationResult, CalibrationSelection, CalibrationSuite, Case, ExperimentResult, HoldoutResult, Judgment, Model, RunId, RunRecord, RunSummary, Benchmark } from "./models.ts";
 import { safeParseJson } from "./json.ts";
-import type { SingleModelAccess } from "./model-calls.ts";
+import type { SingleModelAccess } from "./harness/index.ts";
 import type { ApiMethod, ApiRequest, DataSource } from "./models.ts";
 
 export type ApiContext = {
@@ -115,8 +115,8 @@ function routes() {
       method: "GET", path: "/api/schema/suite",
       parameters: z.strictObject({}),
       output: JsonSchema,
-      // What a suite module's default export resolves to, before defaults apply.
-      run: () => z.toJSONSchema(Suite, { io: "input" }),
+      // What a benchmark module's default export resolves to, before defaults apply.
+      run: () => z.toJSONSchema(Benchmark, { io: "input" }),
     }),
     ...runRoutes(),
     ...modelRoutes(),

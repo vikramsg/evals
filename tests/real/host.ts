@@ -2,11 +2,11 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Model, OpenCodeHarness, PermissionRule } from "../../src/models.ts";
-import { openRunAccess } from "../../src/opencode/host.ts";
-import type { HostEffects, RunModelAccess } from "../../src/opencode/host.ts";
-import { openCodeHarness } from "../../src/opencode/session.ts";
-import { openSandbox, sessionRuntime } from "../../src/sandbox.ts";
-import type { Runtime, Sandbox } from "../../src/sandbox.ts";
+import { openRunAccess } from "../../src/harness/opencode/host.ts";
+import type { HostEffects, RunModelAccess } from "../../src/harness/opencode/host.ts";
+import { openCodeHarness } from "../../src/harness/opencode/session.ts";
+import { openSandbox, sessionRuntime } from "../../src/harness/sandbox.ts";
+import type { Runtime, Sandbox } from "../../src/harness/sandbox.ts";
 import { startFakeUpstream } from "./fake-upstream.ts";
 
 export const fakeRealKey = "fake-real-key-0123456789";

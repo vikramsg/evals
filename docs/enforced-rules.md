@@ -12,11 +12,13 @@
 | No boolean parameter on an exported function in `src/` | Flag arguments | ast-grep `no-boolean-parameters` |
 | No type assertion in `src/` except `as const` | Casts in place of parsing or narrowing | oxlint `typescript/consistent-type-assertions` |
 | `JSON.parse` only in `src/json.ts` | JSON values used without a schema | oxlint `no-restricted-properties` |
-| `process.env` only in `src/cli.ts`, `src/config.ts` and `src/credentials.ts` | Environment reads inside the package | oxlint `no-restricted-properties` |
+| `process.env` only in `src/cli.ts`, `src/config.ts` and `src/harness/credentials.ts` | Environment reads inside the package | oxlint `no-restricted-properties` |
 | Schema modules hold no functions except schema callbacks | Logic in data models | oxlint `schemas/pure` |
 | Schema modules import only `zod` and other schema modules | I/O, CLI and SDK code in data models | dependency-cruiser `schemas-import-only-schemas` |
 | The agy and OpenCode harnesses do not import each other | Coupled harnesses | dependency-cruiser `agy-not-opencode`, `opencode-not-agy` |
-| Only `src/harness.ts` reaches the harness modules and the sandbox | Code that bypasses the harness interface | dependency-cruiser `harness-internals-through-harness` |
+| Modules outside `src/harness/` import only `src/harness/index.ts` from it | Code that bypasses the harness interface | dependency-cruiser `harness-internals-through-harness` |
+| `src/benchmark/`, `src/judge/`, `src/harness/` and `src/optimize/` do not import `src/runs/` | Domain modules coupled to run orchestration | dependency-cruiser `domains-not-runs` |
+| Only `src/cli.ts` imports `src/cli.ts` or `src/api.ts` | Modules that reach back into the entrypoints | dependency-cruiser `entrypoints-not-imported` |
 | No import cycles, type-only imports included | Modules that depend on themselves | oxlint `import/no-cycle`, dependency-cruiser `no-circular` |
 | No `vi.mock`, `vi.doMock`, `vi.stubEnv`, `vi.stubGlobal` or `vi.spyOn` in tests | Patching modules and globals instead of passing fakes | oxlint `no-restricted-properties` |
 | Tests assert, are enabled, have unique titles and use `expect` correctly | Tests that pass without checking anything | oxlint `vitest/*` |

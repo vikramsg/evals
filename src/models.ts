@@ -1,6 +1,6 @@
 /**
  * Data models for context evaluations. Each schema validates and serializes one value that crosses a boundary: the
- * suite, the resolved run configuration, what a trial produced, and what a judge decided. Workflow logic lives in the modules that act.
+ * benchmark, the resolved run configuration, what a trial produced, and what a judge decided. Workflow logic lives in the modules that act.
  */
 import { z } from "zod";
 
@@ -246,7 +246,7 @@ const trialShape = {
   outcome: OutcomeSpec,
   /** Omitted means `completion`. */
   stopCondition: StopCondition.optional(),
-  /** The task's own fixture source; omitted means the suite's. */
+  /** The task's own fixture source; omitted means the benchmark's. */
   fixture: FixtureSource.optional(),
   /** Earlier turns, alternating and starting with `user`; `prompt` is the user turn after the last assistant turn. */
   seed: z
@@ -274,10 +274,10 @@ const trialShape = {
 export const TrialExecution = z.strictObject(trialShape);
 export type TrialExecution = z.infer<typeof TrialExecution>;
 
-/** A task's key in a suite or a calibration suite. */
+/** A task's key in a benchmark or a calibration suite. */
 export const TaskId = z.string().regex(/^[a-z0-9-]+$/);
 
-/** What agents do wrong, the failure a suite tests context changes against, in one or two plain sentences. */
+/** What agents do wrong, the failure a benchmark tests context changes against, in one or two plain sentences. */
 const Problem = z.string().trim().min(1);
 
 /** The starting content of one context file an optimization may change: the fixture's file after its base edits. */
@@ -499,16 +499,16 @@ export const CalibrationSuite = z.strictObject({
 });
 export type CalibrationSuite = z.infer<typeof CalibrationSuite>;
 
-/** How a suite task's trials run: the trial itself and permission rules added after the suite's. */
-export const SuiteTaskExecution = TrialExecution.extend({ permissions: z.array(PermissionRule).optional() });
+/** How a benchmark task's trials run: the trial itself and permission rules added after the benchmark's. */
+export const BenchmarkTaskExecution = TrialExecution.extend({ permissions: z.array(PermissionRule).optional() });
 
 /**
- * One task of a suite: how its trials run, how their outcomes are judged, the known submissions that calibrate its
+ * One task of a benchmark: how its trials run, how their outcomes are judged, the known submissions that calibrate its
  * rubric, the pass rate a candidate must reach, and how many trials per variant `evals compare` runs.
  */
-export const SuiteTask = z
+export const BenchmarkTask = z
   .strictObject({
-    execution: SuiteTaskExecution,
+    execution: BenchmarkTaskExecution,
     judgment: Rubric,
     /** Known submissions for this task's rubric and the verdict each expects, which `evals calibrate` judges. */
     calibration: z.array(CalibrationEntry).min(1).optional(),
@@ -526,7 +526,7 @@ export const SuiteTask = z
       context.addIssue({ code: "custom", path: ["calibration", ...issue.path.slice(1)], message: issue.message });
     }
   });
-export type SuiteTask = z.infer<typeof SuiteTask>;
+export type BenchmarkTask = z.infer<typeof BenchmarkTask>;
 
 /**
  * Tasks kept out of search, whose results decide together whether each candidate is accepted: their passes are pooled,
@@ -537,8 +537,8 @@ export const Holdout = z
   .min(1)
   .refine((tasks) => new Set(tasks).size === tasks.length, "holdout task IDs must be unique");
 
-/** A suite's fields, before the checks across its fixture, search, holdout and tasks. */
-const SuiteObject = z.strictObject({
+/** A benchmark's fields, before the checks across its fixture, search, holdout and tasks. */
+const BenchmarkObject = z.strictObject({
   problem: Problem,
   /** The fixture source of every task that names none of its own. */
   fixture: FixtureSource.optional(),
@@ -547,21 +547,21 @@ const SuiteObject = z.strictObject({
   /** A judge-only reference outcome every judgment may use. */
   reference: Reference.optional(),
   holdout: Holdout.optional(),
-  /** How `evals search` searches for a context change on the suite's non-holdout tasks. */
+  /** How `evals search` searches for a context change on the benchmark's non-holdout tasks. */
   search: ContextOptimization.optional(),
-  tasks: z.record(TaskId, SuiteTask).refine((tasks) => Object.keys(tasks).length > 0, "a suite needs at least one task"),
+  tasks: z.record(TaskId, BenchmarkTask).refine((tasks) => Object.keys(tasks).length > 0, "a benchmark needs at least one task"),
 });
 
 /**
- * What a suite module's default export resolves to: what a context change is measured against. The harness, the judge
+ * What a benchmark module's default export resolves to: what a context change is measured against. The harness, the judge
  * model and the candidates are not part of it; the evals config and the command give them.
  */
-export const Suite = SuiteObject.superRefine(({ fixture, holdout, search, tasks }, context) => {
+export const Benchmark = BenchmarkObject.superRefine(({ fixture, holdout, search, tasks }, context) => {
   const entries = Object.entries(tasks);
   const editable = search?.editablePaths ?? [];
   const issues = [
-    ...entries.filter(([, task]) => !fixture && !task.execution.fixture).map(([id]) => `task ${id} needs a fixture: give the suite's or its own`),
-    ...(holdout ?? []).filter((id) => !Object.hasOwn(tasks, id)).map((id) => `holdout task ${id} is not a task of the suite`),
+    ...entries.filter(([, task]) => !fixture && !task.execution.fixture).map(([id]) => `task ${id} needs a fixture: give the benchmark's or its own`),
+    ...(holdout ?? []).filter((id) => !Object.hasOwn(tasks, id)).map((id) => `holdout task ${id} is not a task of the benchmark`),
     // A proposal must not write the outcome it is scored on, nor a file the task withholds from the agent.
     ...entries
       .filter(([, { execution }]) => editable.some((path) => execution.withheld.includes(path) || (execution.outcome.paths ?? []).includes(path)))
@@ -571,27 +571,27 @@ export const Suite = SuiteObject.superRefine(({ fixture, holdout, search, tasks 
     context.addIssue({ code: "custom", message });
   }
 });
-export type Suite = z.infer<typeof Suite>;
-export type SuiteInput = z.input<typeof Suite>;
+export type Benchmark = z.infer<typeof Benchmark>;
+export type BenchmarkInput = z.input<typeof Benchmark>;
 
 /** A run's directory name: its UTC start time to the second and four random hex digits, such as `2026-12-29T175500Z-a3f9`. */
 export const RunId = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{6}Z-[0-9a-f]{4}$/).brand<"RunId">();
 export type RunId = z.infer<typeof RunId>;
 
-/** A selected task as a run runs it: its suite fixture and permissions resolved. */
+/** A selected task as a run runs it: its benchmark fixture and permissions resolved. */
 const ResolvedTaskExecution = TrialExecution.extend({ fixture: FixtureSource, permissions: z.array(PermissionRule) });
 
 const RecordedChecks = z.object({
   checks: z.object({ required: z.array(z.string()), reported: z.array(z.string()), precision: z.array(z.string()), recall: z.array(z.string()) }),
 });
 
-/** A selected task in `run.json`: its checks, but not the judge's materials or example, which the suite rebuilds. */
+/** A selected task in `run.json`: its checks, but not the judge's materials or example, which the benchmark rebuilds. */
 const SearchedTask = z.object({ execution: ResolvedTaskExecution, judgment: RecordedChecks });
 const ComparedTask = SearchedTask.extend({ experiment: z.object({ trialsPerVariant: z.int().positive(), target: z.number().gt(0).lte(1) }) });
 
 /** What every command's `run.json` records. Credentials are never part of it. */
 const runShape = {
-  run: z.object({ id: RunId, started: z.iso.datetime(), suite: z.object({ path: z.string() }), harness: HarnessName }),
+  run: z.object({ id: RunId, started: z.iso.datetime(), benchmark: z.object({ path: z.string() }), harness: HarnessName }),
   problem: Problem,
   environment: z.object({ runtime: z.object({ platform: z.string(), node: z.string() }), model: Model }),
   execution: z.object({ harness: HarnessProfile, sessionTimeoutMinutes: z.number().positive(), maxStepsPerSession: z.int().positive() }),
@@ -737,7 +737,7 @@ export type ExperimentResult = z.infer<typeof ExperimentResult>;
 const Pooled = z.object({ trials: z.int(), passes: z.int() });
 
 /**
- * The pooled decision over a suite's holdout tasks, per candidate name. A candidate's decision is `incomplete` when a
+ * The pooled decision over a benchmark's holdout tasks, per candidate name. A candidate's decision is `incomplete` when a
  * holdout task has no result for it or an incomplete one.
  */
 export const HoldoutResult = z.object({
@@ -749,7 +749,7 @@ export type HoldoutResult = z.infer<typeof HoldoutResult>;
 
 export const Nonblank = z.string().refine((value) => value.trim() !== "", "must not be empty");
 
-/** Which tasks a command runs: every task, the named ones, or the suite's search or holdout tasks. */
+/** Which tasks a command runs: every task, the named ones, or the benchmark's search or holdout tasks. */
 const AllTasks = z.object({ kind: z.literal("all") });
 const OnlyTasks = z.object({ kind: z.literal("only"), ids: z.array(TaskId).min(1).readonly() });
 export const TaskSelection = z.discriminatedUnion("kind", [AllTasks, OnlyTasks, z.object({ kind: z.literal("split"), split: z.enum(["search", "holdout"]) })]);
@@ -767,7 +767,7 @@ export const CandidateSpec = z
 
 /** What every command that runs task sessions takes, with the `--repo` and `--out` paths as given. */
 const commandShape = {
-  suite: Nonblank,
+  benchmark: Nonblank,
   budgetUSD: z.number().positive(),
   harness: HarnessName.optional(),
   concurrency: z.int().positive().optional(),
@@ -801,8 +801,8 @@ export const CalibrationSelection = z.object({
 });
 export type CalibrationSelection = z.infer<typeof CalibrationSelection>;
 
-/** A parsed `evals calibrate`: the suite whose tasks' calibration cases are judged, and with which judge. */
-export const CalibrateCommand = CalibrationSelection.extend({ suite: Nonblank, judge: Model.optional(), repo: Nonblank.optional() });
+/** A parsed `evals calibrate`: the benchmark whose tasks' calibration cases are judged, and with which judge. */
+export const CalibrateCommand = CalibrationSelection.extend({ benchmark: Nonblank, judge: Model.optional(), repo: Nonblank.optional() });
 export type CalibrateCommand = z.infer<typeof CalibrateCommand>;
 
 export const ApiMethod = z.enum(["GET", "POST"]);

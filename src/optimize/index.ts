@@ -13,8 +13,8 @@
  */
 import type { Context, ContextChange, ContextOptimization, ContextScore, FileEdit, OptimizationResult, Proposal, ProposalResult, TrialFeedback } from "../models.ts";
 import { parseJson } from "../json.ts";
-import { jsonReplyInstruction, unfence } from "../model-calls.ts";
-import type { ModelCaller } from "../model-calls.ts";
+import { jsonReplyInstruction, unfence } from "../harness/index.ts";
+import type { ModelCaller } from "../harness/index.ts";
 import { optimizeWithGepa } from "./gepa.ts";
 import type { EvaluateTexts, Example, StructuredCaller } from "./gepa.ts";
 
