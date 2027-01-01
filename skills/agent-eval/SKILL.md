@@ -1,57 +1,29 @@
 ---
 name: agent-eval
 description: >-
-  Use only when the user explicitly asks for an agent eval. Discover or verify changes to agent context, such as AGENTS.md, a skill or REVIEW.md, by comparing hand-written or searched candidates in blind-judged sandboxed OpenCode or agy sessions.
+  Use only when the user explicitly asks for an agent eval. Discover or verify changes to agent context, such as AGENTS.md, a skill or REVIEW.md, by comparing hand-written or searched candidates in blind-judged sandboxed sessions.
 ---
 
 # Evaluate agent context
 
-Use `evals --help` for CLI flags, `evals api get /api/schema/definition` for the experiment schema, and `evals api get /api/doc` for API and calibration schemas.
+Use `evals <command> --help` for flags, `evals api get /api/schema/suite` for the suite schema, and `evals api get /api/doc` for the API.
 
-## 1. Find a real failure
+## Config
 
-Start from a concrete failure in git history, PR reviews, notes, or a past session (`opencode session list`, `opencode session export <session-id> --sanitize`).
+Commands need an evals config, `~/.config/evals/config.json` or the file `--config` names, with the judge `model` and the `harnesses` profiles task sessions run on. Sessions use `defaultHarness`, else an OpenCode profile; `--harness <name>` selects another profile, such as agy, and `--judge <provider>/<model>` overrides `model`.
 
-## 2. Frame the experiment with the user
+## Budget
 
-- **Problem:** 1–2 plain sentences on what agents do wrong (no file paths, optimizer names or guardrail lists), e.g. "Agents write implementation details into user-facing READMEs instead of sticking to how to use the tool."
-- **Tasks:** Reproduce the prompt, relevant earlier turns and starting change. Withhold target files and exclude anything that gives away the answer.
-- **Outcome:** Capture the files, response or question that matters. Use a `stopCondition` when the evidence appears before the session ends.
-- **Rubric:** The judge runs blind with no tools, so put all needed evidence in the outcome and `materials`. Include required checks for both the problem and regression guardrails (`kind`: `precision` or `recall`).
-- **Candidates and holdout:** Include context files with conflicting rules in `editablePaths`. When guidance should generalize, reserve tasks with distinct triggers for `holdout`.
-- **Harness:** the agent that runs task sessions, `execution.harness`: OpenCode (`kind: "opencode"`, its model, agent and permissions) or agy (`kind: "agy"`, an agy model ID such as `gemini-4-neon-high`, and permissions). agy cannot continue earlier turns, so tasks with a `seed` need OpenCode.
-- **Target pass rate and trials.**
+Once the user asks for an eval and agrees on the problem statement, run pilots and calibration directly with a small `--budget-usd` (about 1–2). Before `search` or a full multi-task `compare`, ask for a budget and go-ahead, unless the user already set one or asked you to run end to end.
 
-## 3. Write and approve the experiment file
+## Workflow
 
-Write a `.ts` file whose default export builds the experiment definition from `git`:
+1. **Find a real failure and state the problem.** Start from git history, PR reviews, notes or a past session (`opencode session export <id> --sanitize`). Write 1–2 plain sentences on what agents do wrong in general, not the incident's mechanics or workaround, e.g. "Agents write implementation details into user-facing READMEs instead of how to use the tool."
+2. **Reproduce on one task first.** Write a suite module whose default export takes `git` and returns a `Suite` with one minimal task: the prompt, earlier turns as a `seed`, the starting change, withheld target files, the outcome to capture, a rubric with required `precision` and `recall` checks, and a target. Exclude anything that gives away the answer. Use a `stopCondition` when the evidence appears before the session ends. The judge runs blind with no tools, so put all the evidence it needs in the outcome and `materials`. Run `evals pilot <suite> --only <task>` and inspect the raw outcomes, not only the verdicts. Build the rest only once the baseline fails the problem checks and passes the guardrails.
+3. **Expand the suite.** Add the remaining tasks, reserve tasks with distinct triggers for `holdout`, and set `search` with the context files whose rules conflict in `editablePaths`. Attach `calibration` cases to each task: a `pass`, plus `fail-precision` and `fail-recall` for required checks of those kinds.
+4. **Calibrate and pilot in parallel.** Start `evals calibrate <suite>` and `evals pilot <suite>` together, and run each harness of a multi-harness experiment in parallel. Fix the rubric or `materials` until every calibration verdict matches. Before searching, fix or replace any task whose guardrail fails repeatedly (e.g. >1 of 3 trials), otherwise search spends its edits on the guardrail.
+5. **Search or draft Δ.** Run `evals search <suite>`, which writes `candidate.json` and `candidate.patch` in its run directory, and read the diff before comparing. Or write a `.patch` or `.json` candidate by hand.
+6. **Compare.** Compare every candidate against one shared baseline in a single `evals compare <suite> --candidate <name>=<path> ...`. Continue an interrupted or budget-stopped pilot or comparison with `--resume <run-id>`. Read `evals api get /api/run/<id>/result` and report search and holdout pass rates separately; an incomplete run establishes nothing.
+7. **Record the decision run.** Commit one concise summary for the run behind the adopt or reject decision, not for pilots or aborted runs, whose artifacts stay in the runs directory: the problem, run ID, suite commit, `@vikramsg/evals` version, harness and judge, search and holdout results, cost, and the unified diff of the selected or best candidate.
 
-```ts
-import type { DefinitionInput, Git } from "@vikramsg/evals";
-
-export default async function (git: Git): Promise<DefinitionInput> {
-  // Return an object matching `evals api get /api/schema/definition`
-}
-```
-
-- Every commit SHA in a fixture must exist in your local repo or on `origin`.
-- Run the repo's typecheck/lint checks on the file.
-- Get the user's approval on the experiment file, models and `--budget-usd` before any paid call.
-
-## 4. Run
-
-1. **Calibrate the judge:** Write a calibration JSON (schema under `POST /api/calibrate` in `evals api get /api/doc`) with a `pass` case, plus `fail-precision` and `fail-recall` cases for any required checks of those kinds. Run `evals calibrate <file> --budget-usd <budget>`. Fix the rubric or `materials` until every verdict and reason matches.
-2. **Pilot the baseline:** Run `evals run <file> --baseline-only --trials 3 --budget-usd <budget>` and inspect raw outcomes, judgments and per-check passes (`evals api get /api/run/<id>/result`). The baseline should fail the problem checks and pass the guardrails. If a guardrail fails repeatedly (e.g. >1 of 3 trials), fix it or replace the task before running a search—otherwise the optimizer spends its edits on the guardrail instead of the problem.
-3. **Run the comparison:** Run the approved candidates and inspect `evals api get /api/run/<id>/result`. Report task and holdout pass rates separately, decisions, cost and what agents did differently. Incomplete runs do not establish an improvement.
-
-## 5. Record the run
-
-Save a new report for each run that informs a decision (including pilots and incomplete runs); never overwrite existing records or raw run files. Include:
-
-- Problem statement, run ID, experiment commit SHA, `@vikramsg/evals` version, harness and its model, and judge model.
-- Task and holdout results, cost, and the evidence behind the decision.
-- The unified diff of the best or selected candidate, even when rejected.
-
-## Hygiene
-
-Never put credentials, tokens, local filesystem paths or raw session IDs in experiment files, calibration JSON, run records or messages. Review before sharing.
+Keep credentials, local paths and raw session IDs out of committed files and messages.

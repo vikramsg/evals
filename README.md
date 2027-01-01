@@ -14,7 +14,7 @@ npm install -g @vikramsg/evals
 
 ## Credentials
 
-- Judge and optimizer calls go through OpenCode, so `opencode auth login` for the provider of `environment.model` is required before running experiments.
+- Judge and optimizer calls go through OpenCode, so `opencode auth login` for the provider of the judge model (`model` in the config, or `--judge`) is required before running experiments.
 - OpenCode sessions on `claude-agent` sign in with Claude Code (`claude auth login`), not OpenCode; for longer runs, set `EVALS_CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.
 - OpenCode sessions on other providers need an API key stored in OpenCode (OAuth sign-ins are refused), and a `baseURL` or Azure `resourceName` in the global OpenCode config, `~/.config/opencode/opencode.json` or `.jsonc`.
 - agy sessions need `agy` on `PATH` and signed in (`agy acp --login`).
@@ -26,25 +26,43 @@ npm install -g @vikramsg/evals
 
 ## Run an experiment
 
+A suite is a TypeScript module whose default export takes `git` and returns the problem, the tasks with their rubrics and calibration cases, and optionally a holdout and a search. A candidate is a context change in a `.json` file or a `.patch` or `.diff` unified diff.
+
 ```sh
-evals run ./experiment.ts --budget-usd 15          # run an experiment
-evals calibrate ./calibration.json --budget-usd 1  # calibrate a judge
+evals pilot ./suite.ts --budget-usd 2                    # run the baseline alone
+evals calibrate ./suite.ts --budget-usd 1                # check the judge on the suite's calibration cases
+evals search ./suite.ts --budget-usd 15                  # search for a candidate on the non-holdout tasks
+evals compare ./suite.ts --candidate manual=./manual.patch --candidate gepa=./candidate.json --budget-usd 15
+evals compare ./suite.ts --candidate manual=./manual.patch --budget-usd 15 --resume <run-id>   # continue an interrupted or budget-stopped run, keeping its judged trials
 ```
 
-A definition's `execution.harness` picks the agent its task sessions run in: OpenCode (`kind: "opencode"`) or the Antigravity CLI (`kind: "agy"`), each with its own model. agy cannot continue earlier turns, so tasks with a `seed` need OpenCode.
+- `search` writes the change it selects as `candidate.json` and `candidate.patch` in its run directory, for `compare` to take.
+- `--harness <name>` runs task sessions on another harness profile of the config, and `--judge <provider>/<model>[#<variant>]` picks another judge model.
 
-See `evals <command> --help` for flags, and `evals api get /api/schema/definition` and `evals api get /api/doc` for the definition and calibration schemas.
+See `evals <command> --help` for flags, and `evals api get /api/schema/suite` and `evals api get /api/doc` for the suite and API schemas.
 
 See [experiments](experiments/README.md) for this repository's own context evaluations and recorded runs.
 
 ## Config
 
-`evals run` and `evals api` read `~/.config/evals/config.json` or `$XDG_CONFIG_HOME/evals/config.json`. Paths in it are relative to the file.
+Commands read `~/.config/evals/config.json` or `$XDG_CONFIG_HOME/evals/config.json`. Paths in it are relative to the file.
 
 ```json
-{ "repo": "/path/to/worktree", "runsDir": "artifacts" }
+{
+  "repo": "/path/to/worktree",
+  "runsDir": "artifacts",
+  "model": { "providerID": "azure", "id": "gpt-6.2-sol" },
+  "harnesses": {
+    "opencode": { "kind": "opencode", "model": { "providerID": "claude-agent", "id": "opus" }, "agent": "build" },
+    "agy": { "kind": "agy", "model": "gemini-4-neon-high" }
+  },
+  "defaultHarness": "opencode"
+}
 ```
 
+- `repo` is the fixture worktree, by default the Git root of the current directory; `runsDir` is where runs are written, by default `.evals/runs` in it.
+- `model` is the judge and optimizer model.
+- `harnesses` names the agents task sessions can run in: OpenCode (`kind: "opencode"`, an OpenCode model and agent) or the Antigravity CLI (`kind: "agy"`, an agy model ID). Each may set `concurrency`. Sessions run on `defaultHarness` when set, else on the OpenCode profile (the one named `opencode` if there are several). agy cannot continue earlier turns, so tasks with a `seed` need OpenCode.
 - Select another file with `evals --config <file>` or `EVALS_CONFIG`.
 - `EVALS_REPO` and `EVALS_RUNS_DIR` override the file; flags override both.
 
