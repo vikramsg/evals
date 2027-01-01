@@ -149,7 +149,7 @@ async function loadCalibrationSuite(file: string, read: (path: string) => Promis
 type CalibrationLimits = Pick<CalibrationSelection, "budgetUSD" | "concurrency"> & { signal: AbortSignal };
 
 /**
- * Judges `cases` with `effects.judge`, the judge model `model`, at most `limits.concurrency` at a time (default 3), and
+ * Judges `cases` with `effects.judge`, the judge model `model`, at most `limits.concurrency` at a time (default 8), and
  * compares each judgment with its case's expectation. Each judgment gets 15 minutes. Logs each case's verdict to
  * `effects.progress`.
  *
@@ -169,7 +169,7 @@ async function runCalibration(
   // The same limit a run gives each judgment.
   const timeoutMs = 15 * 60_000;
   log.info({ model, cases: cases.length }, "calibration started");
-  const results = await mapConcurrently(cases, limits.concurrency ?? 3, async (item): Promise<CalibrationCaseResult> => {
+  const results = await mapConcurrently(cases, limits.concurrency ?? 8, async (item): Promise<CalibrationCaseResult> => {
     const judgment = await judgeCaseUnderBudget(judge, newBlindId(), item.case, { timeoutMs, signal: limits.signal, budget });
     const verdict = evaluateExpectation(item.case.rubric, item.expect, judgment);
     const costUSD = judgmentCostUSD(judgment);

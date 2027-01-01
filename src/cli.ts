@@ -76,7 +76,7 @@ function addRunCommand(program: Command, handlers: CliHandlers): void {
     .option("--trials <count>", "trials per variant", Number)
     .option("--candidate <name>", "compare this candidate (repeatable)", (value, names: Array<string> = []) => [...names, value])
     .addOption(new Option("--baseline-only", "run no candidates").conflicts("candidate"))
-    .option("--concurrency <count>", "maximum parallel sessions or judgments", Number)
+    .option("--concurrency <count>", "maximum parallel sessions, and parallel judgments", Number)
     .option("--repo <path>", "fixture worktree (default: Git root of the current directory)")
     .option("--out <dir>", "override the runs directory")
     .action(async (definition: string, flags: RunFlags, command: Command) => {

@@ -35,4 +35,8 @@ A submission holds only what the judge scores: the captured files, the final res
 
 ## Budget and concurrency
 
-`evals run` and calibration schedule paid work with [`src/orchestration.ts`](../src/orchestration.ts): at most `--concurrency` sessions or judgments at once, and no new work once the budget is spent or the user interrupts. When the budget is spent, running work finishes; when the user interrupts, running work is cancelled.
+`evals run` and calibration schedule paid work with [`src/orchestration.ts`](../src/orchestration.ts): no new work once the budget is spent or the user interrupts.
+
+A run's sessions and its judgments each have a pool shared by all its tasks, and each pool runs at most `--concurrency` at once. Each outcome is judged as soon as it is captured, while other sessions still run. Calibration runs at most `--concurrency` judgments at once.
+
+When the budget is spent, running work finishes; when the user interrupts, running work is cancelled.

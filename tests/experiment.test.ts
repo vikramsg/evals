@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { describe, expect, test } from "vitest";
 import { evaluateProposal, notCompared, poolHoldout, runExperiment } from "../src/experiment.ts";
 import type { BlindOutcome, ExperimentSteps } from "../src/experiment.ts";
@@ -34,7 +35,6 @@ function fakeSteps(passes: (trial: Trial) => boolean, failTrial?: string) {
   const trials = new Map<string, Trial>();
   let ids = 0;
   const steps: ExperimentSteps = {
-    concurrency: 2,
     random: () => 0.5,
     blindId: () => `blind-${ids++}`,
     async runTrial(trial) {
@@ -131,6 +131,29 @@ describe("runExperiment", () => {
     });
   });
 
+  test("judges a captured outcome while the task's other trials still run, and freezes every judgment once all end", async () => {
+    const { steps } = fakeSteps(() => true);
+    const events: Array<string> = [];
+    const candidateMayEnd = Promise.withResolvers<void>();
+    const [run, judge] = [steps.runTrial, steps.judge];
+    steps.runTrial = async (trial) => {
+      if (trial.variant === "manual") {
+        await candidateMayEnd.promise;
+      }
+      events.push(`ended ${trial.id}`);
+      return run(trial);
+    };
+    steps.judge = async (blindId, outcome) => {
+      events.push(`judged ${outcome.files["README.md"]}`);
+      candidateMayEnd.resolve();
+      return judge(blindId, outcome);
+    };
+    steps.freeze = async (judgments) => void events.push(`froze ${judgments.length}`);
+    const ran = await runExperiment("demo", { ...task, experiment: { trialsPerVariant: 1, target: 1 } }, ["manual"], steps);
+    expect(events).toEqual(["ended demo-baseline-0", "judged docs demo-baseline-0", "ended demo-manual-0", "judged docs demo-manual-0", "froze 2"]);
+    expect(ran.result.candidates.manual?.decision).toBe("not-accepted");
+  });
+
   test("gives the judge a blind ID and no trial ID", async () => {
     const { steps, seen } = fakeSteps(() => true);
     await runExperiment("demo", task, ["manual"], steps);
@@ -155,7 +178,7 @@ describe("evaluateProposal", () => {
     };
     const { steps, seen } = fakeSteps(() => true);
     steps.judge = async (blindId, outcome) => ({ kind: "scored", blindId, checks: verdicts(outcome.files["README.md"]!.slice("docs ".length)), report });
-    const { judged, score } = await evaluateProposal(rubric, trials, steps);
+    const { judged, score } = await evaluateProposal(rubric, trials, steps, new AbortController());
     expect(seen.frozen).toEqual([judged.judgments]);
     expect(judged.judgments).toHaveLength(2);
     for (const judgment of judged.judgments) {
@@ -171,17 +194,31 @@ describe("evaluateProposal", () => {
     });
   });
 
-  test("reports a trial without an outcome as incomplete, not as a failure, and judges nothing", async () => {
-    const { steps, seen } = fakeSteps(() => true, "demo-search-p1-1");
-    const { score } = await evaluateProposal(task.judgment, trials, steps);
-    expect(score).toMatchObject({ kind: "incomplete", errors: ["demo-search-p1-0: not judged", "demo-search-p1-1: boom"] });
+  test("reports a trial without an outcome as incomplete, not as a failure, halts its batch and judges no outcome captured after it", async () => {
+    const { steps, seen } = fakeSteps(() => true, "demo-search-p1-0");
+    const halt = new AbortController();
+    const run = steps.runTrial;
+    // The second trial ends only once the first, without an outcome, has halted the batch.
+    steps.runTrial = async (trial) => (trial.index === 1 && await once(halt.signal, "abort"), run(trial));
+    const { score } = await evaluateProposal(task.judgment, trials, steps, halt);
+    expect(score).toMatchObject({ kind: "incomplete", errors: ["demo-search-p1-0: boom", "demo-search-p1-1: not judged"] });
+    expect(seen.judged).toEqual([]);
+    expect(seen.frozen).toEqual([]);
+  });
+
+  test("judges nothing once a sibling task of its search batch has halted it", async () => {
+    const { steps, seen } = fakeSteps(() => true);
+    const halt = new AbortController();
+    halt.abort();
+    const { score } = await evaluateProposal(task.judgment, trials, steps, halt);
+    expect(score).toMatchObject({ kind: "incomplete", errors: ["demo-search-p1-0: not judged", "demo-search-p1-1: not judged"] });
     expect(seen.judged).toEqual([]);
   });
 
   test("counts the cost of a trial that ended without an outcome in the search score", async () => {
     const { steps } = fakeSteps(() => true);
     steps.runTrial = async (trial) => ({ kind: "error", trialId: trial.id, error: "a stand-in met a command it does not simulate", costUSD: 0.25 });
-    const { score } = await evaluateProposal(task.judgment, trials, steps);
+    const { score } = await evaluateProposal(task.judgment, trials, steps, new AbortController());
     expect(score).toMatchObject({ kind: "incomplete", costUSD: 0.5 });
   });
 });

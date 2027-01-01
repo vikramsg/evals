@@ -1,18 +1,20 @@
 /**
- * Runs one task's experiment: every trial of the baseline and of each candidate in one shuffled order, then a blind
- * judgment of each captured outcome, then each candidate's comparison with the shared baseline and its acceptance
- * decision. Also runs one context's search trials for an optimization, judged the same way. Judgments are handed to
- * `freeze` before any judgment is matched to its trial.
+ * Runs one task's experiment: every trial of the baseline and of each candidate in one shuffled order, a blind
+ * judgment of each captured outcome as soon as it is captured, then each candidate's comparison with the shared
+ * baseline and its acceptance decision. Also runs one context's search trials for an optimization, judged the same way.
+ * Judgments are handed to `freeze` before any judgment is matched to its trial.
  */
 import { outcomeCostUSD } from "./execution.ts";
 import { judgmentCostUSD, passes, requiredCheckScore } from "./judgment.ts";
-import { mapConcurrently } from "./orchestration.ts";
+import { settleAll } from "./orchestration.ts";
 import type { CandidateResult, CheckSummary, ContextScore, ExperimentResult, HoldoutResult, Judgment, Outcome, Rubric, Task, Trial, TrialFeedback, Variant, VariantSummary } from "./models.ts";
 
 /** A captured outcome without its trial ID, as the judge gets it. */
 export type BlindOutcome = Omit<Extract<Outcome, { kind: "captured" }>, "trialId">;
 
+/** How an experiment's trials run and are judged. Every trial and judgment is requested at once; each bounds its own concurrency. */
 export type ExperimentSteps = {
+  /** Runs one trial, starting trials in the order they are requested. */
   runTrial: (trial: Trial) => Promise<Outcome>;
   /** Judges one captured outcome under a blind ID. */
   judge: (blindId: string, outcome: BlindOutcome) => Promise<Judgment>;
@@ -20,9 +22,8 @@ export type ExperimentSteps = {
   freeze: (judgments: ReadonlyArray<Judgment>) => Promise<void>;
   /** A fresh blind ID, unrelated to the trial or its variant. */
   blindId: () => string;
-  /** A uniform number in [0, 1), for shuffling the trial and judging order. */
+  /** A uniform number in [0, 1), for shuffling the trial order and the order judgments are frozen in. */
   random: () => number;
-  concurrency: number;
 };
 
 export type ExperimentRun = {
@@ -133,15 +134,35 @@ function holdoutDecision(entries: ReadonlyArray<CandidateResult | undefined>, pa
 
 type Judged = { assignment: Record<string, string>; judgments: Array<Judgment> };
 
-/** Gives each captured outcome a fresh blind ID, judges them in a shuffled order and freezes the judgments before unblinding. */
-async function judgeBlind(outcomes: ReadonlyArray<Outcome>, steps: ExperimentSteps): Promise<Judged> {
-  const blinded = shuffle(
-    outcomes.flatMap((outcome) => (outcome.kind === "captured" ? [{ blindId: steps.blindId(), outcome }] : [])),
-    steps.random,
-  );
-  const judgments = await mapConcurrently(blinded, steps.concurrency, ({ blindId, outcome: { trialId: _, ...outcome } }) => steps.judge(blindId, outcome));
+/** A captured outcome's judgment under its blind ID, and the trial it came from, which the judge never sees. */
+type Blind = { blindId: string; trialId: string; judgment: Judgment };
+/** How one trial ended, with its judgment when it was captured and judged. */
+type Ran = { outcome: Outcome; blind?: Blind };
+
+/**
+ * Runs `trial` and, once its outcome is captured, judges it under a fresh blind ID. With `halt`, a trial without an
+ * outcome aborts it, and no outcome is judged once it is aborted.
+ */
+async function runThenJudge(trial: Trial, steps: ExperimentSteps, halt?: AbortController): Promise<Ran> {
+  const outcome = await steps.runTrial(trial);
+  if (outcome.kind === "error") {
+    halt?.abort();
+    return { outcome };
+  }
+  if (halt?.signal.aborted) {
+    return { outcome };
+  }
+  const blindId = steps.blindId();
+  const { trialId, ...blind } = outcome;
+  return { outcome, blind: { blindId, trialId, judgment: await steps.judge(blindId, blind) } };
+}
+
+/** Freezes the judgments of `ran` in a shuffled order, then matches each blind ID to its trial. */
+async function freezeBlind(ran: ReadonlyArray<Ran>, steps: ExperimentSteps): Promise<Judged> {
+  const blinded = shuffle(ran.flatMap(({ blind }) => (blind ? [blind] : [])), steps.random);
+  const judgments = blinded.map(({ judgment }) => judgment);
   await steps.freeze(judgments);
-  return { assignment: Object.fromEntries(blinded.map(({ blindId, outcome }) => [blindId, outcome.trialId])), judgments };
+  return { assignment: Object.fromEntries(blinded.map(({ blindId, trialId }) => [blindId, trialId])), judgments };
 }
 
 /**
@@ -163,8 +184,9 @@ export async function runExperiment(
     })),
   );
   const order = shuffle(trials, steps.random);
-  const outcomes = await mapConcurrently(order, steps.concurrency, steps.runTrial);
-  const { assignment, judgments } = await judgeBlind(outcomes, steps);
+  const ran = await settleAll(order.map((trial) => runThenJudge(trial, steps)));
+  const outcomes = ran.map(({ outcome }) => outcome);
+  const { assignment, judgments } = await freezeBlind(ran, steps);
   return { trials, order: order.map((trial) => trial.id), outcomes, assignment, judgments, result: summarize(experimentId, task, trials, { assignment, judgments }) };
 }
 
@@ -213,11 +235,18 @@ function trialFeedback(
 }
 
 /**
- * Runs one context's search trials, judges them blind and scores them. A trial without an outcome already makes the
- * score incomplete, so then nothing is judged.
+ * Runs one context's search trials, judges each captured outcome blind as it is captured, and scores them. A trial
+ * without an outcome already makes the score incomplete, so it aborts `halt`, which its search batch shares, and no
+ * outcome captured after that is judged. Judgments already made are frozen before they are matched to trials.
  */
-export async function evaluateProposal(rubric: Rubric, trials: ReadonlyArray<Trial>, steps: ExperimentSteps): Promise<{ outcomes: Array<Outcome>; judged: Judged; score: ContextScore }> {
-  const outcomes = await mapConcurrently(trials, steps.concurrency, steps.runTrial);
-  const judged = outcomes.some((outcome) => outcome.kind === "error") ? { assignment: {}, judgments: [] } : await judgeBlind(outcomes, steps);
+export async function evaluateProposal(
+  rubric: Rubric,
+  trials: ReadonlyArray<Trial>,
+  steps: ExperimentSteps,
+  halt: AbortController,
+): Promise<{ outcomes: Array<Outcome>; judged: Judged; score: ContextScore }> {
+  const ran = await settleAll(trials.map((trial) => runThenJudge(trial, steps, halt)));
+  const outcomes = ran.map(({ outcome }) => outcome);
+  const judged = ran.some(({ blind }) => blind) ? await freezeBlind(ran, steps) : { assignment: {}, judgments: [] };
   return { outcomes, judged, score: scoreProposal(rubric, outcomes, judged) };
 }

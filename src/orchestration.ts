@@ -2,6 +2,7 @@
  * How a command schedules paid work: a spending limit that stops admitting new work, a cap on work in flight, and a
  * bounded retry.
  */
+import pLimit from "p-limit";
 
 /** Why work a budget did not admit has no result. */
 export const notStarted = "not started: the run was stopped or the budget was spent";
@@ -27,22 +28,50 @@ export function trackBudget(budgetUSD: number, signal: AbortSignal): Budget {
   };
 }
 
-/** Items still to take, results by item index, and whether any work has failed; shared by a pool's workers. */
-type WorkPool<T, R> = { queue: IterableIterator<[number, T]>; results: Array<R>; failed: boolean };
+/** Work shared by many callers, at most a fixed number at a time. */
+export type WorkPool = {
+  /**
+   * Runs `work` once a slot is free, in the order it was given. Once the pool is closed, work that has not started
+   * rejects with the reason it was closed, without running.
+   */
+  run: <R>(work: () => Promise<R>) => Promise<R>;
+  /** Stops starting work; work already running finishes. The first reason is kept. */
+  close: (reason: unknown) => void;
+};
 
-/** Takes items from the pool's queue and runs `work` on each until the queue is empty or some work failed. */
-async function drain<T, R>(pool: WorkPool<T, R>, work: (item: T) => Promise<R>): Promise<void> {
-  for (const [index, item] of pool.queue) {
-    if (pool.failed) {
-      break;
-    }
-    try {
-      pool.results[index] = await work(item);
-    } catch (error) {
-      pool.failed = true;
-      throw error;
-    }
+/** A pool that runs at most `concurrency` works at once, and closes itself when any of them rejects. */
+export function workPool(concurrency: number): WorkPool {
+  const limit = pLimit(concurrency);
+  const state: { closed?: { reason: unknown } } = {};
+  const pool: WorkPool = {
+    close(reason) {
+      state.closed ??= { reason };
+    },
+    run(work) {
+      return limit(async () => {
+        if (state.closed) {
+          throw state.closed.reason;
+        }
+        try {
+          return await work();
+        } catch (error) {
+          pool.close(error);
+          throw error;
+        }
+      });
+    },
+  };
+  return pool;
+}
+
+/** Waits for every promise to settle, then rejects with the first rejection in their order, or resolves all values. */
+export async function settleAll<T>(work: ReadonlyArray<Promise<T>>): Promise<Array<T>> {
+  const settled = await Promise.allSettled(work);
+  const rejected = settled.find((result) => result.status === "rejected");
+  if (rejected) {
+    throw rejected.reason;
   }
+  return settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
 }
 
 /**
@@ -50,14 +79,8 @@ async function drain<T, R>(pool: WorkPool<T, R>, work: (item: T) => Promise<R>):
  * new item starts, and it rejects once the running ones end.
  */
 export async function mapConcurrently<T, R>(items: ReadonlyArray<T>, concurrency: number, work: (item: T) => Promise<R>): Promise<Array<R>> {
-  // Workers share one iterator, so each item is taken exactly once.
-  const pool: WorkPool<T, R> = { queue: items.entries(), results: [], failed: false };
-  const settled = await Promise.allSettled(Array.from({ length: Math.min(concurrency, items.length) }, () => drain(pool, work)));
-  const rejected = settled.find((result) => result.status === "rejected");
-  if (rejected) {
-    throw rejected.reason;
-  }
-  return pool.results;
+  const pool = workPool(concurrency);
+  return settleAll(items.map((item) => pool.run(() => work(item))));
 }
 
 /**
