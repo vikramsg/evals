@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.6.0](https://github.com/vikramsg/evals/compare/v0.5.0...v0.6.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **api:** /api/run* is now /api/runs*, /api/schema/suite is /api/schemas/benchmark, and POST /api/calibrate requires `kind`.
+* **cli:** `Definition`, `evals run` and `/api/schema/definition` are removed; suites, the config and candidate files replace them. Earlier run directories and `run.json` files are not read.
+
+### Features
+
+* **api:** unify all actions under /api/ with typestate runs, trials and thin CLI sugar ([#57](https://github.com/vikramsg/evals/issues/57)) ([e2a79b2](https://github.com/vikramsg/evals/commit/e2a79b274c1e5e691ea00a44c58020080b88a6c9))
+* **cli:** decouple suite, harness config and candidates with pilot, search, compare and resume ([#51](https://github.com/vikramsg/evals/issues/51)) ([1bcff85](https://github.com/vikramsg/evals/commit/1bcff85c9d48c580bb3f3d30554d5e05c6f9d5e9))
+* **skill:** align docs and agent-eval skill with benchmark and unified API ([#58](https://github.com/vikramsg/evals/issues/58)) ([7a51fdf](https://github.com/vikramsg/evals/commit/7a51fdf0b518b9e4520ad9423a612b6f457af387))
+* **skill:** overhaul agent-eval workflow and align docs with suite CLI ([#52](https://github.com/vikramsg/evals/issues/52)) ([0f0a889](https://github.com/vikramsg/evals/commit/0f0a88989c708294e1eff2591bb45117ea44e5ae))
+
+
+### Bug Fixes
+
+* **docs:** break walls of text in docs and agent-eval skill into scannable lists ([#55](https://github.com/vikramsg/evals/issues/55)) ([24a3201](https://github.com/vikramsg/evals/commit/24a32017da6ef47b317d8e6441d95e8c9b398c03))
+* **skill:** require GEPA diffs in reports and add scannable writing rules ([#60](https://github.com/vikramsg/evals/issues/60)) ([ed03bf6](https://github.com/vikramsg/evals/commit/ed03bf69a70c2a11b303c9d65f849884e78c4def))
+
+
+### Performance Improvements
+
+* **run:** pool trials across tasks and overlap blind judging ([#50](https://github.com/vikramsg/evals/issues/50)) ([3a24199](https://github.com/vikramsg/evals/commit/3a2419904790a19e9736db56d1e9546c38b47e6a))
+
 ## [0.5.0](https://github.com/vikramsg/evals/compare/v0.4.0...v0.5.0) (2026-12-29)
 
 
