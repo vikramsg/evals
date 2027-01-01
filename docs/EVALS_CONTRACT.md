@@ -30,21 +30,6 @@ An experiment estimates each p as the observed pass rate of its N trials. With s
     - Each candidate is accepted when its pass rate is strictly higher than the baseline's and at least p_target.
     - The result also counts, per variant, how many scored trials passed each check, required or not.
 
-### Incomplete trials
-
-- A trial with no outcome, or an outcome with no judgment, is not a failure of the agent.
-- Such a trial makes the comparison incomplete, and an incomplete comparison is never accepted.
-- A trial whose simulated commands met a call they do not simulate has no outcome: the agent worked in a world other than the task's.
-
-### Resuming a comparison
-
-A comparison that was interrupted or ran out of budget can be resumed:
-
-- Trials it already captured, and their scored judgments, are kept.
-- Only the missing trials and judgments run, with the same suite, harness, judge and candidates.
-- Every judge call stays blind.
-- A task's judgments are all frozen before any is matched to its variant.
-
 ## Searching for Δ
 
 An optimization may generate Δ instead of a person writing it.
@@ -83,7 +68,3 @@ host: blind ID ─► host: judge model call through OpenCode ─► judge model
 
 An OpenCode session reaches only what the sandbox runtime allows. An agy session runs on the host with only its shell commands in agy's sandbox; evals keeps the actions agy asks about to the session's workspace.
 
-## Out of scope
-
-- Judging whole sessions or transcripts.
-- Changes to the prompt, the harness or the model.
