@@ -1,6 +1,6 @@
 # Scannable writing
 
-Agents write dense walls of prose in docs and PR descriptions instead of scannable lists, tables, headings or diagrams. Suite: [experiment.ts](experiment.ts); hand-written candidate: [manual.json](manual.json).
+Agents write dense walls of prose in docs and PR descriptions instead of scannable lists, tables, headings or diagrams. Benchmark: [experiment.ts](experiment.ts); hand-written candidate: [manual.json](manual.json).
 
 ## Runs
 
