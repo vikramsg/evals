@@ -1,7 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
-import { calibrate, calibrateSuite, benchmarkCalibration } from "../../src/judge/calibration.ts";
-import type { CalibrationEffects } from "../../src/judge/calibration.ts";
+import { calibrateSuite, benchmarkCalibration } from "../../src/judge/calibration.ts";
 import { CalibrationSuite, Benchmark } from "../../src/models.ts";
 import type { CalibrationExpectation, CalibrationSelection, Model, Rubric } from "../../src/models.ts";
 import type { ModelCaller, SingleModelAccess } from "../../src/harness/model-calls.ts";
@@ -204,40 +203,12 @@ describe("expectations", () => {
   });
 });
 
-/** Effects recording the interrupt handler and whether it was removed, and each printed line. */
-function calibrationEffects() {
-  const interrupts: Array<() => void> = [];
-  const removed: Array<boolean> = [];
-  const printed: Array<string> = [];
-  const value: CalibrationEffects & { print: (line: string) => void } = {
-    print: (line) => void printed.push(line),
-    progress: progress().stream,
-    onInterrupt: (interrupt) => {
-      interrupts.push(interrupt);
-      return () => void removed.push(true);
-    },
-  };
-  return { value, interrupts, removed, printed };
-}
-
-describe("calibrate", () => {
-  test("judges every case through one host for the suite's model, releases it and prints the result once", async () => {
-    const judge = fakeJudge();
-    const host = hosts(judge.caller);
-    const run = calibrationEffects();
-    const result = await calibrate(suite, { budgetUSD: 1 }, host.open, run.value);
-    expect(host.opened).toEqual([model]);
-    expect(host.released()).toBe(1);
-    expect(judge.prompts).toHaveLength(4);
-    expect(run.printed.map((line) => JSON.parse(line) as unknown)).toEqual([result]);
-    expect(run.removed).toEqual([true]);
-  });
-
-  test("an interrupt cancels the running judgment, starts no new case, and the host is still released", async () => {
-    const run = calibrationEffects();
+describe("cancellation and selection", () => {
+  test("aborting cancels the running judgment, starts no new case, and the host is still released", async () => {
+    const stop = new AbortController();
     const answered = fakeJudge();
     let calls = 0;
-    // The first case is answered; the second is interrupted while it runs and waits for its call to be aborted.
+    // The first case is answered; the second is aborted while it runs and waits for its call to be aborted.
     const host = hosts(async (prompt, signal) => {
       calls += 1;
       if (calls === 1) {
@@ -246,10 +217,10 @@ describe("calibrate", () => {
       const aborted = new Promise<never>((_resolve, reject) => {
         signal?.addEventListener("abort", () => reject(new Error("cancelled call")), { once: true });
       });
-      run.interrupts[0]?.();
+      stop.abort();
       return aborted;
     });
-    const result = await calibrate(suite, { budgetUSD: 1, concurrency: 1 }, host.open, run.value);
+    const result = await calibrateSuite(suite, { budgetUSD: 1, concurrency: 1 }, stop.signal, { openModelCaller: host.open, progress: progress().stream });
     expect(calls).toBe(2);
     expect(result.results.map(({ verdict }) => verdict)).toEqual([
       { kind: "matched" },
@@ -267,7 +238,7 @@ describe("calibrate", () => {
     { name: "a case ID that is not in the selected task", selection: { only: ["other"], cases: ["imprecise"] }, message: /no case imprecise in task other/ },
   ])("$name fails before opening a host", async ({ selection, message }) => {
     const host = hosts(fakeJudge().caller);
-    await expect(calibrate(suite, { budgetUSD: 1, ...selection }, host.open, calibrationEffects().value)).rejects.toThrow(message);
+    await expect(calibrateSuite(suite, { budgetUSD: 1, ...selection }, new AbortController().signal, { openModelCaller: host.open, progress: progress().stream })).rejects.toThrow(message);
     expect(host.opened).toEqual([]);
   });
 });

@@ -18,7 +18,7 @@
 | The agy and OpenCode harnesses do not import each other | Coupled harnesses | dependency-cruiser `agy-not-opencode`, `opencode-not-agy` |
 | Modules outside `src/harness/` import only `src/harness/index.ts` from it | Code that bypasses the harness interface | dependency-cruiser `harness-internals-through-harness` |
 | `src/benchmark/`, `src/judge/`, `src/harness/` and `src/optimize/` do not import `src/runs/` | Domain modules coupled to run orchestration | dependency-cruiser `domains-not-runs` |
-| Only `src/cli.ts` imports `src/cli.ts` or `src/api.ts` | Modules that reach back into the entrypoints | dependency-cruiser `entrypoints-not-imported` |
+| Only `src/cli.ts` and `src/api/` import `src/cli.ts` or `src/api/`, and `src/cli.ts` imports only `src/api/index.ts` from it | Modules that reach back into the entrypoints, or a CLI that bypasses the API | dependency-cruiser `entrypoints-not-imported`, `cli-through-api-index` |
 | No import cycles, type-only imports included | Modules that depend on themselves | oxlint `import/no-cycle`, dependency-cruiser `no-circular` |
 | No `vi.mock`, `vi.doMock`, `vi.stubEnv`, `vi.stubGlobal` or `vi.spyOn` in tests | Patching modules and globals instead of passing fakes | oxlint `no-restricted-properties` |
 | Tests assert, are enabled, have unique titles and use `expect` correctly | Tests that pass without checking anything | oxlint `vitest/*` |

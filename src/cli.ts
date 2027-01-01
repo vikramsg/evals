@@ -4,12 +4,13 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { addAbortSignal } from "node:stream";
 import { text } from "node:stream/consumers";
+import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { z } from "zod";
 import manifest from "../package.json" with { type: "json" };
-import type { ApiContext } from "./api.ts";
-import { ApiRequest, CalibrateCommand, CandidateSpec, ExperimentCommand, ModelSpec, Nonblank, SkillRequest } from "./models.ts";
-import type { DataSource, Model } from "./models.ts";
+import type { ApiContext, ApiOutput } from "./api/index.ts";
+import { ApiRequest, CalibrateBody, CalibrationResult, CandidateSpec, CompareBody, ModelSpec, Nonblank, PilotBody, ResumeBody, RunId, SearchBody, SkillDocument, SkillInstallBody, SkillInstallResult, SkillSummary } from "./models.ts";
+import type { ApiMethod, DataSource, Model } from "./models.ts";
 
 /** The flags of `evals pilot`, `evals compare` and `evals search`, as commander collects them. */
 type ExperimentFlags = {
@@ -28,14 +29,17 @@ type ExperimentFlags = {
 type CalibrateFlags = { budgetUsd: number; only?: Array<string>; case?: Array<string>; concurrency?: number; judge?: string; repo?: string };
 type ApiFlags = Pick<ApiRequest, "out" | "data">;
 
+/** Where a run's result lines go: stdout for the run commands, stderr for `evals api`, whose stdout is one JSON document. */
+type ResultStream = "stdout" | "stderr";
+
 export type CliHandlers = {
-  /** Runs `evals pilot`, `evals compare` or `evals search`, with the paths as given. */
-  experiment(command: ExperimentCommand): Promise<void>;
-  calibrate(command: CalibrateCommand): Promise<void>;
+  /** Sends `request` to the API and returns its reply; a run's result lines go to `results` as it runs. */
+  api(request: ApiRequest, results: ResultStream): Promise<ApiOutput>;
   sessionRunner(requestPath: string): Promise<void>;
-  api(request: ApiRequest): Promise<void>;
-  skill(request: SkillRequest): Promise<void>;
 };
+
+/** The process the commands run in: their directories, their stdout, written once it has flushed, and their exit code. */
+export type CliHost = { cwd(): string; home(): string; write(text: string): Promise<void>; setExitCode(code: number): void };
 
 function parseCommand<T>(command: Command, schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value);
@@ -55,7 +59,7 @@ function judgeModel(command: Command, spec: string | undefined): Model | undefin
   return spec === undefined ? undefined : parseCommand(command, ModelSpec, spec);
 }
 
-/** The tasks `--only` or `--split` select, for {@link ExperimentCommand} to parse. */
+/** The tasks `--only` or `--split` select. */
 function taskSelection({ only, split }: { only: Array<string> | undefined; split: string | undefined }): { kind: "all" } | { kind: "only"; ids: Array<string> } | { kind: "split"; split: string } {
   if (split !== undefined) {
     return { kind: "split", split };
@@ -70,9 +74,13 @@ function dataSource(value: string): DataSource {
   return value.startsWith("@") ? { kind: "file", path: value.slice(1) } : { kind: "inline", text: value };
 }
 
-type Paths = { cwd(): string; home(): string };
+/** Sends `body`, already parsed with its route's body schema, as the JSON body of a request to `path`. */
+function send(handlers: CliHandlers, request: { method: ApiMethod; path: string; out?: string | undefined; body?: unknown }, results: ResultStream): Promise<ApiOutput> {
+  const { method, path, out, body } = request;
+  return handlers.api({ method, path, ...(out !== undefined && { out }), ...(body !== undefined && { data: { kind: "inline", text: JSON.stringify(body) } }) }, results);
+}
 
-export function createProgram(handlers: CliHandlers, paths: Paths = { cwd: () => process.cwd(), home: homedir }): Command {
+export function createProgram(handlers: CliHandlers, host: CliHost): Command {
   const program = new Command("evals")
     .description("Evaluate changes to agent context")
     .version(manifest.version, "-v, --version")
@@ -81,13 +89,13 @@ export function createProgram(handlers: CliHandlers, paths: Paths = { cwd: () =>
     .allowExcessArguments(false)
     .exitOverride();
   addExperimentCommands(program, handlers);
-  addCalibrateCommand(program, handlers);
+  addCalibrateCommand(program, handlers, host);
   program.command("internal", { hidden: true })
     .command("session-runner")
     .argument("<request-path>")
     .action((requestPath: string, _flags: unknown, command: Command) => handlers.sessionRunner(parseCommand(command, Nonblank, requestPath)));
-  addApiCommand(program, handlers);
-  addSkillCommands(program, handlers, paths);
+  addApiCommand(program, handlers, host);
+  addSkillCommands(program, handlers, host);
   return program;
 }
 
@@ -111,26 +119,40 @@ function comparisonOptions(command: Command): Command {
     .option("--resume <run-id>", "continue this run: skip its complete tasks and run only the trials it is missing");
 }
 
-/** The parsed command, from the flags commander collected for `name` on `benchmark`. */
-function experimentCommand(command: Command, name: ExperimentCommand["command"], benchmark: string, flags: ExperimentFlags): ExperimentCommand {
-  const { budgetUsd, only, split, judge, candidate, ...options } = flags;
-  return parseCommand(command, ExperimentCommand, {
-    ...options, command: name, benchmark, budgetUSD: budgetUsd, judge: judgeModel(command, judge), tasks: taskSelection({ only, split }),
-    ...(candidate && { candidates: candidate.map((spec) => parseCommand(command, CandidateSpec, spec)) }),
-  });
+/** The fields of a run body every run command's flags give. */
+function sessionFields(command: Command, benchmark: string, { budgetUsd, harness, concurrency, judge, repo }: ExperimentFlags) {
+  return { benchmark, budgetUSD: budgetUsd, harness, concurrency, judge: judgeModel(command, judge), repo };
+}
+
+/** Sends a pilot or comparison, or continues the run `--resume` names. */
+async function comparison(handlers: CliHandlers, command: Command, name: "pilot" | "compare", { benchmark, flags }: { benchmark: string; flags: ExperimentFlags }): Promise<void> {
+  const fields = {
+    ...sessionFields(command, benchmark, flags), tasks: taskSelection({ only: flags.only, split: flags.split }), trials: flags.trials,
+    ...(flags.candidate && { candidates: flags.candidate.map((spec) => parseCommand(command, CandidateSpec, spec)) }),
+  };
+  if (flags.resume !== undefined) {
+    const id = parseCommand(command, RunId, flags.resume);
+    await send(handlers, { method: "POST", path: `/api/runs/${id}/resume`, out: flags.out, body: parseCommand(command, ResumeBody, { ...fields, command: name }) }, "stdout");
+    return;
+  }
+  const body = name === "compare" ? parseCommand(command, CompareBody, fields) : parseCommand(command, PilotBody, fields);
+  await send(handlers, { method: "POST", path: `/api/runs/${name}`, out: flags.out, body }, "stdout");
 }
 
 function addExperimentCommands(program: Command, handlers: CliHandlers): void {
   comparisonOptions(program.command("pilot").description("Run the baseline alone, three trials per task unless --trials says otherwise").argument("<benchmark>", "path to the benchmark module"))
-    .action((benchmark: string, flags: ExperimentFlags, command: Command) => handlers.experiment(experimentCommand(command, "pilot", benchmark, flags)));
+    .action((benchmark: string, flags: ExperimentFlags, command: Command) => comparison(handlers, command, "pilot", { benchmark, flags }));
   comparisonOptions(program.command("compare").description("Compare the baseline with each candidate in blind, shuffled trials").argument("<benchmark>", "path to the benchmark module"))
     .requiredOption("--candidate <name=path>", "compare the context change in this .json, .patch or .diff file (repeatable)", collect)
-    .action((benchmark: string, flags: ExperimentFlags, command: Command) => handlers.experiment(experimentCommand(command, "compare", benchmark, flags)));
+    .action((benchmark: string, flags: ExperimentFlags, command: Command) => comparison(handlers, command, "compare", { benchmark, flags }));
   sessionOptions(program.command("search").description("Search for a context change on the benchmark's non-holdout tasks and write it as a candidate").argument("<benchmark>", "path to the benchmark module"))
-    .action((benchmark: string, flags: ExperimentFlags, command: Command) => handlers.experiment(experimentCommand(command, "search", benchmark, flags)));
+    .action(async (benchmark: string, flags: ExperimentFlags, command: Command) => {
+      const body = parseCommand(command, SearchBody, { ...sessionFields(command, benchmark, flags), tasks: taskSelection({ only: flags.only, split: flags.split }) });
+      await send(handlers, { method: "POST", path: "/api/runs/search", out: flags.out, body }, "stdout");
+    });
 }
 
-function addCalibrateCommand(program: Command, handlers: CliHandlers): void {
+function addCalibrateCommand(program: Command, handlers: CliHandlers, host: CliHost): void {
   program
     .command("calibrate")
     .description("Judge the benchmark's calibration cases and check each verdict is the one expected")
@@ -143,51 +165,68 @@ function addCalibrateCommand(program: Command, handlers: CliHandlers): void {
     .option("--repo <path>", "fixture worktree (default: Git root of the current directory)")
     .action(async (benchmark: string, flags: CalibrateFlags, command: Command) => {
       const { budgetUsd, case: cases, judge, ...options } = flags;
-      await handlers.calibrate(parseCommand(command, CalibrateCommand, { ...options, benchmark, budgetUSD: budgetUsd, cases, judge: judgeModel(command, judge) }));
+      const body = parseCommand(command, CalibrateBody, { ...options, kind: "benchmark", benchmark, budgetUSD: budgetUsd, cases, judge: judgeModel(command, judge) });
+      const result = CalibrationResult.parse(await send(handlers, { method: "POST", path: "/api/calibrate", body }, "stdout"));
+      await host.write(`${JSON.stringify(result)}\n`);
+      if (!result.calibrated) {
+        host.setExitCode(1);
+      }
     });
 }
 
-function addApiCommand(program: Command, handlers: CliHandlers): void {
+function addApiCommand(program: Command, handlers: CliHandlers, host: CliHost): void {
   program.command("api")
-    .description("Inspect saved runs or judge one case")
+    .description("Call any evals action by its API route; GET /api/doc lists them")
     .argument("<method>")
     .argument("<path>")
-    .option("--out <dir>", "runs directory for inspection")
+    .option("--out <dir>", "runs directory, for the /api/runs routes")
     .option("--data <json|@file|->", "send JSON from the command line, a file, or stdin", dataSource)
-    .action((method: string, path: string, flags: ApiFlags, command: Command) =>
-      handlers.api(parseCommand(command, ApiRequest, { ...flags, method: method.toUpperCase(), path })),
-    );
+    .action(async (method: string, path: string, flags: ApiFlags, command: Command) => {
+      const reply = await handlers.api(parseCommand(command, ApiRequest, { ...flags, method: method.toUpperCase(), path }), "stderr");
+      await host.write(`${JSON.stringify(reply)}\n`);
+    });
 }
 
-function addSkillCommands(program: Command, handlers: CliHandlers, paths: Paths): void {
+/** The API path of the bundled skill `name`, with `file` as its query when given. */
+function skillPath(command: Command, name: string, file?: string): string {
+  const path = `/api/skills/${encodeURIComponent(parseCommand(command, Nonblank, name))}`;
+  return file === undefined ? path : `${path}?${new URLSearchParams({ file })}`;
+}
+
+function addSkillCommands(program: Command, handlers: CliHandlers, host: CliHost): void {
   const skills = program.command("skill").description("Inspect or install bundled agent skills");
   skills.command("list")
     .description("List bundled skills")
-    .action(() => handlers.skill({ kind: "list" }));
+    .action(async () => {
+      const listed = z.array(SkillSummary).parse(await send(handlers, { method: "GET", path: "/api/skills" }, "stderr"));
+      await host.write(listed.map(({ name }) => `${name}\n`).join(""));
+    });
   skills.command("show")
     .description("Print a skill file")
     .argument("<name>")
     .argument("[file]", "file within the skill", "SKILL.md")
-    .action((name: string, file: string, _flags: unknown, command: Command) =>
-      handlers.skill(parseCommand(command, SkillRequest, { kind: "show", name, file })),
-    );
+    .action(async (name: string, file: string, _flags: unknown, command: Command) => {
+      await host.write(SkillDocument.parse(await send(handlers, { method: "GET", path: skillPath(command, name, file) }, "stderr")).content);
+    });
   skills.command("path")
     .description("Print the bundled skill directory")
     .argument("<name>")
-    .action((name: string, _flags: unknown, command: Command) =>
-      handlers.skill(parseCommand(command, SkillRequest, { kind: "path", name })),
-    );
+    .action(async (name: string, _flags: unknown, command: Command) => {
+      await host.write(`${SkillDocument.parse(await send(handlers, { method: "GET", path: skillPath(command, name) }, "stderr")).path}\n`);
+    });
   skills.command("install")
     .description("Copy a bundled skill and its references")
     .argument("<name>")
     .addOption(new Option("--global", "install in ~/.agents/skills").conflicts("dir"))
     .option("--dir <path>", "install in this skills directory")
     .option("--force", "replace an existing installation")
-    .action((name: string, flags: { global?: boolean; dir?: string; force?: boolean }, command: Command) => {
+    .action(async (name: string, flags: { global?: boolean; dir?: string; force?: boolean }, command: Command) => {
       const directory = flags.dir === undefined
-        ? resolve(flags.global ? paths.home() : paths.cwd(), ".agents", "skills")
-        : resolve(paths.cwd(), parseCommand(command, Nonblank, flags.dir));
-      return handlers.skill(parseCommand(command, SkillRequest, { kind: "install", name, directory, force: flags.force ?? false }));
+        ? resolve(flags.global ? host.home() : host.cwd(), ".agents", "skills")
+        : resolve(host.cwd(), parseCommand(command, Nonblank, flags.dir));
+      const body = parseCommand(command, SkillInstallBody, { directory, force: flags.force ?? false });
+      const installed = SkillInstallResult.parse(await send(handlers, { method: "POST", path: `${skillPath(command, name)}/install`, body }, "stderr"));
+      await host.write(`${installed.destination}\n`);
     });
 }
 
@@ -195,12 +234,6 @@ function addSkillCommands(program: Command, handlers: CliHandlers, paths: Paths)
 async function openUserModelCaller(model: Model) {
   const { userModelCaller } = await import("./harness/index.ts");
   return userModelCaller(process.env, homedir())(model);
-}
-
-/** Opens the user's OpenCode for a run, for its judge and optimizer calls and any OpenCode sessions. */
-async function runAccessOpener() {
-  const { userRunAccess } = await import("./harness/index.ts");
-  return userRunAccess(process.env, homedir());
 }
 
 /** Calls `interrupt` on the first SIGINT; the returned function stops listening. */
@@ -211,79 +244,65 @@ function onInterrupt(interrupt: () => void): () => void {
   };
 }
 
-if (import.meta.main) {
-  const configOptions = (cwd: string) => ({ file: program.opts<{ config?: string }>().config, cwd, home: homedir(), env: process.env });
-  const program = createProgram({
-    async experiment(command) {
-      const [{ run, processRunEffects }, { hostGit, repositoryRoot }, { linePrinter }, { loadConfig, resolveHarness, resolveJudge, resolveRunsDir }, { hostSessionEffects }] = await Promise.all([
-        import("./runs/index.ts"), import("./benchmark/fixture.ts"), import("./print.ts"), import("./config.ts"), import("./harness/index.ts"),
-      ]);
-      // Taken before the repository lookup, so no git command inherits the credentials.
-      const openRunAccess = await runAccessOpener();
-      const cwd = process.cwd();
-      const config = await loadConfig(configOptions(cwd));
-      const harness = resolveHarness(config, command.harness);
-      const judge = resolveJudge(config, command.judge);
-      const repository = await repositoryRoot(resolve(cwd, command.repo ?? config.repo ?? "."), process.env);
-      const git = hostGit(repository, process.env);
-      const runsDir = await resolveRunsDir(config, cwd, command.out, async () => repository);
-      const stdout = linePrinter(process.stdout);
-      const effects = processRunEffects(await hostSessionEffects(process.env, homedir()), stdout.print, onInterrupt);
-      const absolute = { ...command, benchmark: resolve(cwd, command.benchmark), ...(command.command === "compare" && { candidates: command.candidates.map(({ name, path }) => ({ name, path: resolve(cwd, path) })) }) };
-      await run({ command: absolute, repository, git, runsDir, harness, judge }, openRunAccess, import.meta.filename, effects);
-      await stdout.flushed();
+/** This process as the API's host, reading the evals config from `configFile` if given and printing a run's result lines with `print`. */
+async function hostContext(configFile: string | undefined, print: (line: string) => void): Promise<ApiContext> {
+  const [{ hostGit, repositoryRoot }, { loadConfig }, { pino }] = await Promise.all([import("./benchmark/fixture.ts"), import("./config.ts"), import("pino")]);
+  const cwd = process.cwd();
+  return {
+    cwd,
+    readDataFile: (file, signal) => readFile(file, { encoding: "utf8", signal }),
+    readStdin: (signal) => text(addAbortSignal(signal, process.stdin)),
+    loadConfig: () => loadConfig({ file: configFile, cwd, home: homedir(), env: process.env }),
+    repositoryRoot: (path) => repositoryRoot(path, process.env),
+    git: (repository) => hostGit(repository, process.env),
+    openModelCaller: openUserModelCaller,
+    async openRunAccess() {
+      const { userRunAccess } = await import("./harness/index.ts");
+      return userRunAccess(process.env, homedir());
     },
-    async calibrate(command) {
-      const [{ calibrate, processCalibrationEffects, benchmarkCalibration }, { hostGit, repositoryRoot }, { linePrinter }, { loadConfig, resolveJudge }, { loadBenchmark }] = await Promise.all([
-        import("./judge/calibration.ts"), import("./benchmark/fixture.ts"), import("./print.ts"), import("./config.ts"), import("./benchmark/index.ts"),
-      ]);
-      const cwd = process.cwd();
-      const config = await loadConfig(configOptions(cwd));
-      const judge = resolveJudge(config, command.judge);
-      const repository = await repositoryRoot(resolve(cwd, command.repo ?? config.repo ?? "."), process.env);
-      const { benchmark } = await loadBenchmark(resolve(cwd, command.benchmark), hostGit(repository, process.env));
-      const stdout = linePrinter(process.stdout);
-      // OpenCode's config is read only once the benchmark and selection are valid.
-      const result = await calibrate(benchmarkCalibration(benchmark, judge, command.only), command, openUserModelCaller, { print: stdout.print, ...processCalibrationEffects(onInterrupt) });
-      await stdout.flushed();
-      if (!result.calibrated) {
-        process.exitCode = 1;
+    async runEffects() {
+      const [{ processRunEffects }, { hostSessionEffects }] = await Promise.all([import("./runs/index.ts"), import("./harness/index.ts")]);
+      return processRunEffects(await hostSessionEffects(process.env, homedir()), print);
+    },
+    entrypoint: import.meta.filename,
+    progress: pino.destination(2),
+    skillsRoot: fileURLToPath(new URL("../skills/", import.meta.url)),
+  };
+}
+
+/** Writes `text` to stdout and waits for it to flush. The printer loads here, so the sandboxed session runner never reads its module. */
+async function writeStdout(text: string): Promise<void> {
+  const { linePrinter } = await import("./print.ts");
+  const stdout = linePrinter(process.stdout);
+  stdout.write(text);
+  await stdout.flushed();
+}
+
+if (import.meta.main) {
+  const program = createProgram({
+    async api(request, results) {
+      const [{ api }, { linePrinter }] = await Promise.all([import("./api/index.ts"), import("./print.ts")]);
+      const printer = linePrinter(results === "stdout" ? process.stdout : process.stderr);
+      const context = await hostContext(program.opts<{ config?: string }>().config, printer.print);
+      const stop = new AbortController();
+      using interrupts = new DisposableStack();
+      interrupts.defer(onInterrupt(() => stop.abort()));
+      try {
+        return await api(request, stop.signal, context);
+      } finally {
+        await printer.flushed();
       }
     },
     async sessionRunner(requestPath) {
       const { runSessionRequest } = await import("./harness/index.ts");
       await runSessionRequest(requestPath, process.env);
     },
-    async api(options) {
-      const [{ api }, { repositoryRoot }, { linePrinter }, { pino }] = await Promise.all([
-        import("./api.ts"), import("./benchmark/fixture.ts"), import("./print.ts"), import("pino"),
-      ]);
-      const cwd = process.cwd();
-      const context: ApiContext = {
-        cwd,
-        // Resolved only for routes that read runs, so documentation, judging and calibration work outside a Git checkout.
-        async runsDir(out) {
-          const { loadConfig, resolveRunsDir } = await import("./config.ts");
-          const config = await loadConfig(configOptions(cwd));
-          return resolveRunsDir(config, cwd, out, () => repositoryRoot(config.repo ?? cwd, process.env));
-        },
-        readDataFile: (file, signal) => readFile(file, { encoding: "utf8", signal }),
-        readStdin: (signal) => text(addAbortSignal(signal, process.stdin)),
-        openModelCaller: openUserModelCaller,
-        progress: pino.destination(2),
-      };
-      const stdout = linePrinter(process.stdout);
-      const stop = new AbortController();
-      using interrupts = new DisposableStack();
-      interrupts.defer(onInterrupt(() => stop.abort()));
-      stdout.print(JSON.stringify(await api(options, stop.signal, context)));
-      await stdout.flushed();
-    },
-    async skill(request) {
-      const [{ skill }, { linePrinter }] = await Promise.all([import("./skill.ts"), import("./print.ts")]);
-      const stdout = linePrinter(process.stdout);
-      stdout.write(await skill(request));
-      await stdout.flushed();
+  }, {
+    cwd: () => process.cwd(),
+    home: homedir,
+    write: writeStdout,
+    setExitCode: (code) => {
+      process.exitCode = code;
     },
   });
   try {

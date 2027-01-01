@@ -12,7 +12,7 @@ import type { SearchTask } from "../benchmark/index.ts";
 import type { Context, ContextOptimization, ContextScore, OptimizationResult, Proposal, RunRecord, Trial, TrialFeedback } from "../models.ts";
 import type { Example, optimizeContext, SearchDeps } from "../optimize/index.ts";
 import { settleAll } from "../orchestration.ts";
-import type { RunOutput } from "./compare.ts";
+import type { RunFiles } from "./compare.ts";
 import { evaluateProposal } from "./experiment.ts";
 import type { ExperimentSteps } from "./experiment.ts";
 import { timedModelCaller, trialSteps } from "./trials.ts";
@@ -156,7 +156,7 @@ type SearchTotals = NonNullable<Extract<RunRecord, { status: "finished" }>["tota
  * Runs the search, writing `optimization.json` and, when a change is selected, `candidate.json` and `candidate.patch` in
  * the run's directory, prints its summary and the candidate files, and returns its cost.
  */
-export async function runSearch(run: RunContext, plan: SearchPlan, files: RunOutput, optimize: typeof optimizeContext): Promise<SearchTotals> {
+export async function runSearch(run: RunContext, plan: SearchPlan, files: RunFiles, optimize: typeof optimizeContext): Promise<SearchTotals> {
   const { result, contexts } = await searchContext(plan, files.out, {
     plan: run.plan, optimize, log: files.log, model: timedModelCaller(run), admit: run.budget.admit, spend: run.budget.spend,
     steps: (task, dir, planOf, halt) => trialSteps(run, task, { dir, planOf, halt }),
