@@ -6,4 +6,4 @@ Agents write dense walls of prose in docs and PR descriptions instead of scannab
 
 | Run | Kind | Result |
 | --- | --- | --- |
-| [2027-01-01T124131Z-2693](runs/2027-01-01T124131Z-2693/REPORT.md) | `manual` and GEPA `p4` comparison | Holdout: baseline 0/6, `manual` 3/6, `p4` 1/6. The first three `manual` rules were adopted into `AGENTS.md`. |
+| [2027-01-01T124131Z-2693](runs/2027-01-01T124131Z-2693/REPORT.md) | `manual` and GEPA `p4` comparison | `manual` passes the pooled holdout rule (3/6 against baseline 0/6; GEPA `p4` 1/6) but misses the 0.8 per-task target (`contract-suite-resume` 1/3, `pr-parallel-pool` 2/3). `AGENTS.md` adopts its first three bullets; that subset is unmeasured. |
