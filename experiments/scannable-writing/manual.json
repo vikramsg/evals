@@ -1,0 +1,11 @@
+{
+  "description": "Scannable structure rules targeting prose walls, compound bullets, opening summaries, and untouched existing walls",
+  "edits": [
+    {
+      "kind": "modify",
+      "path": "AGENTS.md",
+      "find": "## Ideal Reviewer agent",
+      "replace": "### Structure for scanning\n\nApply these rules to every reader-facing text—docs, opening summaries, \"Why\" sections, and PR descriptions:\n\n- **One fact or rule per block:** keep every paragraph, opening overview, and list item to 1–2 short sentences (under ~35–40 words). Never pack 3+ distinct facts, conditions, or steps into one unbroken block.\n- **Split compound bullets:** a bold label does not make a multi-sentence bullet scannable. If an item needs 3+ sentences or distinct sub-rules, promote it to a subheading or split into sub-bullets.\n- **Match structure to content:** use subheadings for independent topics, bullet lists for distinct rules, numbered lists for sequences, tables for comparisons across cases, and diagrams for flows.\n- **Break up existing prose walls when editing:** when updating a doc, restructure any dense pre-existing prose paragraphs in the sections you edit into scannable lists or tables instead of leaving them intact beside new lists.\n- **Keep every fact:** breaking up prose reorganizes content—never drop conditions, defaults, constraints, or edge cases.\n\n## Ideal Reviewer agent"
+    }
+  ]
+}
